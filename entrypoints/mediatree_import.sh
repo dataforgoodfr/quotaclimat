@@ -31,7 +31,7 @@ poetry run dbt run --full-refresh \
   --exclude emission_jour \
   --exclude path:models/curated
 
-echo "apply dbt models to build the analytics tables (task_global_completion in 'analytics', environmental_shares_with_desinfo_counts in 'public')."
+echo "apply dbt models to build the analytics tables (task_global_completion in 'analytics', environmental_shares_with_desinfo_counts in 'analytics')."
 poetry run dbt run --full-refresh --target analytics \
   --select task_global_completion \
   --select environmental_shares_with_desinfo_counts

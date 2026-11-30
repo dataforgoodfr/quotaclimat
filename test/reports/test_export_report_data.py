@@ -1,5 +1,6 @@
 """Export of the report data to Google Sheets (quotaclimat/reports/export_report_data.py), without database nor Google."""
 
+import json
 import logging
 from datetime import date, datetime
 from decimal import Decimal
@@ -531,6 +532,27 @@ def test_export_report_writes_all_tabs_in_one_request(tmp_path, monkeypatch, cap
     assert_no_data_logged(caplog)
 
 
+def test_export_report_lists_the_exported_sheets(tmp_path):
+    write_report(tmp_path)
+    exported = []
+    assert export.export_report(
+        REPORT,
+        reports_dir=tmp_path,
+        connect_db=lambda: FakeConnection(query_results()),
+        open_session=lambda: FakeSession(),
+        folder_id="FOLDER_ID_123",
+        check_public=lambda spreadsheet: None,
+        exported=exported,
+    )
+    (sheet,) = exported
+    assert (sheet.spreadsheet, sheet.spreadsheet_id, sheet.applied) == (
+        SPREADSHEET,
+        "SHEET_ID_1234567890",
+        True,
+    )
+    assert [tab for tab, _rows in sheet.counts] == ["bulles", "secteurs"]
+
+
 def test_export_report_check_only_writes_nothing(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     session = FakeSession()
@@ -591,12 +613,12 @@ def test_export_report_spreadsheet_not_found(tmp_path, caplog):
     assert "0 spreadsheets named" in caplog.text
 
 
-def test_main_logs_no_data_on_connection_error(monkeypatch, caplog, tmp_path):
+def test_main_logs_no_data_on_connection_error(monkeypatch, caplog, tmp_path, capsys):
     caplog.set_level(logging.DEBUG)
     write_report(tmp_path)
     monkeypatch.setattr(export, "REPORTS_DIR", tmp_path)
 
-    def failing_export(report, apply):
+    def failing_export(report, apply, exported):
         raise psycopg2.OperationalError(
             f"connection to server failed: password {SECRET_TEXT}"
         )
@@ -605,6 +627,8 @@ def test_main_logs_no_data_on_connection_error(monkeypatch, caplog, tmp_path):
     assert export.main(["--report", REPORT]) == 1
     assert "database error OperationalError" in caplog.text
     assert_no_data_logged(caplog)
+    # no result for Windmill: the step fails with the last lines of the logs
+    assert export.RUN_RESULT_MARKER not in capsys.readouterr().out
 
 
 def test_main_check_flag(monkeypatch):
@@ -612,11 +636,54 @@ def test_main_check_flag(monkeypatch):
     monkeypatch.setattr(
         export,
         "export_report",
-        lambda report, apply: calls.append((report, apply)) or True,
+        lambda report, apply, exported: calls.append((report, apply)) or True,
     )
     monkeypatch.setenv("REPORT_ID", REPORT)
     assert export.main(["--check"]) == 0
     assert calls == [(REPORT, False)]
+
+
+def test_main_prints_the_link_of_the_sheet_for_windmill(monkeypatch, capsys):
+    """On success, one stdout line gives the result of the Windmill run (f/shared/docker_run): a Markdown link to
+    the Sheet and the row count of each tab, no data."""
+
+    def fake_export(report, apply, exported):
+        exported.append(
+            export.ExportedSheet(
+                spreadsheet=REPORT,
+                spreadsheet_id="SHEET_ID_1234567890",
+                counts=(("bulles", 12), ("_export", 5)),
+                applied=apply,
+            )
+        )
+        return True
+
+    monkeypatch.setattr(export, "export_report", fake_export)
+    assert export.main(["--report", REPORT]) == 0
+    (line,) = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith(export.RUN_RESULT_MARKER)
+    ]
+    markdown = json.loads(line.removeprefix(export.RUN_RESULT_MARKER))["markdown"]
+    assert markdown.startswith(
+        f"**Export terminé** : [{REPORT}]"
+        "(https://docs.google.com/spreadsheets/d/SHEET_ID_1234567890/edit)"
+    )
+    assert "| bulles | 12 |" in markdown
+
+
+def test_run_result_check_only():
+    sheet = export.ExportedSheet(REPORT, "ID", (("bulles", 3),), applied=False)
+    assert export.run_result(REPORT, [sheet])["markdown"].startswith(
+        "**Vérification seule, rien n'a été écrit**"
+    )
+
+
+def test_main_without_result_on_failed_output(monkeypatch, capsys):
+    monkeypatch.setattr(export, "export_report", lambda report, apply, exported: False)
+    assert export.main(["--report", REPORT]) == 1
+    assert export.RUN_RESULT_MARKER not in capsys.readouterr().out
 
 
 def test_export_tab_values():

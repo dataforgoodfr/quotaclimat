@@ -98,6 +98,8 @@ To pause a schedule, set `enabled: false` in its file and deploy (a schedule dis
 
 Secrets are read by the runner when the step starts: they never appear in the job's arguments (stored in the database and shown in the UI) nor in the logs. The container is named `windmill-<job id>`. Cancelling the step stops and removes it.
 
+**Result of the step.** By default `{image, exit_code}`. A container can give its own result by printing on stdout a line `::windmill-result::<JSON>` (the last one wins, also read when `stdout_logs` is `false`); Windmill renders it, e.g. `{"markdown": "..."}` as Markdown ([rich display rendering](https://www.windmill.dev/docs/core_concepts/rich_display_rendering)). As the last step of a flow, it is the result shown on the flow's run page. Used by `export_report_data` (link to the Google Sheet).
+
 When the container fails, the step's error ends with the last 40 lines of its output (both streams, stdout included even with `stdout_logs: false`, since the pipeline logs its errors to stdout). They show in the step result and in the Mattermost alert. The full output is in the step's logs. Windmill moves the logs of long jobs to files in the `windmill-worker-logs` volume, which the server mounts to show them.
 
 Jobs are stopped after `TIMEOUT` (`windmill_timeout_secs`, 6 h, `ansible/roles/windmill/defaults/main.yml`).

@@ -67,6 +67,9 @@ COPY --link entrypoints/ ./entrypoints
 COPY --link i8n/ ./i8n
 COPY --link metabase/ ./metabase
 COPY --link my_dbt_project/ ./my_dbt_project
+# dbt project of the print media job (s3_factiva_to_postgre), whose job definition sets
+# DBT_PROJECT_DIR and DBT_PROFILES_DIR to this folder
+COPY --link my_dbt_project_print_media/ ./my_dbt_project_print_media
 COPY --link postgres ./postgres
 COPY --link pyproject.toml poetry.lock ./
 COPY --link quotaclimat ./quotaclimat

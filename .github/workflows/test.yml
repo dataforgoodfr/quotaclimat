@@ -285,9 +285,10 @@ jobs:
   coverage_and_reporting:
     needs: [test_first_update_keywords, test_everything_else, test_advertising, stop_word, test_print_media_keywords, verify_poetry_lock]
     runs-on: ubuntu-latest
-    # The coverage comment of MishaKav/pytest-coverage-comment is posted on the pull request
+    # MishaKav/pytest-coverage-comment posts the coverage as a commit comment (contents: write)
+    # on a push, as a pull request comment (pull-requests: write) on a pull request event
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
     steps:
       - uses: actions/checkout@v4

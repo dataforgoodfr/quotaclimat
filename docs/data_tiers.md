@@ -47,7 +47,8 @@ Everything dbt builds from raw, ready to be read by dashboards. dbt runs in `ent
 | `ad_brand_agencies` | `advertising` | `publicites`, Inventaire_des_annonceurs sheet seed |
 | `pub_annonceur_emission_jour` | `advertising` | `publicites`, `program`, `ad_brand_agencies` |
 | `emission_jour` | `public` | `keywords`, `time_monitored`, `program`, `cas_de_mesinformation` |
-| `environmental_shares_with_desinfo_counts`, `core_query_*`, `thematic_query_ocean`, `homepage_*` | `public` | `keywords`, `program_metadata` |
+| `environmental_shares_with_desinfo_counts` | `analytics` | `core_query_environmental_shares`, `core_query_environmental_shares_i8n`, `program_metadata`, `task_global_completion` |
+| `core_query_*`, `thematic_query_ocean`, `homepage_*` | `public` | `keywords`, `program_metadata` |
 | `dbt_objects` | `metadata` | the dbt graph |
 
 The tables are run with `--target analytics` in some Kestra flows (`dbt-analytics`) to refresh only the tables read by Metabase questions.

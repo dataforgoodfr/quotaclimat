@@ -557,13 +557,13 @@ def test_environmental_shares_desinfo(db_connection):
     with db_connection.cursor() as cur:
         cur.execute("""
             SELECT
-                "public"."environmental_shares_with_desinfo_counts"."start",
-                "public"."environmental_shares_with_desinfo_counts"."channel_name",
-                "public"."environmental_shares_with_desinfo_counts"."sum_duration_minutes",
-                "public"."environmental_shares_with_desinfo_counts"."weekly_perc_climat",
-                "public"."environmental_shares_with_desinfo_counts"."total_mesinfo"
-            FROM public.environmental_shares_with_desinfo_counts
-            ORDER BY public.environmental_shares_with_desinfo_counts.start
+                "analytics"."environmental_shares_with_desinfo_counts"."start",
+                "analytics"."environmental_shares_with_desinfo_counts"."channel_name",
+                "analytics"."environmental_shares_with_desinfo_counts"."sum_duration_minutes",
+                "analytics"."environmental_shares_with_desinfo_counts"."weekly_perc_climat",
+                "analytics"."environmental_shares_with_desinfo_counts"."total_mesinfo"
+            FROM analytics.environmental_shares_with_desinfo_counts
+            ORDER BY analytics.environmental_shares_with_desinfo_counts.start
             LIMIT 1
         """)
         row = cur.fetchone()
@@ -1597,8 +1597,8 @@ def test_ensure_not_public_refuses_public_spreadsheet(permission_ids, status, he
 
 def test_advertising_models_schema(db_connection):
     """The advertising models and the reference seeds are built in the advertising schema (+schema,
-    generate_schema_name), program, publicites and cas_de_mesinformation in the analytics schema (schema config),
-    emission_jour, environmental_shares_with_desinfo_counts and the seeds
+    generate_schema_name), program, publicites, cas_de_mesinformation and environmental_shares_with_desinfo_counts in the analytics schema (schema config),
+    emission_jour and the seeds
     pollution_chimique_mots_cles and chaine_communaute_belgique in the public schema, pub_annonceur_emission_jour in the advertising schema, the other models and seeds stay in the target
     schema."""
     with db_connection.cursor() as cur:
@@ -1628,8 +1628,8 @@ def test_advertising_models_schema(db_connection):
         ("public", "chaine_communaute_belgique"),
         ("public", "core_query_environmental_shares"),
         ("public", "emission_jour"),
-        # built by the --target analytics run, schema='public'
-        ("public", "environmental_shares_with_desinfo_counts"),
+        # built by the --target analytics run, schema='analytics'
+        ("analytics", "environmental_shares_with_desinfo_counts"),
         ("public", "keywords"),
         ("public", "pollution_chimique_mots_cles"),
         ("analytics", "program"),

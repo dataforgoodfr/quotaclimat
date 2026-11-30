@@ -22,8 +22,8 @@ labels:
 inputs:
   - id: report
     type: SELECT
-    # the reports having _sheet queries; a new report is added here (checked by test/reports/test_export_report_data.py).
-    # The Windmill copy reads them in the image. Also checked by the job (check_report_id).
+    # the reports having _sheet queries; a new report is added here and in the Windmill copy (checked by
+    # test/reports/test_export_report_data.py). Also checked by the job (check_report_id).
     values:
       - 2027-02-pub-desinformation
     description: "Folder of the report in decisions/rapports/."

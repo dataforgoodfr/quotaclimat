@@ -297,7 +297,9 @@ jobs:
           set -o pipefail
           source .venv/bin/activate
           poetry run coverage combine coverage-everything-else.data coverage-advertising.data
-          poetry run coverage report --show-missing --skip-covered | tee pytest-coverage.txt
+          # The coverage comment finds the table after the header that pytest-cov prints
+          echo "---------- coverage: platform linux, python ${{ env.PYTHON_VERSION }} ----------" > pytest-coverage.txt
+          poetry run coverage report --show-missing --skip-covered | tee -a pytest-coverage.txt
           poetry run python .github/scripts/merge_junit.py pytest.xml pytest-everything-else.xml pytest-advertising.xml
       - name: Pytest coverage comment
         if: github.actor != 'dependabot[bot]'

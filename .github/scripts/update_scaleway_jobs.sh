@@ -11,6 +11,12 @@ TAG="$2"
 DRY_RUN="${3:-}"
 CONFIG="$(dirname "$0")/../scaleway_jobs.yml"
 
+# scaleway/action-scw exports SCW_DEFAULT_PROJECT_ID even when no project is given, and the CLI
+# refuses an empty one ("default project ID cannot be empty"): the jobs are looked up in the whole organization
+if [ -z "${SCW_DEFAULT_PROJECT_ID:-}" ]; then
+  unset SCW_DEFAULT_PROJECT_ID
+fi
+
 REGION=$(yq -r '.region' "$CONFIG")
 # Every job definition of the organization, looked up once
 DEFINITIONS=$(scw jobs definition list region="$REGION" -o json)

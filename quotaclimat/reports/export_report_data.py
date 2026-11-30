@@ -31,6 +31,7 @@ their SQLSTATE code or their HTTP status (error messages of Postgres or Google c
 """
 
 import argparse
+import json
 import logging
 import math
 import os
@@ -82,6 +83,8 @@ MAX_CELLS_PER_TAB = 1_000_000  # Google Sheets allows 10 million cells per sprea
 STATEMENT_TIMEOUT_MS = 15 * 60 * 1000
 FETCH_SIZE = 10_000
 PARIS = ZoneInfo("Europe/Paris")
+# prefix of the stdout line holding the result of the run, returned by f/shared/docker_run (Windmill)
+RUN_RESULT_MARKER = "::windmill-result::"
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +118,16 @@ class ExportConfig:
     report: str
     queries_dir: Path
     outputs: tuple[SheetOutput, ...]
+
+
+@dataclass(frozen=True)
+class ExportedSheet:
+    """What an export did to one Google Sheet, shown in the Windmill run: no data, only names and row counts."""
+
+    spreadsheet: str
+    spreadsheet_id: str
+    counts: tuple[tuple[str, int], ...]  # (tab, rows)
+    applied: bool
 
 
 @dataclass(frozen=True)
@@ -495,7 +508,7 @@ def export_output(
     apply: bool,
     now=lambda: datetime.now(PARIS),
     check_public=ensure_not_public,
-) -> None:
+) -> ExportedSheet:
     label = f"{config.report} / {output.spreadsheet}"
     sheet = ReportSheet.open(
         session, folder_id, output.spreadsheet, check_public=check_public
@@ -542,9 +555,15 @@ def export_output(
                 tab,
                 "replaced" if tab in existing else "created",
             )
-        return
-    sheet.replace_tabs(contents)
-    logger.info("%s: tabs %s replaced", label, list(contents))
+    else:
+        sheet.replace_tabs(contents)
+        logger.info("%s: tabs %s replaced", label, list(contents))
+    return ExportedSheet(
+        spreadsheet=output.spreadsheet,
+        spreadsheet_id=sheet.spreadsheet_id,
+        counts=tuple((tab, rows) for tab, _query, rows in counts),
+        applied=apply,
+    )
 
 
 def reports_folder_id(session) -> str:
@@ -562,8 +581,10 @@ def export_report(
     open_session=None,
     folder_id: str | None = None,
     check_public=ensure_not_public,
+    exported: list[ExportedSheet] | None = None,
 ) -> bool:
-    """Exports every output of the report. Returns True when all of them were exported."""
+    """Exports every output of the report. Returns True when all of them were exported; each exported Sheet is
+    appended to exported."""
     config = load_config(report, reports_dir)
     session = (
         open_session()
@@ -584,7 +605,7 @@ def export_report(
     try:
         for output in config.outputs:
             try:
-                export_output(
+                done = export_output(
                     config,
                     output,
                     connection,
@@ -593,6 +614,8 @@ def export_report(
                     apply,
                     check_public=check_public,
                 )
+                if exported is not None:
+                    exported.append(done)
             except Exception as e:  # noqa: BLE001 - logged without data
                 # nothing written for this output: its tabs are written in a single request, after all its queries
                 logger.error(
@@ -605,6 +628,36 @@ def export_report(
     finally:
         connection.close()
     return succeeded
+
+
+def spreadsheet_url(spreadsheet_id: str) -> str:
+    return f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit"
+
+
+def run_result(report: str, exported: list[ExportedSheet]) -> dict:
+    """Result of the Windmill run, rendered as Markdown: a link to each Sheet and the row count of each tab. The
+    link opens the Sheet only for the people it is shared with (export refused when it is public)."""
+    lines = []
+    for sheet in exported:
+        status = (
+            "Export terminé"
+            if sheet.applied
+            else "Vérification seule, rien n'a été écrit"
+        )
+        lines += [
+            f"**{status}** : [{sheet.spreadsheet}]({spreadsheet_url(sheet.spreadsheet_id)})",
+            "",
+            "| Onglet | Lignes |",
+            "|---|---:|",
+            *(f"| {tab} | {rows} |" for tab, rows in sheet.counts),
+            "",
+        ]
+    return {"markdown": "\n".join(lines).strip() or f"Rapport {report} : rien exporté"}
+
+
+def print_run_result(result: dict) -> None:
+    """One stdout line that f/shared/docker_run returns as the result of the Windmill step."""
+    print(RUN_RESULT_MARKER + json.dumps(result, ensure_ascii=False), flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -628,11 +681,14 @@ def main(argv: list[str] | None = None) -> int:
         help="run the queries and check the spreadsheets, without writing anything",
     )
     args = parser.parse_args(argv)
+    exported: list[ExportedSheet] = []
     try:
-        succeeded = export_report(args.report, apply=not args.check)
+        succeeded = export_report(args.report, apply=not args.check, exported=exported)
     except Exception as e:  # noqa: BLE001 - logged without data instead of a traceback
         logger.error("Report export failed: %s", safe_error(e))
         return 1
+    if succeeded:
+        print_run_result(run_result(args.report, exported))
     return 0 if succeeded else 1
 
 

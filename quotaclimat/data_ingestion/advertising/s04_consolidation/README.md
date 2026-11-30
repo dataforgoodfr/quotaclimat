@@ -394,6 +394,11 @@ classification, `missing_source` retried, a merged ad without video from the vid
 environment of the screenshots job (`ADVERTISING_BUCKET_NAME`, `ADVERTISING_BUCKET_REGION`, `SCREENSHOT_ACL`, ffmpeg),
 which the `advertising_exportation` job has. The mosaics are kept in `advertising.ad_screenshot` like the others.
 
+`--only-with-mosaic` does the opposite, for a quicker partial run: only the ads whose mosaic is already made
+(`advertising.ad_screenshot`, status `done`) are read and compared. An ad without mosaic is left out on both sides
+of a pair, so its duplicates are not found: a merged ad whose own mosaic is not made yet is skipped even when its
+pieces have theirs. With `--screenshots`, only the mosaics of the pieces of the merged ads can still be missing.
+
 Thresholds are not calibrated: start on a brand (`--brand`) or a duration range (`--min-duration`, `--max-duration`)
 or a sample (`--max-ads`), check pairs at several score levels, then widen. Other filters: `--date-from`/`--date-to`
 (first detection), `--occurrences-from` (only the ads with a live occurrence from this date, UTC, e.g. `2026-01-01`:

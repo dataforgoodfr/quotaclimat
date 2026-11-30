@@ -419,6 +419,9 @@ def ads_query(args: argparse.Namespace):
                 )
             ).correlate(Ad)
         )
+    if args.only_with_mosaic:
+        # partial run: only the ads whose mosaic is already made, on both sides of a pair
+        query = query.where(mosaic.is_not(None))
     if args.max_ads is not None:
         # sample of ads spread over all durations, stable across runs (hash of the id)
         sampled = aliased(Ad)
@@ -1118,6 +1121,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="before writing the CSV, make the missing mosaics of the ads of the groups and of "
         "the pieces of the merged ones (screenshots job, a merged ad without video from the "
         "videos of its pieces)",
+    )
+    parser.add_argument(
+        "--only-with-mosaic",
+        action="store_true",
+        help="only the ads that already have a mosaic (advertising.ad_screenshot done), for a "
+        "quicker partial run: an ad without mosaic is not compared at all, so its duplicates "
+        "are not found",
     )
     parser.add_argument(
         "--mediatree-link-max-age-days",

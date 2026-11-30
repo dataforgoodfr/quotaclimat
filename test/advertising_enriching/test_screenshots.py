@@ -321,6 +321,48 @@ def test_run_occurrences_by_batches_of_ads(session, monkeypatch):
     assert len(session.scalars(select(Ad_Screenshot)).all()) == 8
 
 
+def test_run_occurrences_of_a_date_window_and_channels(session, monkeypatch):
+    _add_ad(session, "ad-a", 3)
+    _add_ad(session, "ad-b", 3, channel="m6")
+    _add_ad(session, "ad-c", 3, channel="france2")
+    monkeypatch.setattr(screenshots, "ADS_PER_OCCURRENCE_BATCH", 1)
+
+    processed = []
+
+    async def _group(fs, channel, occurrences, semaphore):
+        processed.append((channel, [o.id for o in occurrences]))
+        return []
+
+    # occurrences every 10 minutes from T0: the window keeps the 2 first of each ad
+    filters = screenshots.Filters(
+        start_date=T0.replace(tzinfo=ZoneInfo("UTC")),
+        end_date=(T0 + timedelta(minutes=15)).replace(tzinfo=ZoneInfo("UTC")),
+        channels=["tf1", "m6"],
+    )
+    with patch(f"{RUN_MODULE}.screenshot_occurrence_group", side_effect=_group):
+        asyncio.run(screenshots.run_occurrences(session, session, None, filters))
+
+    # one pass by channel and day, whatever the ads: each archive is downloaded once
+    assert processed == [
+        ("m6", ["ad-b-occ0", "ad-b-occ1"]),
+        ("tf1", ["ad-a-occ0", "ad-a-occ1"]),
+    ]
+
+
+def test_filters_from_env(monkeypatch):
+    monkeypatch.setenv("START_DATE", "2026-04-01")
+    monkeypatch.setenv("END_DATE", "2026-04-08")
+    monkeypatch.setenv("CHANNELS", "tf1, m6")
+    monkeypatch.setenv("CHANNEL", "france2")
+    filters = screenshots.filters_from_env()
+    assert filters.channels == ["tf1", "m6", "france2"]
+    assert filters.start_date == datetime(2026, 4, 1, tzinfo=ZoneInfo("Europe/Paris"))
+
+    monkeypatch.delenv("CHANNELS")
+    monkeypatch.delenv("CHANNEL")
+    assert screenshots.filters_from_env().channels == []
+
+
 def test_export_margin_from_video_duration_or_detection_date():
     # 1s margins before 2026-04-27, 0.1s after
     assert screenshots.export_margin_sec(12.0, datetime(2026, 1, 1), 14.02) == 1.0

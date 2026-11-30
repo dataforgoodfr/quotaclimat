@@ -112,19 +112,37 @@ def test_report_queries_of_the_repository_are_valid():
                 )
 
 
-def test_flows_offer_every_report_in_their_dropdown():
-    """The input report of the flows (Windmill and Kestra copies) is a dropdown: it lists exactly the reports having
-    queries to export, so that a new report folder is not forgotten there."""
+def test_windmill_dropdown_lists_the_reports_of_the_image():
+    """The input report of the Windmill flow is a dynamic select: its function reads decisions/rapports/ in the
+    image (as a tar, through the Docker API) and must find the same reports as the job."""
+    import io
+    import tarfile
+
     import yaml
 
-    reports = export.available_reports()
-    windmill = yaml.safe_load(
+    schema = yaml.safe_load(
         Path(
             "infrastructure/windmill/f/quotaclimat/export_report_data__flow/flow.yaml"
         ).read_text()
+    )["schema"]
+    assert schema["properties"]["report"]["format"] == "dynselect-report"
+    assert schema["x-windmill-dyn-select-lang"] == "python3"
+    functions = {}
+    exec(schema["x-windmill-dyn-select-code"], functions)
+    assert callable(functions["report"])
+    # what GET /containers/{id}/archive?path=/app/decisions/rapports returns: a tar of the folder rapports/
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        tar.add(export.REPORTS_DIR, arcname="rapports")
+    assert functions["reports_in_archive"](archive.getvalue()) == (
+        export.available_reports()
     )
-    report_input = windmill["schema"]["properties"]["report"]
-    assert sorted(report_input["enum"]) == reports
+
+
+def test_kestra_dropdown_lists_every_report():
+    """The Kestra copy (kept for a rollback) has a fixed list: a new report is added to it."""
+    import yaml
+
     kestra = yaml.safe_load(
         Path(
             "infrastructure/kestra/flows/main_quotaclimat_exportreportdata.yaml"
@@ -132,7 +150,7 @@ def test_flows_offer_every_report_in_their_dropdown():
     )
     (kestra_input,) = [i for i in kestra["inputs"] if i["id"] == "report"]
     assert kestra_input["type"] == "SELECT"
-    assert sorted(kestra_input["values"]) == reports
+    assert sorted(kestra_input["values"]) == export.available_reports()
 
 
 # ------------------------------------------------------------------ queries

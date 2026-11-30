@@ -63,10 +63,9 @@ schema:
   properties:
     report:
       type: string
-      description: Folder of the report in decisions/rapports/. Dropdown of the reports having _sheet queries (a new report
-        is added here and in the Kestra copy, checked by test/reports/test_export_report_data.py).
-      enum:
-      - 2027-02-pub-desinformation
+      description: Folder of the report in decisions/rapports/, chosen in a dropdown of the reports having _sheet
+        queries, read in the quotaclimat_base image of the host (function report of x-windmill-dyn-select-code).
+      format: dynselect-report
     apply:
       type: boolean
       description: When false, runs the queries and checks the spreadsheets (found, not public) without writing
@@ -74,3 +73,69 @@ schema:
       default: true
   required:
   - report
+  x-windmill-dyn-select-lang: python3
+  x-windmill-dyn-select-code: |
+    """Options of the input report: the reports having queries to export (queries/*_sheet.sql), read in
+    decisions/rapports/ of the quotaclimat_base image that the flow runs, as the host's Docker has it (pulled at each run
+    of a flow using it, so at most half a day old). The container is created, never started, to copy the folder out.
+    Same rule as available_reports() of quotaclimat/reports/export_report_data.py (checked by test/reports/)."""
+
+    import http.client
+    import io
+    import json
+    import socket
+    import tarfile
+    import urllib.parse
+
+    IMAGE = "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest"
+    REPORTS_PATH = "/app/decisions/rapports"
+    EXPORTED_QUERY_SUFFIX = "_sheet.sql"
+
+
+    class _UnixConnection(http.client.HTTPConnection):
+        def __init__(self):
+            super().__init__("localhost", timeout=60)
+
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(self.timeout)
+            self.sock.connect("/var/run/docker.sock")
+
+
+    def _docker(method, path, body=None):
+        conn = _UnixConnection()
+        payload = json.dumps(body).encode() if body is not None else None
+        conn.request(method, "/v1.41" + path, body=payload, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        if resp.status >= 300:
+            raise RuntimeError(f"Docker API {method} {path.split('?')[0]}: HTTP {resp.status}")
+        return data
+
+
+    def reports_in_archive(archive):
+        """Reports of a tar of the folder rapports/, from its files rapports/<report>/queries/<tab>_sheet.sql."""
+        reports = set()
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            for member in tar.getmembers():
+                parts = member.name.strip("/").split("/")
+                if (
+                    member.isfile()
+                    and len(parts) == 4
+                    and parts[2] == "queries"
+                    and parts[3].endswith(EXPORTED_QUERY_SUFFIX)
+                ):
+                    reports.add(parts[1])
+        return sorted(reports)
+
+
+    def report():
+        created = _docker("POST", "/containers/create", {"Image": IMAGE, "Cmd": ["true"]})
+        container = json.loads(created)["Id"]
+        try:
+            query = urllib.parse.urlencode({"path": REPORTS_PATH})
+            archive = _docker("GET", f"/containers/{container}/archive?{query}")
+        finally:
+            _docker("DELETE", f"/containers/{container}?force=1")
+        return [{"value": r, "label": r} for r in reports_in_archive(archive)]

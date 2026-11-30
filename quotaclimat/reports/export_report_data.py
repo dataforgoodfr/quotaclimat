@@ -31,6 +31,7 @@ their SQLSTATE code or their HTTP status (error messages of Postgres or Google c
 """
 
 import argparse
+import html
 import json
 import logging
 import math
@@ -635,24 +636,31 @@ def spreadsheet_url(spreadsheet_id: str) -> str:
 
 
 def run_result(report: str, exported: list[ExportedSheet]) -> dict:
-    """Result of the Windmill run, rendered as Markdown: a link to each Sheet and the row count of each tab. The
-    link opens the Sheet only for the people it is shared with (export refused when it is public)."""
-    lines = []
+    """Result of the Windmill run, rendered as HTML (Windmill's Markdown has no tables): a link to each Sheet,
+    opened in a new tab, and the row count of each tab. The link opens the Sheet only for the people it is shared
+    with (export refused when it is public)."""
+    parts = []
     for sheet in exported:
         status = (
             "Export terminé"
             if sheet.applied
             else "Vérification seule, rien n'a été écrit"
         )
-        lines += [
-            f"**{status}** : [{sheet.spreadsheet}]({spreadsheet_url(sheet.spreadsheet_id)})",
-            "",
-            "| Onglet | Lignes |",
-            "|---|---:|",
-            *(f"| {tab} | {rows} |" for tab, rows in sheet.counts),
-            "",
-        ]
-    return {"markdown": "\n".join(lines).strip() or f"Rapport {report} : rien exporté"}
+        url = html.escape(spreadsheet_url(sheet.spreadsheet_id))
+        rows = "".join(
+            f'<tr><td>{html.escape(tab)}</td><td style="text-align:right">{count}</td></tr>'
+            for tab, count in sheet.counts
+        )
+        parts.append(
+            f"<p><b>{status}</b> : "
+            f'<a href="{url}" target="_blank" rel="noopener noreferrer">'
+            f"{html.escape(sheet.spreadsheet)}</a></p>"
+            "<table><thead><tr><th>Onglet</th><th>Lignes</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table>"
+        )
+    return {
+        "html": "".join(parts) or f"<p>Rapport {html.escape(report)} : rien exporté</p>"
+    }
 
 
 def print_run_result(result: dict) -> None:

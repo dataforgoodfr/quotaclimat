@@ -63,8 +63,10 @@ schema:
   properties:
     report:
       type: string
-      description: Folder of the report in decisions/rapports/, e.g. 2027-02-pub-desinformation.
-      pattern: ^[0-9]{4}-(0[1-9]|1[0-2])-[a-z0-9]+(-[a-z0-9]+)*$
+      description: Folder of the report in decisions/rapports/. Dropdown of the reports having _sheet queries (a new report
+        is added here and in the Kestra copy, checked by test/reports/test_export_report_data.py).
+      enum:
+      - 2027-02-pub-desinformation
     apply:
       type: boolean
       description: When false, runs the queries and checks the spreadsheets (found, not public) without writing

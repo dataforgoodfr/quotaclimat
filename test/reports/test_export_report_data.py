@@ -112,6 +112,29 @@ def test_report_queries_of_the_repository_are_valid():
                 )
 
 
+def test_flows_offer_every_report_in_their_dropdown():
+    """The input report of the flows (Windmill and Kestra copies) is a dropdown: it lists exactly the reports having
+    queries to export, so that a new report folder is not forgotten there."""
+    import yaml
+
+    reports = export.available_reports()
+    windmill = yaml.safe_load(
+        Path(
+            "infrastructure/windmill/f/quotaclimat/export_report_data__flow/flow.yaml"
+        ).read_text()
+    )
+    report_input = windmill["schema"]["properties"]["report"]
+    assert sorted(report_input["enum"]) == reports
+    kestra = yaml.safe_load(
+        Path(
+            "infrastructure/kestra/flows/main_quotaclimat_exportreportdata.yaml"
+        ).read_text()
+    )
+    (kestra_input,) = [i for i in kestra["inputs"] if i["id"] == "report"]
+    assert kestra_input["type"] == "SELECT"
+    assert sorted(kestra_input["values"]) == reports
+
+
 # ------------------------------------------------------------------ queries
 
 

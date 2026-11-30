@@ -21,10 +21,12 @@ labels:
 
 inputs:
   - id: report
-    type: STRING
-    # also checked by the job, which lists the reports having _sheet queries when the folder has none
-    validator: "^[0-9]{4}-(0[1-9]|1[0-2])-[a-z0-9]+(-[a-z0-9]+)*$"
-    description: "Folder of the report in decisions/rapports/, e.g. 2027-02-pub-desinformation."
+    type: SELECT
+    # the reports having _sheet queries; a new report is added here and in the Windmill copy (checked by
+    # test/reports/test_export_report_data.py). Also checked by the job (check_report_id).
+    values:
+      - 2027-02-pub-desinformation
+    description: "Folder of the report in decisions/rapports/."
   - id: apply
     type: BOOLEAN
     defaults: true

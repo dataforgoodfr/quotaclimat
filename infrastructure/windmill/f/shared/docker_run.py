@@ -27,7 +27,7 @@ API = "/v1.41"  # Docker Engine API 1.41 (Docker 20.10+), accepted by newer daem
 TAIL_LINES = 40
 TAIL_LINE_CHARS = 500
 # A container gives the result of the step by printing one line `::windmill-result::<JSON>` on stdout (the last
-# one wins), e.g. {"markdown": "..."}, rendered by Windmill. Without it, the result is {image, exit_code}.
+# one wins), e.g. {"html": "..."}, rendered by Windmill. Without it, the result is {image, exit_code}.
 RESULT_MARKER = "::windmill-result::"
 
 

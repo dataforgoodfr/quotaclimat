@@ -644,7 +644,7 @@ def test_main_check_flag(monkeypatch):
 
 
 def test_main_prints_the_link_of_the_sheet_for_windmill(monkeypatch, capsys):
-    """On success, one stdout line gives the result of the Windmill run (f/shared/docker_run): a Markdown link to
+    """On success, one stdout line gives the result of the Windmill run (f/shared/docker_run): an HTML link to
     the Sheet and the row count of each tab, no data."""
 
     def fake_export(report, apply, exported):
@@ -665,19 +665,26 @@ def test_main_prints_the_link_of_the_sheet_for_windmill(monkeypatch, capsys):
         for line in capsys.readouterr().out.splitlines()
         if line.startswith(export.RUN_RESULT_MARKER)
     ]
-    markdown = json.loads(line.removeprefix(export.RUN_RESULT_MARKER))["markdown"]
-    assert markdown.startswith(
-        f"**Export terminé** : [{REPORT}]"
-        "(https://docs.google.com/spreadsheets/d/SHEET_ID_1234567890/edit)"
+    result = json.loads(line.removeprefix(export.RUN_RESULT_MARKER))["html"]
+    assert result.startswith(
+        "<p><b>Export terminé</b> : "
+        '<a href="https://docs.google.com/spreadsheets/d/SHEET_ID_1234567890/edit" '
+        f'target="_blank" rel="noopener noreferrer">{REPORT}</a></p><table>'
     )
-    assert "| bulles | 12 |" in markdown
+    assert '<tr><td>bulles</td><td style="text-align:right">12</td></tr>' in result
 
 
 def test_run_result_check_only():
     sheet = export.ExportedSheet(REPORT, "ID", (("bulles", 3),), applied=False)
-    assert export.run_result(REPORT, [sheet])["markdown"].startswith(
-        "**Vérification seule, rien n'a été écrit**"
+    assert export.run_result(REPORT, [sheet])["html"].startswith(
+        "<p><b>Vérification seule, rien n'a été écrit</b>"
     )
+
+
+def test_run_result_escapes_names():
+    sheet = export.ExportedSheet("<b>", "ID", (("a&b", 1),), applied=True)
+    result = export.run_result(REPORT, [sheet])["html"]
+    assert ">&lt;b&gt;</a>" in result and "<td>a&amp;b</td>" in result
 
 
 def test_main_without_result_on_failed_output(monkeypatch, capsys):

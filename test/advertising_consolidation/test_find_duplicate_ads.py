@@ -427,6 +427,7 @@ def args(**kwargs):
         fragment_types=["AD", "advertising"],
         min_occurrences=1,
         max_ads=None,
+        only_with_mosaic=False,
         duration_tol=1.0,
         index_pairs=60,
         min_shared_keys=10,
@@ -461,6 +462,11 @@ def test_run_on_database(connection, tmp_path):
         len(list(fd.stream_ads(connection, args(occurrences_from=T0.date()), FPS))) == 3
     )
     assert [ad.id for ad in fd.stream_ads(connection, args(brand="peugeot"), FPS)] == []
+    # only with mosaic: dup-1 has one, dup-2 (merged, only its pieces have one) and other have none
+    assert [
+        ad.id for ad in fd.stream_ads(connection, args(only_with_mosaic=True), FPS)
+    ] == ["dup-1"]
+    assert fd.run(connection, args(only_with_mosaic=True)) == []
 
     rows = fd.group_rows(pairs, COMPARE)
     fd.enrich_rows(connection, rows, 365, now=T0 + timedelta(days=1))
@@ -617,3 +623,13 @@ def test_duration_groups_keeps_ads_linked_through_a_member():
     groups, targets = fd.duration_groups([pair("a", "b"), pair("a", "c")], 1.0)
     assert groups == {"a": ("a", 3), "b": ("a", 3), "c": ("a", 3)}
     assert targets == {"a": "b"}
+
+
+def test_only_with_mosaic_from_env(monkeypatch):
+    monkeypatch.delenv("ONLY_WITH_MOSAIC", raising=False)
+    assert fd.parse_args([]).only_with_mosaic is False
+    assert fd.parse_args(["--only-with-mosaic"]).only_with_mosaic is True
+    monkeypatch.setenv("ONLY_WITH_MOSAIC", "True")
+    assert fd.parse_args([]).only_with_mosaic is True
+    monkeypatch.setenv("ONLY_WITH_MOSAIC", "false")
+    assert fd.parse_args([]).only_with_mosaic is False

@@ -623,3 +623,13 @@ def test_duration_groups_keeps_ads_linked_through_a_member():
     groups, targets = fd.duration_groups([pair("a", "b"), pair("a", "c")], 1.0)
     assert groups == {"a": ("a", 3), "b": ("a", 3), "c": ("a", 3)}
     assert targets == {"a": "b"}
+
+
+def test_only_with_mosaic_from_env(monkeypatch):
+    monkeypatch.delenv("ONLY_WITH_MOSAIC", raising=False)
+    assert fd.parse_args([]).only_with_mosaic is False
+    assert fd.parse_args(["--only-with-mosaic"]).only_with_mosaic is True
+    monkeypatch.setenv("ONLY_WITH_MOSAIC", "True")
+    assert fd.parse_args([]).only_with_mosaic is True
+    monkeypatch.setenv("ONLY_WITH_MOSAIC", "false")
+    assert fd.parse_args([]).only_with_mosaic is False

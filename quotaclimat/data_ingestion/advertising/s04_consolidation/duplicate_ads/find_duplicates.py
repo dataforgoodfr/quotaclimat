@@ -1043,6 +1043,11 @@ def metabase_multibrand_query(rows: list[dict], advertising_bucket: str) -> str:
     )
 
 
+def env_flag(name: str) -> bool:
+    """A boolean env var (true, 1 or yes, whatever the case), for the options of a Scaleway job."""
+    return os.environ.get(name, "false").strip().lower() in ("1", "true", "yes")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     from quotaclimat.data_ingestion.advertising.s01_detection.processor import (
         fingerprints_compare,
@@ -1125,9 +1130,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--only-with-mosaic",
         action="store_true",
+        default=env_flag("ONLY_WITH_MOSAIC"),
         help="only the ads that already have a mosaic (advertising.ad_screenshot done), for a "
         "quicker partial run: an ad without mosaic is not compared at all, so its duplicates "
-        "are not found",
+        "are not found (default: env var ONLY_WITH_MOSAIC, true/1/yes)",
     )
     parser.add_argument(
         "--mediatree-link-max-age-days",

@@ -67,7 +67,6 @@ schema:
         is added here and in the Kestra copy, checked by test/reports/test_export_report_data.py).
       enum:
       - 2027-02-pub-desinformation
-      default: 2027-02-pub-desinformation
     apply:
       type: boolean
       description: When false, runs the queries and checks the spreadsheets (found, not public) without writing

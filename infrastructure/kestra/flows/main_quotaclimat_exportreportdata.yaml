@@ -26,7 +26,6 @@ inputs:
     # test/reports/test_export_report_data.py). Also checked by the job (check_report_id).
     values:
       - 2027-02-pub-desinformation
-    defaults: 2027-02-pub-desinformation
     description: "Folder of the report in decisions/rapports/."
   - id: apply
     type: BOOLEAN

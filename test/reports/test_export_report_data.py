@@ -125,7 +125,6 @@ def test_flows_offer_every_report_in_their_dropdown():
     )
     report_input = windmill["schema"]["properties"]["report"]
     assert sorted(report_input["enum"]) == reports
-    assert report_input["default"] in reports
     kestra = yaml.safe_load(
         Path(
             "infrastructure/kestra/flows/main_quotaclimat_exportreportdata.yaml"
@@ -134,7 +133,6 @@ def test_flows_offer_every_report_in_their_dropdown():
     (kestra_input,) = [i for i in kestra["inputs"] if i["id"] == "report"]
     assert kestra_input["type"] == "SELECT"
     assert sorted(kestra_input["values"]) == reports
-    assert kestra_input["defaults"] in reports
 
 
 # ------------------------------------------------------------------ queries

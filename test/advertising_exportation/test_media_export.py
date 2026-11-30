@@ -57,6 +57,55 @@ def test_only_the_ads_left_to_export_are_taken(session):
     assert export.count_ads_since(session, None, None) == 2
 
 
+def test_window_is_on_the_broadcasts_not_the_first_detection(session):
+    """START_DATE / END_DATE take the ads broadcast in the window (an occurrence not soft deleted),
+    whatever their first detection; the ad is still cut from its most recent occurrence."""
+    start, end = T0 + timedelta(days=10), T0 + timedelta(days=20)
+    for ad_id, occurrences in [
+        # detected before the window, broadcast again in it
+        ("rebroadcast", [(T0, None), (T0 + timedelta(days=15), None)]),
+        # broadcast in the window and after it: cut from the occurrence after it
+        (
+            "in_and_after",
+            [(T0 + timedelta(days=12), None), (T0 + timedelta(days=25), None)],
+        ),
+        # broadcast in the window only by a soft deleted occurrence
+        ("deleted_in_window", [(T0, None), (T0 + timedelta(days=15), T0)]),
+        ("before", [(T0, None)]),
+        ("after", [(T0 + timedelta(days=25), None)]),
+    ]:
+        session.add(
+            Ad(
+                id=ad_id,
+                first_detection_date=occurrences[0][0],
+                duration_sec=10.0,
+                chunks=[],
+                fragment_type="AD",
+            )
+        )
+        for i, (occurrence_date, deleted_at) in enumerate(occurrences):
+            session.add(
+                Ad_Occurrence(
+                    id=f"{ad_id}-{i}",
+                    occurrence_date=occurrence_date,
+                    channel_name="tf1",
+                    ad_id=ad_id,
+                    deleted_at=deleted_at,
+                )
+            )
+    session.commit()
+
+    rows = {
+        ad.id: occurrence.id
+        for ad, occurrence in session.execute(export._base_ads_query(start, end))
+    }
+    assert rows == {"rebroadcast": "rebroadcast-1", "in_and_after": "in_and_after-1"}
+    assert export.count_ads_since(session, start, end) == 2
+    assert {
+        ad.id for ad, _ in session.execute(export._base_ads_query(start, None))
+    } == {"rebroadcast", "in_and_after", "after"}
+
+
 def test_media_export_none_is_sql_null(session):
     _ad(session, "a", export.media_export_info(1, 0.1))
     session.commit()

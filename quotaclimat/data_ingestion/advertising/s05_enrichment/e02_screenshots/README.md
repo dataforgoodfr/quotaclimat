@@ -88,7 +88,7 @@ retries the errors. The rows of soft deleted occurrences stay.
 
 ## Selection
 
-- Ads: by `first_detection_date` (like the exportation), occurrences: by `occurrence_date`, both in
+- Ads: by `first_detection_date` (the exportation selects on the broadcasts instead, see its README), occurrences: by `occurrence_date`, both in
   `[START_DATE, END_DATE)`. `CHANNELS` keeps the occurrences of these channels (every channel when empty).
   `OCCURRENCES_FROM` keeps only the occurrences broadcast from a date (e.g. `2025-09-29`, start of the ad
   analysis), and only the ads broadcast since then, whatever their detection date.

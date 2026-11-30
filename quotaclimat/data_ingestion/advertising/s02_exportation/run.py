@@ -211,10 +211,22 @@ def _base_ads_query(
         )
     )
 
-    if start_date:
-        base_query = base_query.where(Ad.first_detection_date >= start_date)
-    if end_date:
-        base_query = base_query.where(Ad.first_detection_date < end_date)
+    # The window selects the ads broadcast in it (at least one occurrence not soft deleted), not their
+    # first detection: an ad detected before START_DATE and broadcast again in the window is taken (like
+    # the classification, CLASSIFICATION_START_DATE of s03_classification). The ad is still cut from its
+    # most recent occurrence below, whose mediatree archives are the most likely to be there.
+    # An alias: the outer query already joins Ad_Occurrence (the occurrence to cut from), which would
+    # otherwise be correlated into the subquery.
+    if start_date or end_date:
+        broadcast = aliased(Ad_Occurrence)
+        in_window = select(1).where(
+            broadcast.ad_id == Ad.id, broadcast.deleted_at.is_(None)
+        )
+        if start_date:
+            in_window = in_window.where(broadcast.occurrence_date >= start_date)
+        if end_date:
+            in_window = in_window.where(broadcast.occurrence_date < end_date)
+        base_query = base_query.where(exists(in_window))
 
     # DISTINCT ON keeps the first row of each Ad.id in ORDER BY order, so this makes it
     # deterministically keep the ad's most recent occurrence rather than an arbitrary one.

@@ -1,6 +1,6 @@
 {{ config(
     materialized='incremental',
-    schema='public',
+    schema='analytics',
     unique_key=['start','channel_name','country']
   )
 }}

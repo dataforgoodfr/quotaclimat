@@ -58,6 +58,40 @@ MAX_MERGE_DEPTH = 10
 
 # Format of the rebuilt video when the sources can't tell it (no readable video stream).
 DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_FPS = 1280, 720, "25"
+
+# An ffmpeg/ffprobe of a rebuild handles a few seconds of video: one still running after this time is
+# stuck (seen when the job ran out of memory: the run froze for good). It is killed and the rebuild
+# fails, so the run goes on with the next ads.
+FFMPEG_TIMEOUT_SEC = int(os.environ.get("REBUILD_FFMPEG_TIMEOUT_SEC") or 300)
+
+
+async def _communicate(process, timeout_sec: float, what: str) -> tuple[bytes, bytes]:
+    """process.communicate() with a timeout. The process is killed on timeout, and when the calling
+    task is cancelled (timeout of the whole rebuild in run.py), so that no ffmpeg is left running."""
+    try:
+        return await asyncio.wait_for(process.communicate(), timeout_sec)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+        raise RuntimeError(f"{what}: no answer after {timeout_sec:.0f}s, killed")
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        raise
+
+
+def _exit_reason(returncode: int) -> str:
+    """Exit code of ffmpeg, or the signal that killed it: SIGKILL with no error message is most often
+    the kernel freeing memory (the disk of a Scaleway job counts in its memory)."""
+    if returncode < 0:
+        reason = f"killed by signal {-returncode}"
+        if -returncode == 9:
+            reason += " (SIGKILL, likely out of memory)"
+        return reason
+    return f"exit code {returncode}"
+
+
 AUDIO_SAMPLE_RATE = 48000
 
 
@@ -210,11 +244,24 @@ def plan_merged_ad(
     return plan
 
 
+# Steps shorter than this are left out. Their duration would be written 0.000 in the filter, which
+# ffmpeg reads as "no limit" for `color` and `atrim`: an endless black and silent step that froze the
+# run and then filled the memory of the job. They come from float sums (0.96 + 3.5199999809 is short of
+# 4.48 by 2e-8 s, a "gap" at the end).
+MIN_STEP_SEC = 0.001
+
+
 def render_steps(segments: list[Segment], total_sec: float) -> list[Step]:
     """The steps of the rendered video, total_sec long: the segments in time order, black where none
     covers the time. Where two segments overlap, the later one starts where the earlier one ends.
+    A step shorter than MIN_STEP_SEC is left out.
     """
     steps, cursor = [], 0.0
+
+    def add(step: Step) -> None:
+        if step.duration_sec >= MIN_STEP_SEC:
+            steps.append(step)
+
     for segment in sorted(segments, key=lambda s: s.offset_sec):
         start = max(segment.offset_sec, cursor)
         end = min(segment.offset_sec + segment.duration_sec, total_sec)
@@ -223,11 +270,11 @@ def render_steps(segments: list[Segment], total_sec: float) -> list[Step]:
         if end <= start:
             continue
         if start > cursor:
-            steps.append(Step(start - cursor))
-        steps.append(Step(end - start, segment, start - segment.offset_sec))
+            add(Step(start - cursor))
+        add(Step(end - start, segment, start - segment.offset_sec))
         cursor = end
     if cursor < total_sec:
-        steps.append(Step(total_sec - cursor))
+        add(Step(total_sec - cursor))
     return steps
 
 
@@ -244,7 +291,7 @@ async def _probe(video_path: str) -> dict:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, _ = await process.communicate()
+    stdout, _ = await _communicate(process, FFMPEG_TIMEOUT_SEC, f"ffprobe {video_path}")
     if process.returncode != 0:
         return {"streams": []}
     return json.loads(stdout or b"{}")
@@ -261,10 +308,13 @@ async def _run_ffmpeg(args: list[str], output_path: str) -> None:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    _, stderr = await process.communicate()
+    _, stderr = await _communicate(
+        process, FFMPEG_TIMEOUT_SEC, f"ffmpeg writing {output_path}"
+    )
     if process.returncode != 0:
         raise RuntimeError(
-            f"ffmpeg failed to write {output_path}: {stderr.decode(errors='replace')}"
+            f"ffmpeg failed to write {output_path} ({_exit_reason(process.returncode)}): "
+            f"{stderr.decode(errors='replace')}"
         )
 
 
@@ -273,6 +323,7 @@ class _SourceVideo:
     path: str
     margin_sec: float
     has_audio: bool
+    has_video: bool
     width: int | None
     height: int | None
     fps: str | None
@@ -316,6 +367,7 @@ async def _source_video(
         path,
         source_margin,
         any(s.get("codec_type") == "audio" for s in streams),
+        bool(video),
         video.get("width"),
         video.get("height"),
         video.get("r_frame_rate"),
@@ -384,20 +436,25 @@ async def render_merged_ad(
             f"anullsrc=channel_layout=stereo:sample_rate={AUDIO_SAMPLE_RATE},"
             f"atrim=duration={d}[a{k}]"
         )
+        black = (
+            f"color=c=black:s={width}x{height}:r={fps}:d={d},"
+            f"setsar=1,format=yuv420p[v{k}]"
+        )
         if step.segment is None:
-            filters.append(
-                f"color=c=black:s={width}x{height}:r={fps}:d={d},"
-                f"setsar=1,format=yuv420p[v{k}]"
-            )
+            filters.append(black)
             filters.append(silence)
         else:
             i = inputs.index(step.segment.source_ad_id)
             video = videos[step.segment.source_ad_id]
             start = f"{video.margin_sec + step.start_in_source_sec:.3f}"
-            filters.append(
-                f"[{i}:v]trim=start={start}:duration={d},setpts=PTS-STARTPTS,"
-                f"{video_format}[v{k}]"
-            )
+            if video.has_video:
+                filters.append(
+                    f"[{i}:v]trim=start={start}:duration={d},setpts=PTS-STARTPTS,"
+                    f"{video_format}[v{k}]"
+                )
+            else:
+                # a source with no video stream (an audio-only export): black under its sound
+                filters.append(black)
             if video.has_audio:
                 filters.append(
                     f"[{i}:a]atrim=start={start}:duration={d},asetpts=PTS-STARTPTS,"

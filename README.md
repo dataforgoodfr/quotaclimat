@@ -306,6 +306,16 @@ docker compose up test # test is the container name running pytest test
 ## Deploy
 Every commit on the `main` branch will build an deploy to the Scaleway container registry a new image that will be deployed. Have a look to `.github/deploy-main.yml`.
 
+Every push on any branch also builds `quotaclimat_base` and pushes it to the dev Scaleway registry, tagged `<branch>` and `<branch>-<short sha>` (job `build_and_push_docker_image` in `.github/workflows/test.yml`). Its Docker layer cache is stored in the same registry under the `buildcache-<branch>` tags: every branch reads `buildcache-main` and its own, so `poetry install` only runs again when `poetry.lock` changes. These tags can be deleted at any time, the next build just runs without cache.
+
+The deployment (`.github/workflows/deploy-main.yml`) does the same in the production registry: each image (`quotaclimat_base`, `quotaclimat_with_media_tools`) has a `buildcache` tag, written and read by every deployment. `quotaclimat_with_media_tools` is built from the same `Dockerfile` with `--build-arg RUNTIME=runtime-media`, which installs ffmpeg before the code so that it stays cached. Every Scaleway job runs on one of these two images, with its own startup command set by the deployment (the print media jobs too, see [README_PRINT_MEDIA.md](README_PRINT_MEDIA.md)): a new job gets a `startup-command` rather than an image of its own. The jobs updated by the deployment, found by their name in Scaleway, are listed with their image and startup command in [.github/scaleway_jobs.yml](.github/scaleway_jobs.yml): to deploy a new job, create it in the Scaleway console, then add it there (no secret with its id).
+
+The `apt-get install` layers take the current month as `APT_REFRESH` build argument (set by the workflows): the system packages are reinstalled, with their security fixes, once a month instead of staying frozen in the cache.
+
+The version bump on `main` changes `pyproject.toml` at every merge. So that it doesn't invalidate the cache of `poetry install`, the Dockerfiles install the dependencies from a copy of `pyproject.toml` whose version is replaced by `0.0.0` (`deps` stage); the image keeps the real `pyproject.toml`.
+
+In the runtime stage of the Dockerfiles, everything after the venv is a `COPY --link` and there is no `RUN`: each of these layers is built on its own, so a deployment that only changes the code doesn't download the venv layer from the cache, it only pushes the new code layers. The `poetry install` layer drops Poetry's download cache (`rm -rf $POETRY_CACHE_DIR`), and Poetry itself is installed into the venv in the `builder` stage (the entrypoints use `poetry run`).
+
 Learn [more here.](https://www.scaleway.com/en/docs/tutorials/use-container-registry-github-actions/)
 
 ## Monitoring
@@ -314,7 +324,7 @@ With Sentry or [GlitchTip](https://glitchtip.com) (Sentry-compatible, hosted on 
 Learn more here : https://docs.sentry.io/platforms/python/configuration/options/
 
 ### Log format
-The jobs that call `getLogger()` (`quotaclimat/utils/logger.py`) write `LEVEL - file.py:line | message`, without the time: Scaleway Cockpit and Kestra already put it in front of each line. The level stays in the line because Cockpit reads it from there (a line without it shows as `UNK`). `LOG_TIME=true` puts the time back, to run a script locally. `set_log_prefix("tf1")` (or `getLogger(prefix="tf1")`) starts every following line with `tf1 | `, `set_log_prefix(None)` removes it.
+The jobs that call `getLogger()` (`quotaclimat/utils/logger.py`) write `LEVEL - file.py:line | message`, without the time: Scaleway Cockpit and Kestra already put it in front of each line. The level stays in the line because Cockpit reads it from there (a line without it shows as `UNK`). `LOG_TIME=true` puts the time back, to run a script locally. Lines are colored only when stdout is a terminal (`LOG_COLOR=true`/`false` forces it): Cockpit (Grafana) takes as level the first level word of the line, and a color code glued to `INFO` hides it, so the line showed as `UNK`, or as `ERROR` when the message contained `error` (e.g. `error=23` in a progress line). `set_log_prefix("tf1")` (or `getLogger(prefix="tf1")`) starts every following line with `tf1 | `, `set_log_prefix(None)` removes it.
 
 ### Send logs to Sentry
 By setting `SENTRY_LOGGING` to `"true"` we can send the job logs (`INFO` and above) to sentry or GlitchTip (as Scaleway Cockpit is not always reliable). The Kestra flows `barometre`, `barometre-catchup` and `barometre-i18n` (and the dev one) set it.
@@ -459,7 +469,10 @@ In order to maintain channel perimeter (weekday, hours) up to date, we save the 
 
 ## Keywords
 ## Produce keywords list from Excel files
-How to update `quotaclimat/data_processing/mediatree/keyword/keyword.py` from shared excel files ?
+How to update the keyword dictionary from shared excel files ?
+
+The dictionaries are `quotaclimat/data_processing/mediatree/keyword/keyword.json` (`THEME_KEYWORDS`) and `macro_category.json` (`MACRO_CATEGORIES`), loaded by `keyword.py` and `macro_category.py`. They are JSON, not Python literals: under a tracer (coverage in the CI, a debugger), CPython 3.12 takes about a minute to instrument a module of this size.
+
 Download files locally to "document-experts" from Google Drive (ask on Slack) then :
 
 Macro category sheet must be downloaded as a TSV as Dictionnaire - OME.xlsx - Catégories Transversales.tsv.

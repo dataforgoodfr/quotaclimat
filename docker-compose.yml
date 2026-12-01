@@ -347,7 +347,8 @@ services:
     container_name: factiva_to_s3
     build:
       context: ./
-      dockerfile: Dockerfile_factiva_to_s3
+      dockerfile: Dockerfile
+    entrypoint: [ "python", "quotaclimat/data_ingestion/factiva/factiva_to_s3/factiva_to_s3.py" ]
     environment:
       LOGLEVEL: INFO
       PYTHONPATH: /app
@@ -430,7 +431,8 @@ services:
       - 5004:5000
     build:
       context: ./
-      dockerfile: Dockerfile_s3_factiva_to_postgre
+      dockerfile: Dockerfile
+    entrypoint: [ "./entrypoints/s3_factiva_to_postgre.sh" ]
     #entrypoint: ["sleep", "1200"] # use to debug the container if needed
     environment:
       ENV: docker
@@ -558,7 +560,7 @@ services:
       - 5003:5000
     build:
       context: ./
-      dockerfile: Dockerfile_factiva_to_s3
+      dockerfile: Dockerfile
     entrypoint: [ "python", "quotaclimat/data_ingestion/lemonde_ftp/ftp_to_s3.py" ]
     environment:
       FTP_HOST: ftp_server

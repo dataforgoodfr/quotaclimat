@@ -133,6 +133,28 @@ def test_render_steps_pads_the_end():
     ]
 
 
+def test_render_steps_drops_float_residues():
+    # merged ad 381b34eb: 0.96 + 3.5199999809 is short of 4.48 by 2e-8 s. A step of that length was
+    # written d=0.000 in the filter, which ffmpeg reads as an endless black step.
+    segments = [
+        Segment("a", 0.0, 1.0900001525878906, "piece"),
+        Segment("b", 0.96, 3.5199999809265137, "piece"),
+        Segment("c", 4.4800000001, 1.0, "piece"),  # starts 1e-10 s after the end of b
+    ]
+    steps = render_steps(segments, 5.48)
+    assert all(s.duration_sec >= merged_ads.MIN_STEP_SEC for s in steps)
+    assert [s.segment.source_ad_id if s.segment else None for s in steps] == [
+        "a",
+        "b",
+        "c",
+    ]
+    steps = render_steps(segments[:2], 4.48)
+    assert [s.segment.source_ad_id if s.segment else None for s in steps] == [
+        "a",
+        "b",
+    ]
+
+
 def test_plan_from_journal_of_most_recent_occurrence(session):
     _ad(session, "a", 5.0)
     _ad(session, "b", 4.0)
@@ -309,6 +331,67 @@ def test_render_merged_ad_recursively(tmp_path):
     assert os.path.getsize(mp3) > 0
 
 
+def _make_audio_only(path, duration_sec):
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={duration_sec}",
+            "-c:a", "aac", path,
+        ],
+        check=True,
+    )  # fmt: skip
+
+
+@needs_ffmpeg
+def test_render_merged_ad_with_an_audio_only_source(tmp_path):
+    # a source with no video stream used to make ffmpeg fail ("Stream specifier ':v' ... matches
+    # no streams"): it is now black under its sound
+    bucket_dir = tmp_path / "bucket"
+    bucket_dir.mkdir()
+    _make_video(str(bucket_dir / "a.mp4"), 2.0 + 2 * MARGIN, "red")
+    _make_audio_only(str(bucket_dir / "b.mp4"), 1.5 + 2 * MARGIN)
+    plan = MergePlan(
+        "ab",
+        3.5,
+        "end_to_end",
+        segments=[
+            Segment("a", 0.0, 2.0, "piece", DETECTION),
+            Segment("b", 2.0, 1.5, "piece", DETECTION),
+        ],
+    )
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    output = str(tmp_path / "ab.mp4")
+    asyncio.run(
+        render_merged_ad(
+            FakeBucket(str(bucket_dir)), plan, output, str(work_dir), MARGIN
+        )
+    )
+    assert asyncio.run(video_duration(output)) == pytest.approx(
+        3.5 + 2 * MARGIN, abs=0.1
+    )
+
+
+@needs_ffmpeg
+def test_render_merged_ad_audio_only_sources(tmp_path):
+    # every source audio-only: no reference size, the default one is used
+    bucket_dir = tmp_path / "bucket"
+    bucket_dir.mkdir()
+    _make_audio_only(str(bucket_dir / "a.mp4"), 2.0 + 2 * MARGIN)
+    plan = MergePlan(
+        "a2", 2.0, "end_to_end", segments=[Segment("a", 0.0, 2.0, "piece", DETECTION)]
+    )
+    output = str(tmp_path / "a2.mp4")
+    asyncio.run(
+        render_merged_ad(
+            FakeBucket(str(bucket_dir)), plan, output, str(tmp_path), MARGIN
+        )
+    )
+    assert asyncio.run(video_duration(output)) == pytest.approx(
+        2.0 + 2 * MARGIN, abs=0.1
+    )
+
+
 @needs_ffmpeg
 def test_render_merged_ad_fails_without_a_piece(tmp_path):
     bucket_dir = tmp_path / "bucket"
@@ -411,4 +494,67 @@ def test_process_group_records_the_rebuilt_export(monkeypatch):
 def test_process_group_without_flag_records_nothing(monkeypatch):
     exported = {}
     _run_group(monkeypatch, None, exported)
+    assert exported == {}
+
+
+def test_stuck_process_is_killed():
+    # a process that never ends stands for a stuck ffmpeg
+    async def _run():
+        process = await asyncio.create_subprocess_exec(
+            "sleep",
+            "60",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            await merged_ads._communicate(process, 0.5, "sleep")
+        finally:
+            assert process.returncode is not None  # killed, not left running
+
+    with pytest.raises(RuntimeError, match="no answer after"):
+        asyncio.run(_run())
+
+
+def test_exit_reason_names_the_signal():
+    assert merged_ads._exit_reason(1) == "exit code 1"
+    assert "out of memory" in merged_ads._exit_reason(-9)
+    assert merged_ads._exit_reason(-15) == "killed by signal 15"
+
+
+def test_process_group_cancels_a_stuck_rebuild(monkeypatch):
+    async def _needs_export(ad, fs):
+        return True, None
+
+    async def _no_archives(*args, **kwargs):
+        raise RuntimeError("archives gone")
+
+    async def _stuck_rebuild(ad, plan, local_dir, fs, media_sizes=None):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(export, "_check_in_bucket", _needs_export)
+    monkeypatch.setattr(export, "download_media_parts", _no_archives)
+    monkeypatch.setattr(export, "_rebuild_merged_ad", _stuck_rebuild)
+    monkeypatch.setattr(export, "REBUILD_TIMEOUT_SEC", 0.2)
+    ad = Ad(id="m", duration_sec=5.0, fragment_type="advertising")
+    occurrence = Ad_Occurrence(id="m-1", occurrence_date=T0, channel_name="tf1")
+    progress, missing, exported = _Progress(), [], {}
+    asyncio.run(
+        export._process_group(
+            "tf1",
+            T0.date(),
+            [(ad, occurrence)],
+            None,
+            asyncio.Semaphore(2),
+            progress,
+            missing,
+            [],
+            [],
+            lambda ad_id: None,
+            exported,
+            None,
+            asyncio.Semaphore(1),
+        )
+    )
+    assert progress.counts == {"error": 1}
+    assert missing == ["m"]
     assert exported == {}

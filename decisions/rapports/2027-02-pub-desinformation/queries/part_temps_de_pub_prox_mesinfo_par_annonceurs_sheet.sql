@@ -1,26 +1,24 @@
--- Part du temps de pub de chaque catégorie de produit rattaché à une émission à fort taux de mésinformation, sur les
--- chaînes d'information en continu, rangée par secteur, avec la moyenne de chaque secteur. Catégorie inconnue : le nom
--- du secteur.
+-- Part du temps de pub de chaque entreprise annonceuse rattaché à une émission à fort taux de mésinformation, sur les
+-- chaînes d'information en continu, rangée par secteur, avec la moyenne de chaque secteur.
 -- Une ligne par bulle d'un graphique à bulles : étiquette, abscisse, ordonnée, série, taille.
 -- SQL brut, sans variable : les paramètres sont les constantes du CTE parametres.
 --
 -- Colonnes :
---   etiquette : nom de la catégorie ; vide pour les moyennes ;
+--   etiquette : nom de l'entreprise ; vide pour les moyennes ;
 --   x : rang du secteur (1 = premier secteur) ; les bulles d'un même secteur sont alignées verticalement ;
 --   part_proche_pct : part du temps de pub rattaché à une émission à fort taux (de 0 à 100) ;
---   serie : nom du secteur pour les catégories, « Moyenne du secteur » pour les moyennes ;
+--   serie : nom du secteur pour les entreprises, « Moyenne du secteur » pour les moyennes ;
 --   taille : racine carrée des minutes de pub (surface de la bulle proportionnelle aux minutes) ; 4 pour les moyennes ;
 --   secteur, rang_secteur, pub_min : pour vérifier.
 WITH plage AS (
-    SELECT GREATEST(DATE '2025-09-29', (m.fin - INTERVAL '1 year')::date + 1) AS debut, m.fin
-    FROM (SELECT LEAST(MAX(jour), DATE '2026-12-31') AS fin FROM curated.publicite) m
+    SELECT DATE '2026-01-01' AS debut, DATE '2026-12-31' AS fin
 ),
 parametres AS (
     SELECT
         1::numeric AS seuil,
         0.5::numeric AS climat_heures_min,
-        3 AS nb_secteurs,
-        8 AS nb_points
+        9 AS nb_secteurs,
+        6 AS nb_points
 ),
 -- émissions à fort taux sur la période : au moins seuil cas validés par heure consacrée au climat
 -- (public.emission_jour.climat_heures : fenêtres de 20 s avec au moins un mot-clé climat ; biodiversité et
@@ -38,7 +36,7 @@ emissions_fort_taux AS (
 pub AS (
     SELECT
         COALESCE(p.secteur, 'Secteur inconnu') AS secteur,
-        COALESCE(p.categorie, p.secteur, 'Secteur inconnu') AS categorie,
+        p.entreprise AS annonceur,
         p.pub_secondes,
         ef.emission_cle IS NOT NULL AS est_proche
     FROM advertising.pub_annonceur_emission_jour p
@@ -69,28 +67,29 @@ secteurs AS (
     JOIN rang_secteurs r ON r.secteur = pu.secteur
     GROUP BY pu.secteur
 ),
-categories AS (
+annonceurs AS (
     SELECT
         secteur,
-        categorie,
+        annonceur,
         SUM(pub_secondes) / 60 AS pub_min,
         100 * COALESCE(SUM(pub_secondes) FILTER (WHERE est_proche), 0) / SUM(pub_secondes) AS part_pct,
-        ROW_NUMBER() OVER (PARTITION BY secteur ORDER BY SUM(pub_secondes) DESC, categorie) AS rang
+        ROW_NUMBER() OVER (PARTITION BY secteur ORDER BY SUM(pub_secondes) DESC, annonceur) AS rang
     FROM pub
-    GROUP BY secteur, categorie
+    WHERE annonceur IS NOT NULL
+    GROUP BY secteur, annonceur
 ),
 points AS (
     SELECT
         a.*,
         s.rang_secteur
-    FROM categories a
+    FROM annonceurs a
     JOIN secteurs s ON s.secteur = a.secteur
     CROSS JOIN parametres pa
     WHERE s.rang_secteur <= pa.nb_secteurs
       AND a.rang <= pa.nb_points
 )
 SELECT
-    p.categorie AS etiquette,
+    p.annonceur AS etiquette,
     p.rang_secteur AS x,
     ROUND(p.part_pct::numeric, 3) AS part_proche_pct,
     p.secteur AS serie,

@@ -60,277 +60,67 @@ jobs:
       with:
         ref: ${{ needs.bump.outputs.sha }}
     - name: Login to Scaleway Container Registry
-      uses: docker/login-action@v3
+      uses: docker/login-action@v4
       with:
         username: nologin
         password: ${{ secrets.SCALEWAY_API_KEY }}
         registry: ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}
 
-    - name: Build quotaclimat_base image
-      run: docker build -f Dockerfile . -t ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-
-    - name: Tag quotaclimat_base latest image
-      run: docker tag ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }} ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:latest
-
-    - name: Push quotaclimat_base Image
-      run: docker push --all-tags ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base
-
-    - name: Build quotaclimat_with_media_tools image
-      run: docker build -f Dockerfile.with_media_tools --build-arg BASE_IMAGE=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }} . -t ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:${{ env.PROJECT_VERSION }}
-
-    - name: Tag quotaclimat_with_media_tools latest image
-      run: docker tag ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:${{ env.PROJECT_VERSION }} ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:latest
-
-    - name: Push quotaclimat_with_media_tools Image
-      run: docker push --all-tags ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools
-
-    - name: Update import scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
+    # No cleanup: removing the builder at the end of the job takes ~20 s on a runner
+    # that is thrown away anyway
+    - uses: docker/setup-buildx-action@v4
       with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_IMPORT_ID }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/mediatree_import.sh
+        cleanup: false
 
-    - name: update scaleway job definition with version s3
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
+    # Current month, part of the cache key of the apt-get layers (see Dockerfile)
+    - name: Compute apt refresh month
+      id: apt
+      run: echo "month=$(date -u +%Y-%m)" >> $GITHUB_OUTPUT
+
+    # Layer cache stored in the registry under the buildcache tag, written and read by
+    # every deployment (mode=max also caches the builder stage, where poetry install runs).
+    # A cache error doesn't fail the deployment: the build just runs without cache.
+    - name: Build and push quotaclimat_base image
+      uses: docker/build-push-action@v7
       with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_S3_ID }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=python
-          startup-command.1=quotaclimat/data_processing/mediatree/s3/api_to_s3.py
+        context: .
+        file: Dockerfile
+        build-args: APT_REFRESH=${{ steps.apt.outputs.month }}
+        push: true
+        tags: |
+          ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
+          ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:latest
+        cache-from: type=registry,ref=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:buildcache
+        cache-to: type=registry,ref=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
 
-    - name: update scaleway job definition with version stopwords
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
+    # Same Dockerfile, with ffmpeg installed before the code (runtime-media stage)
+    - name: Build and push quotaclimat_with_media_tools image
+      uses: docker/build-push-action@v7
       with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_STOP_WORDS_ID }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/stop_word.sh
+        context: .
+        file: Dockerfile
+        build-args: |
+          RUNTIME=runtime-media
+          APT_REFRESH=${{ steps.apt.outputs.month }}
+        push: true
+        tags: |
+          ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:${{ env.PROJECT_VERSION }}
+          ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:latest
+        cache-from: |
+          type=registry,ref=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:buildcache
+          type=registry,ref=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:buildcache
+        cache-to: type=registry,ref=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
 
-    - name: Update update_job scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
+    # The jobs to update, found by their name in Scaleway, are listed in .github/scaleway_jobs.yml
+    - name: Setup Scaleway CLI
+      uses: scaleway/action-scw@v0
       with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_UPDATE_JOB_ID }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/mediatree_import.sh
-      
-    - name: Update job_thematic_keywords scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }} #scaleway access key
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }} #scaleway secret key
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_THEMATIC_KEYWORDS_JOB_ID }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=python
-          startup-command.1=quotaclimat/data_processing/thematic_extracts/thematic_keywords.py
+        # Pinned like in rrs.yaml: the latest CLI crashed at startup on 2026-10-07
+        version: v2.63.0
+        export-config: true
+        access-key: ${{ secrets.SCW_ACCESS_KEY }}
+        secret-key: ${{ secrets.SCW_SECRET_KEY }}
+        default-organization-id: ${{ secrets.SCW_ORGANIZATION_ID }}
 
-    - name: Update job_thematic_articles scaleway job #job name
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }} #scaleway access key
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }} #scaleway secrt key
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_THEMATIC_ARTICLES_JOB_ID }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=python
-          startup-command.1=quotaclimat/data_processing/thematic_extracts/thematic_articles.py
-    
-
-    - name: Update ad_s01_run_detection scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_ADVERTISING_DETECTION_ID }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/ad_s01_run_detection.sh
-
-    - name: Update ad_s02_run_exportation scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_ADVERTISING_EXPORTATION }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/ad_s02_run_exportation.sh
-
-    - name: Update ad_s05e01_brand_groups_enrichment scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_ADVERTISING_BRAND_GROUPS_ENRICHMENT }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/ad_s05e01_brand_groups_enrichment.sh
-
-    - name: Update ad_s04e01_merge_split_ads scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_ADVERTISING_MERGE_SPLIT_ADS }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/ad_s04e01_merge_split_ads.sh
-
-    - name: Update ad_s05e02_screenshots_enrichment scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_ADVERTISING_SCREENSHOTS }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/ad_s05e02_screenshots_enrichment.sh
-
-    # media tools image: ffmpeg cuts the video of the new ads
-    - name: Update ad_s04e02_manual_corrections scaleway job
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_ADVERTISING_MANUAL_CORRECTIONS }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_with_media_tools:${{ env.PROJECT_VERSION }}
-          startup-command.0=./entrypoints/ad_s04e02_manual_corrections.sh
-
-    # uses the quotaclimat_base image, so updated here once that image is pushed
-    - name: Update Scaleway job definition with Factiva Stats image
-      uses: jawher/action-scw@v2.54.0
-      env:
-        SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-        SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-        SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-        SCW_ZONE: ${{ secrets.SCW_ZONE }}
-      with:
-        args: >-
-          jobs definition update ${{ secrets.SCALEWAY_JOB_FACTIVA_STATS_ID }}
-          image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ env.PROJECT_VERSION }}
-          startup-command.0=python
-          startup-command.1=-m
-          startup-command.2=quotaclimat.data_ingestion.factiva.factiva_to_s3.factiva_stats_to_s3
-
-  build-factiva:
-    needs: bump
-    runs-on: ubuntu-latest
-    env:
-      PROJECT_VERSION: ${{ needs.bump.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.bump.outputs.sha }}
-
-      - name: Login to Scaleway Container Registry
-        uses: docker/login-action@v3
-        with:
-          username: nologin
-          password: ${{ secrets.SCALEWAY_API_KEY }}
-          registry: ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}
-
-      - name: Build factiva_to_s3 image
-        run: docker build -f Dockerfile_factiva_to_s3 . -t ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/factiva_to_s3:${{ env.PROJECT_VERSION }}
-
-      - name: Tag factiva_to_s3 latest image
-        run: docker tag ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/factiva_to_s3:${{ env.PROJECT_VERSION }} ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/factiva_to_s3:latest
-
-      - name: Push factiva_to_s3 Image
-        run: docker push --all-tags ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/factiva_to_s3
-
-      - name: Build s3_factiva_to_postgre image
-        run: docker build -f Dockerfile_s3_factiva_to_postgre . -t ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/s3_factiva_to_postgre:${{ env.PROJECT_VERSION }}
-
-      - name: Tag s3_factiva_to_postgre latest image
-        run: docker tag ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/s3_factiva_to_postgre:${{ env.PROJECT_VERSION }} ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/s3_factiva_to_postgre:latest
-
-      - name: Push s3_factiva_to_postgre Image
-        run: docker push --all-tags ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/s3_factiva_to_postgre
-
-      - name: Build lemonde_web image
-        run: docker build -f Dockerfile_lemonde_web . -t ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/lemonde_web:${{ env.PROJECT_VERSION }}
-
-      - name: Tag lemonde_web latest image
-        run: docker tag ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/lemonde_web:${{ env.PROJECT_VERSION }} ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/lemonde_web:latest
-
-      - name: Push lemonde_web Image
-        run: docker push --all-tags ${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/lemonde_web
-
-      - name: Update Scaleway job definition with Factiva to S3 image
-        uses: jawher/action-scw@v2.54.0
-        env:
-          SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-          SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-          SCW_ZONE: ${{ secrets.SCW_ZONE }}
-        with:
-          args: jobs definition update ${{ secrets.SCALEWAY_JOB_FACTIVA_TO_S3_ID }} image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/factiva_to_s3:${{ env.PROJECT_VERSION }}
-
-      - name: Update Scaleway job definition with S3 Factiva to Postgre image
-        uses: jawher/action-scw@v2.54.0
-        env:
-          SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-          SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-          SCW_ZONE: ${{ secrets.SCW_ZONE }}
-        with:
-          args: jobs definition update ${{ secrets.SCALEWAY_JOB_S3_FACTIVA_TO_POSTGRE_ID }} image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/s3_factiva_to_postgre:${{ env.PROJECT_VERSION }}
-
-      - name: Update Scaleway job definition with Le Monde Web image
-        uses: jawher/action-scw@v2.54.0
-        env:
-          SCW_ACCESS_KEY: ${{ secrets.SCW_ACCESS_KEY }}
-          SCW_SECRET_KEY: ${{ secrets.SCW_SECRET_KEY }}
-          SCW_ORGANIZATION_ID: ${{ secrets.SCW_ORGANIZATION_ID }}
-          SCW_ZONE: ${{ secrets.SCW_ZONE }}
-        with:
-          args: jobs definition update ${{ secrets.SCALEWAY_JOB_LEMONDE_WEB_ID }} image-uri=${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}/lemonde_web:${{ env.PROJECT_VERSION }}
+    - name: Update the Scaleway jobs
+      run: .github/scripts/update_scaleway_jobs.sh "${{ secrets.CONTAINER_REGISTRY_ENDPOINT }}" "${{ env.PROJECT_VERSION }}"

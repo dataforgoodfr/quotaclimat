@@ -8,6 +8,10 @@ step, each with its own entry point:
 - `e02_manual_corrections`: corrections listed by humans in a Google Sheet, for instance after a check of the
   screenshots (`entrypoints/ad_s04e02_manual_corrections.sh`).
 
+Their place among the advertising jobs is drawn in `docs/diagrams/advertising/`: `chaine_publicite.html` (run
+order), `vie_pub_fusionnee.html` (how a merged ad gets its classification) and `corrections_manuelles.html` (flows
+to run after the manual corrections).
+
 ## Merging ads
 
 The database operations of a merge are in `tools/ad_merge.py`, to be reused by every script that merges
@@ -389,6 +393,12 @@ ones were merged from, with the screenshots job (`s05_enrichment/e02_screenshots
 classification, `missing_source` retried, a merged ad without video from the videos of its pieces). It needs the
 environment of the screenshots job (`ADVERTISING_BUCKET_NAME`, `ADVERTISING_BUCKET_REGION`, `SCREENSHOT_ACL`, ffmpeg),
 which the `advertising_exportation` job has. The mosaics are kept in `advertising.ad_screenshot` like the others.
+
+`--only-with-mosaic` (or the env var `ONLY_WITH_MOSAIC=true`, e.g. in a Scaleway job run) does the opposite, for a
+quicker partial run: only the ads whose mosaic is already made (`advertising.ad_screenshot`, status `done`) are read
+and compared. An ad without mosaic is left out on both sides
+of a pair, so its duplicates are not found: a merged ad whose own mosaic is not made yet is skipped even when its
+pieces have theirs. With `--screenshots`, only the mosaics of the pieces of the merged ads can still be missing.
 
 Thresholds are not calibrated: start on a brand (`--brand`) or a duration range (`--min-duration`, `--max-duration`)
 or a sample (`--max-ads`), check pairs at several score levels, then widen. Other filters: `--date-from`/`--date-to`

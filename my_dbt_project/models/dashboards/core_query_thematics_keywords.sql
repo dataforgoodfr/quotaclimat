@@ -7,7 +7,9 @@
 }}
 
 -- Core Query Thematics Keywords makes only sense when looking for keywords,theme, and category together (otherwise duplicates
--- as a keyword inside keyword_with_timestamp is present 4 times, if the keyword has 4 themes)
+-- as a keyword inside keyword_with_timestamp is present 4 times, if the keyword has 4 themes).
+-- count = number of segments (2 minutes) where the keyword was detected with this theme and category. To count a
+-- keyword once per segment whatever its themes (e.g. by sector), use core_query_keywords_macro_category.
 
 WITH program_durations AS (
   SELECT
@@ -70,7 +72,9 @@ keyword_occurrences AS (
       ELSE 'Autre'
     END AS crise_type,
     kw ->> 'theme' AS theme,
-    kw ->> 'keyword' AS keyword
+    kw ->> 'keyword' AS keyword,
+    {{ kw_is_promoted('kw') }} AS is_promoted,
+    'french'::text AS language
   FROM public.keywords k
   LEFT JOIN public.program_metadata pm
     ON k.channel_program = pm.channel_program
@@ -90,11 +94,15 @@ keyword_occurrences AS (
     LOWER(kw ->> 'theme') NOT LIKE '%indirect%'
     AND k.country = 'france'
     AND {{ in_window('k.start') }}
+),
+-- current dictionary by keyword, language and theme (see macros/thematics_keywords.sql)
+dictionary_by_theme AS (
+  {{ dictionary_by_theme() }}
 )
 SELECT
   ko.channel_title,
   ko.week,
-  COALESCE(NULLIF(d.category, ''), 'Transversal') AS category,
+  COALESCE(d.category, 'Transversal') AS category,
   d.high_risk_of_false_positive,
   ko.is_solution,
   ko.is_consequence,
@@ -116,17 +124,20 @@ SELECT
   COUNT(*) AS count,
   COALESCE(wpd.weekly_duration_minutes, 0) AS sum_duration_minutes
 FROM keyword_occurrences ko
-LEFT JOIN public.dictionary d
-  ON d.keyword = ko.keyword AND d.theme LIKE ko.theme || '%' -- ensure matc with indirect theme inside the dictionary table
+-- the French entries only, otherwise a homograph (cop31, ademe) counts once per language
+LEFT JOIN dictionary_by_theme d
+  ON {{ dictionary_join('d', 'ko') }}
 LEFT JOIN weekly_program_durations wpd
   ON wpd.channel_title = ko.channel_title AND wpd.week = ko.week
+-- one row per keyword and language: the French one only, otherwise a homograph (cop31, co2) counts twice
 LEFT JOIN public.keyword_macro_category kmc
   ON kmc.keyword = ko.keyword
+ AND kmc.language = ko.language
 GROUP BY
   ko.channel_title,
   ko.week,
   d.high_risk_of_false_positive,
-  COALESCE(NULLIF(d.category, ''), 'Transversal'),
+  COALESCE(d.category, 'Transversal'),
   ko.is_solution,
   ko.is_consequence,
   ko.is_cause,

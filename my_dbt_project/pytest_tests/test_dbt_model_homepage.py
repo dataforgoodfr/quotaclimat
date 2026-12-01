@@ -34,14 +34,14 @@ def run_dbt_command(command_args):
 # @pytest.fixture(scope="module", autouse=True)
 def seed_dbt():
     """Run dbt seed once before any test."""
-    commands = ["seed", "--select", "program_metadata","--select", "time_monitored","--select", "keywords","--select", "dictionary","--select", "keyword_macro_category", "--full-refresh"]
+    # chaine_communaute_belgique: language of the Belgian channels, read by core_query_thematics_keywords_i8n
+    commands = ["seed", "--select", "program_metadata","--select", "time_monitored","--select", "keywords","--select", "dictionary","--select", "keyword_macro_category", "--select", "chaine_communaute_belgique", "--full-refresh"]
     logging.info(f"pytest running dbt seed : {commands}")
     run_dbt_command(commands)
 
 
-seed_dbt()
-
-GRANT_ROLES = ["climateguard-reader-user", "metabase-analytics-dev", "metabase-analytics-prod"]
+# the seeds grant select to these roles (dbt_project.yml): create them before seeding, on an empty database too
+GRANT_ROLES = ["rrs-read-dev", "rrs-read-prod", "climateguard-reader-user", "metabase-analytics-dev", "metabase-analytics-prod"]
 
 
 def create_test_roles():
@@ -65,6 +65,7 @@ def create_test_roles():
 
 
 create_test_roles()
+seed_dbt()
 
 @pytest.fixture(scope="module", autouse=True)
 def run_core_query_thematics_keywords():
@@ -334,6 +335,38 @@ def test_core_query_thematics_keywords_values_i8n(db_connection):
         row_trimmed = row[: -2] + row[-1:]
 
         assert row_trimmed == expected_trimmed, f"Unexpected values: {row}"
+
+def test_core_query_thematics_keywords_homograph_counted_once(db_connection):
+    """A keyword of several languages in the dictionary (ademe: 11 languages, green deal: 9) and in
+    keyword_macro_category (green deal: French and Dutch) counts once per segment: only the French entries are joined.
+    Before, the join on the keyword alone gave 22 for ademe (2 segments x 11 languages) and 9 for green deal."""
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT keyword, channel_title, count
+            FROM public.core_query_thematics_keywords
+            WHERE keyword IN ('ademe', 'green deal') AND theme = 'changement_climatique_constat'
+            ORDER BY keyword
+        """)
+        assert cur.fetchall() == [('ademe', 'TF1', 2), ('green deal', 'Arte', 1)]
+
+
+def test_core_query_thematics_keywords_i8n_belgium_language(db_connection):
+    """Belgian channels join the dictionary of their community (seed chaine_communaute_belgique): green deal counts
+    once per segment on BX1 (French-speaking) and on tvl (Dutch-speaking), and keeps the category of the French
+    dictionary in the theme ressources."""
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT channel_title, theme, category, count
+            FROM public.core_query_thematics_keywords_i8n
+            WHERE country = 'belgium'
+            ORDER BY channel_title, theme
+        """)
+        assert cur.fetchall() == [
+            ('BX1', 'changement_climatique_constat', 'Transversal', 1),
+            ('BX1', 'ressources', 'Concepts généraux', 1),
+            ('TVL', 'changement_climatique_constat', 'Transversal', 2),
+        ]
+
 
 def test_core_query_environmental_shares_values(db_connection):
 

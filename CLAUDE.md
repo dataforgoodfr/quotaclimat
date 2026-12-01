@@ -247,7 +247,7 @@ Les codes couleur des objets affichés (crises, maillons de la chaîne causale..
 ## Tables dbt lues par les requêtes
 
 - `analytics` : `program`, `environmental_shares_with_desinfo_counts`, `cas_de_mesinformation`, `cas_affirmation_cible`, `cas_categorie_visee`, `publicites`, `task_global_completion`, `dbt_objects`.
-- `public` : `emission_jour`, `pollution_chimique_mots_cles` et `chaine_communaute_belgique` (seeds, tableaux de bord « Belgique - Pollution chimique »).
+- `public` : `emission_jour`, `pollution_chimique_mots_cles` et `chaine_communaute_belgique` (seeds, tableaux de bord « Belgique - Pollution chimique »), `core_query_keywords_macro_category` et `core_query_keywords_macro_category_be` (segments par mot-clé et secteur, sans double compte entre thèmes ; à préférer à une somme de `core_query_thematics_keywords*.count` sur un mot-clé).
 - `advertising` : `pub_annonceur_emission_jour`, `ad_*`, seeds `ref_*`.
 - `curated` : `chaine`, `publicite`, `cas_mesinformation`, `emission_jour` (voir « Schéma curated »).
 

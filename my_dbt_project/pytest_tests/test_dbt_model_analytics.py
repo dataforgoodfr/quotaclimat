@@ -1877,6 +1877,83 @@ def test_pollution_chimique_seeds(db_connection):
         assert [r[0] for r in cur.fetchall()] == sorted(channel_titles_belgium_flanders)
 
 
+def test_core_query_keywords_macro_category(db_connection):
+    """One row per channel, week, keyword and active sector, whose count is the number of segments where the keyword
+    was detected (themes without "indirect"), whatever its themes and categories: summing
+    core_query_thematics_keywords over a keyword counts it once per theme and category."""
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT channel_title, week, keyword, categorie, count(*)
+            FROM public.core_query_keywords_macro_category
+            GROUP BY 1, 2, 3, 4
+            HAVING count(*) > 1
+        """)
+        assert cur.fetchall() == []
+        # the count of a keyword is the same in each of its sectors, and equals its distinct segments
+        cur.execute("""
+            WITH segments AS (
+                SELECT COALESCE(pm.channel_title, k.channel_title) AS channel_title,
+                       DATE_TRUNC('week', k.start)::date AS week,
+                       kw ->> 'keyword' AS keyword,
+                       COUNT(DISTINCT k.start) AS nb_segments
+                FROM public.keywords k
+                LEFT JOIN public.program_metadata pm
+                  ON k.channel_program = pm.channel_program AND k.channel_name = pm.channel_name
+                 AND COALESCE(NULLIF(((EXTRACT(DOW FROM k.start)::int + 1 + 6) % 7), 0), 7) = pm.weekday
+                 AND CAST(k.start AS date) BETWEEN CAST(pm.program_grid_start AS date)
+                                               AND CAST(pm.program_grid_end AS date),
+                     json_array_elements(k.keywords_with_timestamp::json) AS kw
+                WHERE k.country = 'france' AND LOWER(kw ->> 'theme') NOT LIKE '%indirect%'
+                GROUP BY 1, 2, 3
+            )
+            SELECT m.keyword, m.categorie, m.count, s.nb_segments
+            FROM public.core_query_keywords_macro_category m
+            LEFT JOIN segments s USING (channel_title, week, keyword)
+            WHERE s.nb_segments IS DISTINCT FROM m.count
+        """)
+        assert cur.fetchall() == []
+        # green deal: French and Dutch rows in keyword_macro_category, counted once
+        cur.execute("""
+            SELECT channel_title, keyword, categorie, count, country
+            FROM public.core_query_keywords_macro_category
+            WHERE keyword IN ('ademe', 'green deal')
+            ORDER BY keyword, categorie
+        """)
+        assert cur.fetchall() == [
+            ('TF1', 'ademe', 'General', 2, 'france'),
+            ('Arte', 'green deal', 'Bâtiments', 1, 'france'),
+            ('Arte', 'green deal', 'Energie', 1, 'france'),
+        ]
+
+
+def test_core_query_keywords_macro_category_be(db_connection):
+    """Belgium: the dictionary and keyword_macro_category of the channel's community (seed
+    chaine_communaute_belgique). green deal is said on BX1 (French-speaking) in one segment with two themes, and on tvl
+    (Dutch-speaking) in two segments: 1 and 2 segments by sector, not one per theme or per language."""
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT channel_title, theme, category, high_risk_of_false_positive, count
+            FROM public.core_query_thematics_keywords_be
+            ORDER BY channel_title, theme
+        """)
+        assert cur.fetchall() == [
+            ('BX1', 'changement_climatique_constat', 'Transversal', False, 1),
+            ('BX1', 'ressources', 'Concepts généraux', False, 1),
+            ('TVL', 'changement_climatique_constat', 'Transversal', False, 2),
+        ]
+        cur.execute("""
+            SELECT channel_title, channel_name, keyword, categorie, count
+            FROM public.core_query_keywords_macro_category_be
+            ORDER BY channel_title, categorie
+        """)
+        assert cur.fetchall() == [
+            ('BX1', 'BX1', 'green deal', 'Bâtiments', 1),
+            ('BX1', 'BX1', 'green deal', 'Energie', 1),
+            ('TVL', 'tvl', 'green deal', 'Bâtiments', 2),
+            ('TVL', 'tvl', 'green deal', 'Energie', 2),
+        ]
+
+
 def test_fixture_seeds_disabled_in_production():
     """The fixture seeds have the names of the production tables (public.keywords...): with the production
     environment of entrypoints/dbt.sh (DBT_ENV=prod, `docker` target, no DBT_ENABLE_FIXTURE_SEEDS), a `dbt seed` or

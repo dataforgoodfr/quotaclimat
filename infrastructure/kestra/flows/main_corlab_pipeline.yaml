@@ -27,6 +27,14 @@ inputs:
     type: INT
     defaults: 19
     description: Id of the Cloud Storage of that project in Label Studio (the S3 storage id, see detect_misinformation/jobs/README.md). Defaults to 19.
+  - id: api_data_overwrite
+    type: BOOL
+    defaults: true
+    description: "API_DATA_OVERWRITE=1: fetch from Mediatree again and overwrite channel/days already on S3. Defaults to true."
+  - id: label_misinformation_overwrite
+    type: BOOL
+    defaults: true
+    description: "LABEL_MISINFORMATION_OVERWRITE=1: reprocess extracts not yet included in Label Studio. Defaults to true."
 
 tasks:
   - id: ingest_data_to_s3
@@ -43,6 +51,8 @@ tasks:
       - cd /app && python /app/quotaclimat/data_processing/mediatree/s3/api_to_s3.py
     shmSize: 10gb
     env:
+      # The job tests bool(env), so the variable must be empty (not "0") when off.
+      API_DATA_OVERWRITE: "{{ inputs.api_data_overwrite ? '1' : '' }}"
       API_TO_S3_CONCURRENCY: 10
       BUCKET_NAME: mediatree-corlab-prod
       COUNTRY: clb
@@ -135,7 +145,7 @@ tasks:
       KEYWORDS_URL: https://keywords.mediatree.fr/api/v2/subtitle/
       LABEL_STUDIO_PROJECT: "{{ inputs.label_studio_project }}"
       LABEL_STUDIO_PROJECT_ID: "{{ inputs.label_studio_project_id }}"
-      LABEL_MISINFORMATION_OVERWRITE: 1
+      LABEL_MISINFORMATION_OVERWRITE: "{{ inputs.label_misinformation_overwrite ? '1' : '' }}"
       LABEL_STUDIO_URL: https://barometre7kfudatm-labelstudio.functions.fnc.fr-par.scw.cloud
       LOGLEVEL: INFO
       MEDIATREE_AUTH_URL: https://keywords.mediatree.fr/api/auth/token/

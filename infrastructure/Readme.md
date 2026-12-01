@@ -24,6 +24,7 @@ infrastructure/
 │   ├── terragrunt.hcl         # Root config: backend, provider, terraform_binary
 │   ├── advertising/           # Label Studio + advertising detection infra
 │   ├── barometre/              # Barometre database infra
+│   ├── corlab/                # Corlab project (prod only): Scaleway project, mediatree/misinformation buckets, IAM application + API key
 │   ├── misinformation/        # Label Studio + label-misinformation job per country (climate-safeguards-<env>)
 │   ├── rrs/                   # RRS database + serverless jobs + extended perimeter (Droit à l'info)
 │   │   └── template/
@@ -334,6 +335,19 @@ htpasswd -nB admin | sed -e 's/\$/\$\$/g'
 ## Resource inventory
 
 Every target below is deployed once per environment (`dev`/`prod`) from its `template/`, except `orchestrator` which is a single shared instance (`prod` only — `orchestrator/dev` has no `terragrunt.hcl`). List `make env=<env> target=<target> tg-state-list` for the authoritative, live state.
+
+### `corlab` (`live/corlab/template/`)
+`prod` only (`live/corlab/prod/`, no `dev`). Deploy: `make env=prod target=corlab tg-init`, `tg-plan`, `tg-apply`. The access and secret keys are read with `make env=prod target=corlab tg-output name=access_key` and `name=secret_key`, and go into `.env.secrets` as `CORLAB_SCW_ACCESS` / `CORLAB_SCW_SECRET` (read by the `corlab/pipeline` flow, see `docs/windmill_flows.md`). The server (PostgreSQL, Metabase) is deployed by `corlab/` (Ansible), not here.
+
+| Resource | Address | Purpose |
+|---|---|---|
+| Scaleway Project | `scaleway_account_project.project` | Separate project named `corlab` |
+| Time sleep | `time_sleep.wait_for_project` | Waits for the project to propagate (Scaleway returns 403 right after its creation) |
+| Object Storage bucket | `scaleway_object_bucket.mediatree` | `mediatree-corlab-prod` (fr-par), Mediatree transcripts |
+| Object Storage bucket | `scaleway_object_bucket.misinformation` | `misinformation-corlab-prod` (fr-par), misinformation extracts |
+| IAM Application | `scaleway_iam_application.corlab` | App identity of the pipeline |
+| IAM Policy | `scaleway_iam_policy.corlab` | Object Storage read/write/delete and bucket read, scoped to the `corlab` project (which holds only these two buckets) |
+| IAM API key | `scaleway_iam_api_key.corlab` | Access/secret key pair for the two buckets (outputs `access_key`, `secret_key`) |
 
 ### `advertising` (`live/advertising/template/`)
 | Resource | Address | Purpose |

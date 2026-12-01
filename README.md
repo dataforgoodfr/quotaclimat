@@ -224,31 +224,42 @@ Before running the detection, you can check which 2-minutes files of a week are 
 ```
 COVER_CHECK_ONLY=true START_DATE=2026-10-12 poetry run python quotaclimat/data_ingestion/advertising/s01_detection/run.py
 ```
-- `START_DATE` is the Monday of the week (at least 7 days ago). `COVER_CHECK_CHANNELS=tf1,france2` limits the check to some channels.
+- `START_DATE` is the Monday of the week, complete in Mediatree's bucket (from the Tuesday after it, 6 a.m. Paris time, see `MEDIATREE_DATA_DELAY_HOURS` below). `COVER_CHECK_CHANNELS=tf1,france2` limits the check to some channels.
 - The expected files are the shows of the program grid (see "Program Metadata table") whose grid is valid that week, with margins of 15 minutes before and after (`PROGRAM_MARGIN_BEFORE_MINUTES`, `PROGRAM_MARGIN_AFTER_MINUTES`), rounded up to Mediatree's even minutes.
 - The report gives a table per channel (missing time, shows entirely missing, partly missing, or complete but with missing margins), then for each channel the shows not fully received and the missing time slots, grouped by time of day (a slot missing every day is written once, `every day`).
 
 The same summary is written in the text report of a normal detection run.
 
 ### Run the advertising detection
-`entrypoints/ad_s01_run_detection.sh` (Scaleway job `ad_s01_run_detection`) processes one week (Monday to Sunday, Paris time) of one channel per run. Only the 2-minutes files of the shows of the program grid (see "Program Metadata table") (with the same margins as the cover check) are downloaded and analysed: files of the bucket outside the program are skipped, missing ones are reported in the text report. The job's disk is 1 GB while a week of audio weighs several GB (up to ~7 GB for a 24h news channel): files are downloaded, split in chunks and deleted by batches of 100 (`DOWNLOAD_BATCH_SIZE` in `e00_download_audio.py`).
+`entrypoints/ad_s01_run_detection.sh` (Scaleway job `ad_s01_run_detection`) processes one week (Monday to Sunday, Paris time) of every channel that needs it, one channel after the other, then stops:
+
+1. it reads the date of the last occurrence of every channel of `ROLLING_CHANNELS` in `advertising.ad_occurrence` and logs a summary (`State of the channels`): last occurrence and next week to process (the Monday after it) of each channel;
+2. the week to process is the oldest of these next weeks;
+3. the channels to run are the ones whose next week is this one (the others have already been processed on it);
+4. these channels are processed one by one, in the order of `ROLLING_CHANNELS`. A channel that fails does not stop the others: the job fails at the end, and the next run takes this channel again (it is still on the oldest week). The same goes for a run stopped by the job's timeout. The logs end with the status and the duration of every channel (`Result of the week of ...`).
+
+So each run moves the late channels one week forward, and once every channel is on the same week, each run processes one week of all of them. The job's timeout has to cover a week of every channel.
+
+A week in which a channel gets no occurrence at all (no file in Mediatree's bucket, for instance) does not move its last occurrence: the next runs take the same week of this channel again, and the other channels wait. Run the following week by hand for this channel (`CHANNEL`, `START_DATE`) to get out of it.
+
+Only the 2-minutes files of the shows of the program grid (see "Program Metadata table") (with the same margins as the cover check) are downloaded and analysed: files of the bucket outside the program are skipped, missing ones are reported in the text report. The job's disk is 1 GB while a week of audio weighs several GB (up to ~7 GB for a 24h news channel): files are downloaded, split in chunks and deleted by batches of 100 (`DOWNLOAD_BATCH_SIZE` in `e00_download_audio.py`). When a run processes several channels, each channel runs in its own Python process (`_run_in_subprocess` of `run.py`, spawn): Python does not give back to the system the memory of the objects it freed, so without it the memory of the job rose from channel to channel. A channel whose process fails (exit code in the logs, `-9` when it is killed) is marked `FAILED` and the next channels still run. The local caches (`.cache`: chunks, reports, audio) are deleted after each channel.
 
 | Variable | Purpose |
 |---|---|
-| `CHANNEL` | Channel to process. Empty: taken from `SCHEDULED_ROLLING_CHANNELS`, then `ROLLING_CHANNELS` |
-| `SCHEDULED_ROLLING_CHANNELS` | Channels the job's cron goes through, e.g. `tf1,itele,arte`: the n-th run of a cron's hours runs the n-th channel. Needs `SCHEDULED_ROLLING_CHANNELS_CRON` |
-| `SCHEDULED_ROLLING_CHANNELS_CRON` | The job's cron, e.g. `*/30 1-6 * * *` (every 30 minutes) or `55 7-18 * * *` (every hour at minute 55). It must have one of these two exact shapes, its weekday can be a number or `*` (every day). Several crons are separated by `;` (`15 8-12 * * *;15 20-23 * * *`): each one goes through the whole list. Starting with `-` disables the rotation |
-| `SCHEDULED_ROLLING_CHANNELS_TIMEZONE` | Time zone of the job's cron (default `Europe/Paris`): the cron hours are read in it, not in the container's UTC |
-| `ROLLING_CHANNELS` | `tf1,france2`: rotation of the channels over 2 hours (see `run.py`) |
-| `START_DATE` | Monday of the week to process. Empty: the Monday after the last week with occurrences of the channel in `advertising.ad_occurrence` |
-| `MINIMAL_START_DATE` | Monday to start from for a channel without any occurrence |
-| `AUDIO_WORKERS` | Number of processes (default: Scaleway CPUs minus 2) |
+| `ROLLING_CHANNELS` | Channels of the job, e.g. `tf1,itele,arte` |
+| `CHANNEL` | Processes this channel only, instead of `ROLLING_CHANNELS` |
+| `START_DATE` | Monday of the week to process, for every channel of the run (already processed or not). Empty: the oldest "Monday after the last week with occurrences" of the channels |
+| `MINIMAL_START_DATE` | Monday to start from for a channel without any occurrence. A channel added to `ROLLING_CHANNELS` starts from it: it is the only one to run until it has caught up with the others |
+| `MEDIATREE_DATA_DELAY_HOURS` | Hours after the end of the week (Monday midnight, Paris time) before processing it, for Mediatree to deliver its last day (default: 30, Tuesday 6 a.m.) |
+| `AUDIO_WORKERS` | Number of worker processes of the CPU bound steps: audio processing, `chunk_identification` and `chunk_grouping` (default: Scaleway CPUs minus 1, the main process downloading the audio and reading the database) |
 
-The logs give the start and the duration of every step (`Step <name>: start`, `Step <name>: done in <n>s`): `audio_listing`, `audio_download_and_processing`, `chunk_identification`, `chunk_grouping`, `fragment_classification`, `clean_pre_existing_occurrences`, `database_storage`. `chunk_identification` compares the chunks of the week to the fingerprints of every ad of `advertising.ad`, so it grows with the table: it logs its progress every 30 seconds (ads compared out of the total, fingerprints, candidate and matching chunks).
+Every log line of a channel starts with its name (`tf1 | INFO - ...`, `set_log_prefix` of `quotaclimat/utils/logger.py`, worker processes included). The logs give the start and the duration of every step (`Step <name>: start`, `Step <name>: done in <n>s`): `audio_listing`, `audio_download_and_processing`, `chunk_identification`, `chunk_grouping`, `fragment_classification`, `clean_pre_existing_occurrences`, `database_storage`. The start of a step gives the memory used, its end the peak during the step (sampled every 5 seconds, `s01_detection/tools/memory.py`): `job` is the memory of the container (cgroup, page cache included), the one compared to the job's limit, `main process` the resident memory of the process of the channel (without its workers). `After <channel>, memory: ...` gives the memory of the job once the process of the channel has ended. `chunk_identification` compares the chunks of the week to the fingerprints of every ad of `advertising.ad`, so it grows with the table: it logs its progress every 30 seconds (ads compared out of the total, fingerprints, candidate and matching chunks).
 
-There is no default value: without a channel or a start date the job fails. When the week to process is not finished yet (less than 7 days ago), the job stops without doing anything, so a scheduled catch-up stops by itself.
+There is no default value: without channels, or without a start date for a channel that has no occurrence, the job fails before processing anything. When the week to process is not complete in Mediatree's bucket yet, the job stops without doing anything, so a scheduled catch-up stops by itself. Mediatree delivers a day about 24 hours after it ends, and the last Sunday show (with its margin) can end on Monday morning: a week is processed from the Monday after it, midnight Paris time, plus `MEDIATREE_DATA_DELAY_HOURS` (default 30, so from Tuesday 6 a.m.). The check also applies with `START_DATE`: a week processed with its last day missing would not be taken again, the next run starting from the Monday after its last occurrence.
 
 The chunks of the week are first compared with the ads already in `advertising.ad` (`e03_already_identified_advertising.py`). Only the ads detected less than 3 months before the Monday of the processed week are searched for (`KNOWN_AD_MAX_AGE`): first detection or last occurrence not deleted, on any channel. An older ad that is broadcast again is detected as a new ad.
+
+The comparisons of fingerprints of `chunk_identification` (a task per page of 1000 ads of the database) and `chunk_grouping` (a task per range of 500 chunks of the week, candidate search and comparison) run in the `AUDIO_WORKERS` processes (`s01_detection/tools/parallel.py`). The fingerprints of the week are given to them once, packed in numpy arrays (with the fork start method, the workers share them without copy). The garbage collector is frozen (`gc.freeze()`, `frozen_gc` of `parallel.py`) while a pool of workers lives, the audio processing pool included: otherwise the full collections of each worker write in the Python objects inherited from the main process (the chunks of the week), and each worker gets its own copy of them. `fragment_classification` stays in one process: its merges of groups that follow each other (`Classification: merging <n> couples of groups` in the logs) only visit the fragments of the two groups.
 
 ### Explore postgres data using Metabase - a BI tool
 ```
@@ -295,12 +306,25 @@ docker compose up test # test is the container name running pytest test
 ## Deploy
 Every commit on the `main` branch will build an deploy to the Scaleway container registry a new image that will be deployed. Have a look to `.github/deploy-main.yml`.
 
+Every push on any branch also builds `quotaclimat_base` and pushes it to the dev Scaleway registry, tagged `<branch>` and `<branch>-<short sha>` (job `build_and_push_docker_image` in `.github/workflows/test.yml`). Its Docker layer cache is stored in the same registry under the `buildcache-<branch>` tags: every branch reads `buildcache-main` and its own, so `poetry install` only runs again when `poetry.lock` changes. These tags can be deleted at any time, the next build just runs without cache.
+
+The deployment (`.github/workflows/deploy-main.yml`) does the same in the production registry: each image (`quotaclimat_base`, `quotaclimat_with_media_tools`) has a `buildcache` tag, written and read by every deployment. `quotaclimat_with_media_tools` is built from the same `Dockerfile` with `--build-arg RUNTIME=runtime-media`, which installs ffmpeg before the code so that it stays cached. Every Scaleway job runs on one of these two images, with its own startup command set by the deployment (the print media jobs too, see [README_PRINT_MEDIA.md](README_PRINT_MEDIA.md)): a new job gets a `startup-command` rather than an image of its own. The jobs updated by the deployment, found by their name in Scaleway, are listed with their image and startup command in [.github/scaleway_jobs.yml](.github/scaleway_jobs.yml): to deploy a new job, create it in the Scaleway console, then add it there (no secret with its id).
+
+The `apt-get install` layers take the current month as `APT_REFRESH` build argument (set by the workflows): the system packages are reinstalled, with their security fixes, once a month instead of staying frozen in the cache.
+
+The version bump on `main` changes `pyproject.toml` at every merge. So that it doesn't invalidate the cache of `poetry install`, the Dockerfiles install the dependencies from a copy of `pyproject.toml` whose version is replaced by `0.0.0` (`deps` stage); the image keeps the real `pyproject.toml`.
+
+In the runtime stage of the Dockerfiles, everything after the venv is a `COPY --link` and there is no `RUN`: each of these layers is built on its own, so a deployment that only changes the code doesn't download the venv layer from the cache, it only pushes the new code layers. The `poetry install` layer drops Poetry's download cache (`rm -rf $POETRY_CACHE_DIR`), and Poetry itself is installed into the venv in the `builder` stage (the entrypoints use `poetry run`).
+
 Learn [more here.](https://www.scaleway.com/en/docs/tutorials/use-container-registry-github-actions/)
 
 ## Monitoring
 With Sentry or [GlitchTip](https://glitchtip.com) (Sentry-compatible, hosted on the orchestrator, see `infrastructure/Readme.md`), with env variable `SENTRY_DSN`. The jobs call `sentry_init()` (`quotaclimat/utils/sentry.py`), which tags events and logs with `country` (`COUNTRY`), `service` (`SERVICE_NAME`, or the name of the entry script) and sets `environment` from `ENV`.
 
 Learn more here : https://docs.sentry.io/platforms/python/configuration/options/
+
+### Log format
+The jobs that call `getLogger()` (`quotaclimat/utils/logger.py`) write `LEVEL - file.py:line | message`, without the time: Scaleway Cockpit and Kestra already put it in front of each line. The level stays in the line because Cockpit reads it from there (a line without it shows as `UNK`). `LOG_TIME=true` puts the time back, to run a script locally. Lines are colored only when stdout is a terminal (`LOG_COLOR=true`/`false` forces it): Cockpit (Grafana) takes as level the first level word of the line, and a color code glued to `INFO` hides it, so the line showed as `UNK`, or as `ERROR` when the message contained `error` (e.g. `error=23` in a progress line). `set_log_prefix("tf1")` (or `getLogger(prefix="tf1")`) starts every following line with `tf1 | `, `set_log_prefix(None)` removes it.
 
 ### Send logs to Sentry
 By setting `SENTRY_LOGGING` to `"true"` we can send the job logs (`INFO` and above) to sentry or GlitchTip (as Scaleway Cockpit is not always reliable). The Kestra flows `barometre`, `barometre-catchup` and `barometre-i18n` (and the dev one) set it.
@@ -445,7 +469,10 @@ In order to maintain channel perimeter (weekday, hours) up to date, we save the 
 
 ## Keywords
 ## Produce keywords list from Excel files
-How to update `quotaclimat/data_processing/mediatree/keyword/keyword.py` from shared excel files ?
+How to update the keyword dictionary from shared excel files ?
+
+The dictionaries are `quotaclimat/data_processing/mediatree/keyword/keyword.json` (`THEME_KEYWORDS`) and `macro_category.json` (`MACRO_CATEGORIES`), loaded by `keyword.py` and `macro_category.py`. They are JSON, not Python literals: under a tracer (coverage in the CI, a debugger), CPython 3.12 takes about a minute to instrument a module of this size.
+
 Download files locally to "document-experts" from Google Drive (ask on Slack) then :
 
 Macro category sheet must be downloaded as a TSV as Dictionnaire - OME.xlsx - Catégories Transversales.tsv.
@@ -465,6 +492,14 @@ The France grid follows the perimeter Mediatree records for us (contract annex).
 `quotaclimat/data_processing/mediatree/program_metadata.py` builds the grid from these files (one entry per weekday, with its duration and an id), and `create_tables()` (`postgres/schemas/models.py`) writes it into the Program Metadata table at each import: there is no file to regenerate after updating a `channel_program.py`. The SQL queries and the advertising detection read this grid.
 
 Program data will not be updated to avoid lock concurrent issues when using `UPDATE=true` for keywords logic. Note: The default case will update them.
+
+### Corlab perimeter (radios, separate database)
+The Corlab project tracks 11 French local radios (`radio-kreiz-breizh`, `radio-laser`, `radio-parole-de-vie`, `radio-tregor-goelo`, `timbrefm`, `transistoch`, `euradio`, `jadefm`, `jetfm`, `fidelite`, `radio-campus-angers`) in its own database (deployed by [`corlab/`](corlab/README.md)). They form a virtual country, code `clb`, name `corlab`, language `french`, defined as `CORLAB` in `quotaclimat/data_processing/mediatree/i8n/country.py` (not part of `ALL_COUNTRIES`: run it with `COUNTRY=clb`). S3 data is partitioned under `country=corlab/`.
+
+* **Program grid**: `quotaclimat/data_processing/mediatree/i8n/corlab/channel_program.py`, built from the spreadsheet "Grille Ondes Durables - Corlab" (grid start `2026-10-01`, programs aired every other week or once a month are listed every week, a program with several slots on the same day carries its start time in its name so that the program ids stay unique). Edit it like any other grid (never delete a line, close it with `program_grid_end`). The channels are declared in `channel_mapping` of `program_metadata.py` (`radio: true`, `public: false`).
+* **`CORLAB_PERIMETER`** env variable (`"true"`/`"false"`, default `"false"`): with `true`, `build_program_metadata` loads **only** the Corlab grid (the database holds none of the other countries); with `false` the Corlab programs never reach the other databases. `my_dbt_project/dbt_project.yml` then grants `select` to the prod roles (`rrs-read-dev`, `rrs-read-prod`, `climateguard-reader-user`, `metabase-analytics-prod`, created by `corlab/`) whatever `DBT_ENV` is.
+* **Flow**: `corlab/pipeline` (Windmill `f/corlab/pipeline`, Kestra `infrastructure/kestra/flows/main_corlab_pipeline.yaml`, no schedule): Mediatree to S3 (`mediatree-corlab-prod`), keywords, misinformation (`misinformation-corlab-prod`), dbt, against the database deployed by `corlab/`. Secrets: `CORLAB_PG_HOST`, `CORLAB_PG_USER`, `CORLAB_PG_PASSWORD`, `CORLAB_SCW_ACCESS`, `CORLAB_SCW_SECRET` (see `docs/kestra_flows.md`, "corlab-pipeline"). Label Studio ingestion is skipped until `db_config_corlab_perimeter` (`quotaclimat/data_ingestion/labelstudio/configs.py`) lists a project.
+* `detect_misinformation/jobs/label_misinformation/app/country.py`: `CORLAB_COUNTRY` (`COUNTRY=clb`, never swept in by `all`/`prod`/`legacy`). Its bucket and Label Studio ids are placeholders to set.
 
 ### Extended perimeter (Droit à l'info)
 For the "Droit à l'info" scope, we track an extended set of France programs (`tf1`, `france2`, `fr3-idf`, `rtl`, `france5`, `tmc`, `lcp`) on top of the regular France perimeter, defined in `quotaclimat/data_processing/mediatree/i8n/extended_france/`. This uses the country code `ext-fra` (`EXTENDED_FRANCE` in `country.py`), which shares the `french` language and subtitle format with `fra`/`bel` - subtitle matching in `detect_keywords.py` is routed by `country.language == "french"`, not by a per-country code allowlist, so extended perimeter automatically reuses the same French subtitle matching logic.
@@ -615,6 +650,22 @@ docker compose exec testconsole bash
 ```
 #### Run belgium
 Only for belgian data using .csv
+
+The partner sends either weekly `.csv` files or, since October 2026, `.srt` files (one folder per channel, one file per day). The SRT files are first converted to the partner `.csv` layout, then processed like any other `.csv`.
+
+**Step 1 (only for `.srt` deliveries)**: put the delivery in `i8n/csa-belge/` (e.g. `i8n/csa-belge/tv Bel fr octobre 2026/<CHANNEL>/<YYYYMMDDHHMMSS>.srt`) and run from `i8n/`:
+```bash
+poetry run python3 srt-channel-to-csv.py "csa-belge/tv Bel fr octobre 2026"
+# only some channels:
+poetry run python3 srt-channel-to-csv.py "csa-belge/tv Bel fr octobre 2026" --channels ACTV BX1
+```
+- Every channel folder containing `.srt` files is converted. The file name is the start of the recording, the cue timestamps are offsets from it.
+- Rows are split by month half and written to `csa-belge/<year>/<month>/<1-14|15+>/<first day>_<last day>_<FileName>.csv` (existing files are overwritten), with no header and `;` as separator: `channel;program;DD/MM/YYYY HH:MM:SS;text`.
+- The srt folder name is mapped to the partner file name by `FILE_NAMES` in the script (e.g. `CANALC` → `Boukè`, `RTC` → `Qu4tre`, `RTL` → `RTLTVi`). A new channel keeps its folder name: add it to `FILE_NAMES` if the partner uses another name.
+- The first column is the folder name in upper case (`CanalZoom` → `CANALZOOM`).
+- Only the cues inside the program grid of the channel are kept (`PROGRAM_GRID` in the script: program, weekdays, start and end time per channel, from the partner grid); the program column is filled with the program name. Where two programs overlap (e.g. `QR Débat` and `#Investigations`), the one that started last wins. A channel absent from `PROGRAM_GRID` is skipped: add it there when the partner grid changes.
+
+**Step 2**:
 
 Warning: this job is not automated as the process depending on getting the data is manual (emails), so we have to modify [the script here](https://github.com/dataforgoodfr/quotaclimat/blob/01e5ede5152d4113c68bcf994f13c7b2baa30dd6/i8n/srt-to-mediatree-format.py#L259-L262).
 ```

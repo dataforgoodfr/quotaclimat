@@ -15,6 +15,8 @@ triggers:
     type: io.kestra.plugin.core.trigger.Schedule
     cron: "0 3 * * *"
     timezone: Europe/Paris
+    # Replaced by a Windmill schedule (infrastructure/windmill, docs/windmill_flows.md): set to false to roll back
+    disabled: true
 
 inputs:
   - id: days_back
@@ -146,6 +148,7 @@ tasks:
       LOGLEVEL: INFO
       MEDIATREE_AUTH_URL: https://keywords.mediatree.fr/api/auth/token/
       MEDIATREE_USER: quotaclimat
+      LLM_CONCURRENCY: "10"
       LLM_PROVIDER: mistral
       MODEL_NAME: mistral-small-2603
       MODIN_MEMORY: 3000000000

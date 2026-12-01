@@ -7,6 +7,11 @@ on:
       - 'infrastructure/**'
       - '.github/workflows/rrs.yaml'
 
+# Least privilege for the GITHUB_TOKEN: the jobs only read the repository (artifacts between
+# jobs of the run don't need it). coverage_and_reporting adds what its comment needs.
+permissions:
+  contents: read
+
 env:
   PYTHON_VERSION: '3.12'
   POETRY_VERSION: '2.1.3'
@@ -138,6 +143,9 @@ jobs:
           DBT_PROFILES_DIR: my_dbt_project/dbt
           DBT_ENABLE_FIXTURE_SEEDS: "true"
 
+  # The tests of test/ are split in two jobs that run in parallel: the advertising ones
+  # (test_advertising, which needs ffmpeg) and the others (test_everything_else, which needs
+  # nginx). coverage_and_reporting combines their coverage.
   test_everything_else:
     runs-on: ubuntu-latest
     services:
@@ -156,25 +164,28 @@ jobs:
           - 5432:5432
     steps:
       - uses: actions/checkout@v4
+      # Started in the background, it runs while the venv is restored
+      - name: Start nginx in the background
+        run: |
+          (set +e; docker compose up -d nginxtest; echo $? > "$RUNNER_TEMP/nginx.status") > "$RUNNER_TEMP/nginx.log" 2>&1 &
       - uses: ./.github/actions/setup
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           poetry-version: ${{ env.POETRY_VERSION }}
-      - name: docker compose up nginx
-        run: docker compose up -d nginxtest
-      # ffmpeg extracts the frames in test/advertising_enriching/test_screenshots.py
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Wait for nginx
+        run: |
+          timeout 300 bash -c 'until [ -f "$RUNNER_TEMP/nginx.status" ]; do sleep 1; done'
+          cat "$RUNNER_TEMP/nginx.log"
+          exit "$(cat "$RUNNER_TEMP/nginx.status")"
       - name: pytest run everything else
         run: |
           set -o pipefail
           source .venv/bin/activate
           poetry run pytest -vv -k 'not test_update_pg_keywords and not stop_word' \
-           --ignore=test/print_media/test_print_media_detect_keywords.py \
-           test/ --junitxml=pytest.xml \
+           --ignore=test/print_media/test_print_media_detect_keywords.py --ignore-glob='test/advertising_*' test/ --junitxml=pytest-everything-else.xml \
            --cov-report=term-missing:skip-covered \
-           --cov=quotaclimat --cov=postgres test/ | \
-           tee pytest-coverage.txt
+           --cov=quotaclimat --cov=postgres | \
+           tee pytest-coverage-everything-else.txt
         env:
           ENV: dev
           # small dataframes: the Ray engine of modin costs more than it saves here.
@@ -185,15 +196,80 @@ jobs:
           POSTGRES_PASSWORD: postgres
           POSTGRES_HOST: localhost
           POSTGRES_PORT: 5432
+          # No leading dot: upload-artifact skips hidden files
+          COVERAGE_FILE: coverage-everything-else.data
       - name: Archive code coverage results
         uses: actions/upload-artifact@v4
         with:
           retention-days: 1
-          name: code-coverage-report
-          path: | # from pytest run everything else job
-            pytest.xml
-            pytest-coverage.txt
-          overwrite:  true
+          name: code-coverage-everything-else
+          path: |
+            pytest-everything-else.xml
+            coverage-everything-else.data
+          overwrite: true
+
+  test_advertising:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: user
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      # ffmpeg extracts the frames in test/advertising_enriching/test_screenshots.py. Its apt-get
+      # (~15 s) runs in the background while the repository is checked out and the venv restored.
+      - name: Install ffmpeg in the background
+        run: |
+          (set +e; sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg; echo $? > "$RUNNER_TEMP/ffmpeg.status") > "$RUNNER_TEMP/ffmpeg.log" 2>&1 &
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          poetry-version: ${{ env.POETRY_VERSION }}
+      - name: Wait for ffmpeg
+        run: |
+          timeout 300 bash -c 'until [ -f "$RUNNER_TEMP/ffmpeg.status" ]; do sleep 1; done'
+          tail -n 20 "$RUNNER_TEMP/ffmpeg.log"
+          exit "$(cat "$RUNNER_TEMP/ffmpeg.status")"
+      - name: pytest run advertising
+        run: |
+          set -o pipefail
+          source .venv/bin/activate
+          poetry run pytest -vv -k 'not test_update_pg_keywords and not stop_word' \
+           test/advertising_* --junitxml=pytest-advertising.xml \
+           --cov-report=term-missing:skip-covered \
+           --cov=quotaclimat --cov=postgres | \
+           tee pytest-coverage-advertising.txt
+        env:
+          ENV: dev
+          # small dataframes: the Ray engine of modin costs more than it saves here.
+          # The Ray engine stays tested by the stop_word and test_first_update_keywords jobs.
+          MODIN_ENGINE: python
+          POSTGRES_USER: user
+          POSTGRES_DB: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: 5432
+          # No leading dot: upload-artifact skips hidden files
+          COVERAGE_FILE: coverage-advertising.data
+      - name: Archive code coverage results
+        uses: actions/upload-artifact@v4
+        with:
+          retention-days: 1
+          name: code-coverage-advertising
+          path: |
+            pytest-advertising.xml
+            coverage-advertising.data
+          overwrite: true
 
   verify_poetry_lock:
     runs-on: ubuntu-latest
@@ -207,18 +283,34 @@ jobs:
         run: poetry check --lock
 
   coverage_and_reporting:
-    needs: [test_first_update_keywords, test_everything_else, stop_word, test_print_media_keywords, verify_poetry_lock]
+    needs: [test_first_update_keywords, test_everything_else, test_advertising, stop_word, test_print_media_keywords, verify_poetry_lock]
     runs-on: ubuntu-latest
+    # MishaKav/pytest-coverage-comment posts the coverage as a commit comment (contents: write)
+    # on a push, as a pull request comment (pull-requests: write) on a pull request event
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           poetry-version: ${{ env.POETRY_VERSION }}
-      - name: Download a single artifact
+      - name: Download the coverage of the test jobs
         uses: actions/download-artifact@v4
         with:
-          name: code-coverage-report
+          pattern: code-coverage-*
+          merge-multiple: true
+      # Same files as a single pytest run: one coverage report, one junit xml
+      - name: Combine the coverage of the test jobs
+        run: |
+          set -o pipefail
+          source .venv/bin/activate
+          poetry run coverage combine coverage-everything-else.data coverage-advertising.data
+          # The coverage comment finds the table after the header that pytest-cov prints
+          echo "---------- coverage: platform linux, python ${{ env.PYTHON_VERSION }} ----------" > pytest-coverage.txt
+          poetry run coverage report --show-missing --skip-covered | tee -a pytest-coverage.txt
+          poetry run python .github/scripts/merge_junit.py pytest.xml pytest-everything-else.xml pytest-advertising.xml
       - name: Pytest coverage comment
         if: github.actor != 'dependabot[bot]'
         id: coverageComment
@@ -245,14 +337,16 @@ jobs:
   build_and_push_docker_image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup
+      - uses: actions/checkout@v7
+
+      # No cleanup: removing the builder at the end of the job takes ~20 s on a runner
+      # that is thrown away anyway
+      - uses: docker/setup-buildx-action@v4
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          poetry-version: ${{ env.POETRY_VERSION }}
+          cleanup: false
 
       - name: Login to Scaleway Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: nologin
           password: ${{ secrets.SCALEWAY_API_KEY }}
@@ -269,15 +363,27 @@ jobs:
           SHORT_SHA="${SHA:0:7}"
           echo "sanitized=${SANITIZED}" >> $GITHUB_OUTPUT
           echo "value=${SANITIZED}-${SHORT_SHA}" >> $GITHUB_OUTPUT
+          # Current month, part of the cache key of the apt-get layers (see Dockerfile)
+          echo "apt_refresh=$(date -u +%Y-%m)" >> $GITHUB_OUTPUT
 
-      - name: Build quotaclimat_base image
-        run: docker build -f Dockerfile . -t ${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ steps.tag.outputs.value }}
-
-      - name: Tag quotaclimat_base sanitized image
-        run: docker tag ${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ steps.tag.outputs.value }} ${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ steps.tag.outputs.sanitized }}
-
-      - name: Push quotaclimat_base Image
-        run: docker push --all-tags ${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base
+      # Layer cache stored in the registry, next to the image (mode=max also caches
+      # the builder stage, where poetry install runs). Each branch reads main's cache
+      # and its own, and writes only its own, so parallel branches don't overwrite
+      # each other. A cache export error doesn't fail the build.
+      - name: Build and push quotaclimat_base image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          build-args: APT_REFRESH=${{ steps.tag.outputs.apt_refresh }}
+          push: true
+          tags: |
+            ${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ steps.tag.outputs.value }}
+            ${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:${{ steps.tag.outputs.sanitized }}
+          cache-from: |
+            type=registry,ref=${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:buildcache-main
+            type=registry,ref=${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:buildcache-${{ steps.tag.outputs.sanitized }}
+          cache-to: type=registry,ref=${{ secrets.DEV_CONTAINER_REGISTRY_ENDPOINT }}/quotaclimat_base:buildcache-${{ steps.tag.outputs.sanitized }},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
 
       - name: Print image ref
         run: |

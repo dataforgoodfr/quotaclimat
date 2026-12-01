@@ -55,10 +55,40 @@ def normalize_sql(col: str) -> str:
                     )"""
 
 
+def expressions_pattern(expressions: list[str]) -> str:
+    """Regex (python and duckdb) matching any of the expressions, normalized, as whole expressions.
+    Special characters are escaped ("c.o.p" must not match "cxoxp") and the longest expressions
+    come first: with alternation, the regex keeps the first alternative that matches, so "crue"
+    listed before "crue centennale" would hide the longer expression."""
+    normalized = {normalize_text(e) for e in expressions}
+    escaped = [re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", e) for e in normalized]
+    escaped = sorted(escaped, key=lambda e: (-len(e), e))
+    return r"(?i)\b(?:" + "|".join(escaped) + r")\b"
+
+
+### EXCLUSIONS ###
+# An exclusion expression (e.g. "cessez le feu") is replaced by MASK in the normalized text before
+# searching the keywords again: a chunk or an article whose keywords only appear inside exclusions is dropped.
+# MASK is not a space: no keyword can be formed by the words around the removed expression.
+MASK = " # "
+
+
+def mask_exclusions(text_normalized: str | None, exclusions_regex: str) -> str | None:
+    """Replaces every exclusion of a normalized text by MASK (None stays None)."""
+    if text_normalized is None:
+        return None
+    return re.sub(exclusions_regex, MASK, text_normalized)
+
+
+def mask_exclusions_sql(col: str, exclusions_regex: str) -> str:
+    """Duckdb expression replacing every exclusion of a normalized text column by MASK."""
+    return f"regexp_replace({col}, '{exclusions_regex}', '{MASK}', 'g')"
+
+
 ### KEYWORDS ###
-def get_keywords(yml_file: str, thematic: str, media_type: str, language: str) -> list[str]:
-    """Returns the keywords of a thematic, as declared under
-    [thematic]["keywords"][language][media_type] (media_type: "audiovisuel" or "presse")."""
+def get_keywords(yml_file: str, thematic: str, language: str) -> list[str]:
+    """Returns the keywords of a thematic, as declared under [thematic]["keywords"][language]["core_terms"]
+    (one list for audiovisuel and presse)."""
     with open(yml_file, "r", encoding="utf-8") as f:
         kw = yaml.safe_load(f)
         
@@ -75,12 +105,46 @@ def get_keywords(yml_file: str, thematic: str, media_type: str, language: str) -
             f"Missing language '{language}' in '{thematic}' / keywords {yml_file}. "
             f"Available keys : {list(keywords_by_language.keys())}"
         )
-    if media_type not in keywords_by_language[language]:
+    if "core_terms" not in (keywords_by_language[language] or {}):
         raise KeyError(
-            f"Missing media type '{media_type}' in '{thematic}' / keywords / '{language}' {yml_file}. "
-            f"Available keys : {list(keywords_by_language[language].keys())}"
+            f"Missing 'core_terms' in '{thematic}' / keywords / '{language}' {yml_file}. "
+            f"Available keys : {list((keywords_by_language[language] or {}).keys())}"
         )
-    return keywords_by_language[language][media_type]
+    return keywords_by_language[language]["core_terms"]
+
+
+def get_exclusions(yml_file: str, thematic: str, language: str) -> list[str]:
+    """Returns the exclusion expressions of a thematic, as declared under
+    [thematic]["keywords"][language]["exclusions"] (shared by audiovisuel and presse).
+    The key is optional: no key or an empty list gives [] (nothing excluded).
+
+    Raises if an exclusion is not a non-empty string, or if it is equal to a keyword of the
+    language ("core_terms") after normalization (every occurrence of that keyword would be masked)."""
+    with open(yml_file, "r", encoding="utf-8") as f:
+        kw = yaml.safe_load(f)
+
+    if kw is None:
+        raise ValueError(f"Empty file : {yml_file}")
+    if thematic not in kw:
+        raise KeyError(
+            f"Missing theme '{thematic}' {yml_file}. "
+            f"Available keys : {list(kw.keys())}"
+        )
+    by_language = (kw[thematic].get("keywords") or {}).get(language) or {}
+    exclusions = by_language.get("exclusions") or []
+    if not isinstance(exclusions, list):
+        raise ValueError(f"Exclusions of '{thematic}' / '{language}' must be a list")
+    for e in exclusions:
+        if not isinstance(e, str) or not e.strip():
+            raise ValueError(f"Invalid exclusion {e!r} in '{thematic}' / '{language}': non-empty text expected")
+
+    keywords = {normalize_text(k) for k in (by_language.get("core_terms") or [])}
+    equal_to_keyword = sorted(e for e in exclusions if normalize_text(e) in keywords)
+    if equal_to_keyword:
+        raise ValueError(
+            f"Exclusions of '{thematic}' / '{language}' equal to a keyword: {equal_to_keyword}"
+        )
+    return exclusions
 
 
 ### PERIODS ###
@@ -133,12 +197,19 @@ def get_periods(yml_file: str, thematic: str, country: str) -> list[dict]:
 def configure_barometre_source(con: duckdb.DuckDBPyConnection, source_table: str,
                                postgres_user: str, postgres_password: str, 
                                postgres_host: str, postgres_port: str, 
-                               postgres_db: str) -> None:
-    """Attach the Barometre database (once: serves both as source and destination)."""
+                               postgres_db: str, use_ctid_scan: bool = True) -> None:
+    """Attach the Barometre database (once: serves both as source and destination).
+
+    use_ctid_scan=False: by default duckdb splits a Postgres scan into ctid ranges of
+    pg_pages_per_task pages, so a filtered read goes through every page of the table and
+    Postgres cannot use an index on the filtered column. Without it, duckdb sends one query
+    with the filters, which uses the index (scan on one connection only)."""
     barometre_dsn=f"postgresql://{postgres_user}:{postgres_password}@{postgres_host}:{postgres_port}/{postgres_db}"
     try:
         # Install and load the Postgres extension for DuckDB
         con.execute("INSTALL postgres; LOAD postgres;")
+        if not use_ctid_scan:
+            con.execute("SET pg_use_ctid_scan = false")
         con.execute(f"ATTACH '{barometre_dsn}' AS {postgres_db} (TYPE POSTGRES);")
         logging.info(f"[{source_table}] CONNECTION OK")
 

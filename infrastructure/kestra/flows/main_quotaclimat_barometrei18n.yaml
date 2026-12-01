@@ -51,6 +51,8 @@ triggers:
     type: io.kestra.plugin.core.trigger.Schedule
     cron: "7 04 * * *"
     timezone: Europe/Paris
+    # Replaced by a Windmill schedule (infrastructure/windmill, docs/windmill_flows.md): set to false to roll back
+    disabled: true
 
 inputs:
   - id: days_back
@@ -64,7 +66,7 @@ inputs:
   - id: countries
     type: MULTISELECT
     values: ["bel", "bel-fla", "deu", "esp", "pol"]
-    defaults: ["bel", "bel-fla", "deu", "esp", "pol"]
+    defaults: ["bel", "bel-fla"] #, "deu", "esp", "pol"]
     description: "Countries to process. Defaults to all; untick all but one to run a single country."
   - id: api_data_overwrite
     type: BOOL
@@ -195,6 +197,7 @@ tasks:
           LABEL_MISINFORMATION_OVERWRITE: "{{ inputs.label_misinformation_overwrite ? '1' : '' }}"
           LABEL_STUDIO_PROJECT: "{{ vars.countries[taskrun.value].label_studio_project }}"
           LABEL_STUDIO_PROJECT_ID: "{{ vars.countries[taskrun.value].label_studio_project_id }}"
+          LLM_CONCURRENCY: "10"
           LLM_PROVIDER: mistral
           LOGLEVEL: INFO
           MEDIATREE_AUTH_URL: https://keywords.mediatree.fr/api/auth/token/

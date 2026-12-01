@@ -21,6 +21,14 @@ inputs:
     type: DATE
     required: false
     description: "Reference date (YYYY-MM-DD) from which to count days back. Defaults to now."
+  - id: api_data_overwrite
+    type: BOOL
+    defaults: true
+    description: "API_DATA_OVERWRITE=1: fetch from Mediatree again and overwrite channel/days already on S3. Defaults to true."
+  - id: label_misinformation_overwrite
+    type: BOOL
+    defaults: true
+    description: "LABEL_MISINFORMATION_OVERWRITE=1: reprocess extracts not yet included in Label Studio. Defaults to true."
 
 tasks:
   - id: ingest_data_to_s3
@@ -37,7 +45,8 @@ tasks:
       - cd /app && python /app/quotaclimat/data_processing/mediatree/s3/api_to_s3.py
     shmSize: 6gb
     env: 
-      API_DATA_OVERWRITE: 1
+      # The job tests bool(env), so the variable must be empty (not "0") when off.
+      API_DATA_OVERWRITE: "{{ inputs.api_data_overwrite ? '1' : '' }}"
       API_TO_S3_CONCURRENCY: 10
       BUCKET_NAME: mediatree
       COUNTRY: fra
@@ -130,13 +139,14 @@ tasks:
       COUNTRY: france
       ENV: production
       KEYWORDS_URL: https://keywords.mediatree.fr/api/export/single
-      LABEL_MISINFORMATION_OVERWRITE: 1
+      LABEL_MISINFORMATION_OVERWRITE: "{{ inputs.label_misinformation_overwrite ? '1' : '' }}"
       LABEL_STUDIO_PROJECT: 6
       LABEL_STUDIO_PROJECT_ID: 4
       LABEL_STUDIO_URL: https://barometre7kfudatm-labelstudio.functions.fnc.fr-par.scw.cloud
       LOGLEVEL: INFO
       MEDIATREE_AUTH_URL: https://keywords.mediatree.fr/api/auth/token/
       MEDIATREE_USER: quotaclimat
+      LLM_CONCURRENCY: "10"
       LLM_PROVIDER: mistral
       MODEL_NAME: mistral-small-2603
       MODIN_MEMORY: 3000000000

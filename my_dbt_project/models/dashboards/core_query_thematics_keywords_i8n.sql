@@ -3,6 +3,7 @@
    from being deleted if a run ever rebuilds only part of the data (e.g. with is_incremental()). #}
 {{ config(
     materialized='incremental',
+    incremental_strategy='delete+insert',
     unique_key=['week','channel_title','country'],
     on_schema_change='append_new_columns'
   )
@@ -65,9 +66,10 @@ weekly_program_durations AS (
 		DATE_TRUNC('week', tm.start::timestamp)::date as week,
 		SUM(tm.duration_minutes) weekly_duration_minutes
 	from time_monitored tm 
-	where tm.country='belgium' 
+	where (tm.country='belgium' 
     or tm.channel_name='zdf' 
-    or tm.channel_name='daserste'
+    or tm.channel_name='daserste')
+    and {{ in_window('tm.start') }}
 	group by
 		channel_title,
 		tm.country,
@@ -93,8 +95,12 @@ keyword_occurrences AS (
       ELSE 'Autre'
     END AS crise_type,
     kw ->> 'theme' AS theme,
-    kw ->> 'keyword' AS keyword
+    kw ->> 'keyword' AS keyword,
+    {{ kw_is_promoted('kw') }} AS is_promoted,
+    {{ channel_language('k.country', 'ccb.communaute') }} AS language
   FROM public.keywords k
+  LEFT JOIN {{ ref('chaine_communaute_belgique') }} ccb
+    ON ccb.channel_name = k.channel_name
   LEFT JOIN public.program_metadata pm
     ON k.channel_program = pm.channel_program
    AND k.channel_name = pm.channel_name
@@ -112,12 +118,17 @@ keyword_occurrences AS (
   , json_array_elements(k.keywords_with_timestamp::json) AS kw
   WHERE
     LOWER(kw ->> 'theme') NOT LIKE '%indirect%'
+    AND {{ in_window('k.start') }}
+),
+-- current dictionary by keyword, language and theme (see macros/thematics_keywords.sql)
+dictionary_by_theme AS (
+  {{ dictionary_by_theme() }}
 )
 SELECT
   ko.channel_title,
   ko.country,
   ko.week,
-  COALESCE(NULLIF(d.category, ''), 'Transversal') AS category,
+  COALESCE(d.category, 'Transversal') AS category,
   d.high_risk_of_false_positive,
   ko.is_solution,
   ko.is_consequence,
@@ -139,18 +150,21 @@ SELECT
   COUNT(*) AS count,
   COALESCE(wpd.weekly_duration_minutes, 0) AS sum_duration_minutes
 FROM keyword_occurrences ko
-LEFT JOIN public.dictionary d
-  ON d.keyword = ko.keyword AND d.theme LIKE ko.theme || '%' -- ensure matc with indirect theme inside the dictionary table
+-- the entries of the channel's language only, otherwise a homograph (cop31, ademe) counts once per language
+LEFT JOIN dictionary_by_theme d
+  ON {{ dictionary_join('d', 'ko') }}
 LEFT JOIN weekly_program_durations wpd
   ON wpd.channel_title = ko.channel_title AND wpd.week = ko.week AND wpd.country = ko.country
+-- one row per keyword and language: the channel's one only, otherwise a homograph (cop31, co2) counts once per language
 LEFT JOIN public.keyword_macro_category kmc
   ON kmc.keyword = ko.keyword
+ AND kmc.language = ko.language
 GROUP BY
   ko.country,
   ko.channel_title,
   ko.week,
   d.high_risk_of_false_positive,
-  COALESCE(NULLIF(d.category, ''), 'Transversal'),
+  COALESCE(d.category, 'Transversal'),
   ko.is_solution,
   ko.is_consequence,
   ko.is_cause,

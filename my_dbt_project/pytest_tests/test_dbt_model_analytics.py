@@ -1,3 +1,4 @@
+import csv
 import datetime
 import logging
 import os
@@ -10,8 +11,14 @@ import pytest
 import yaml
 
 from my_dbt_project.pytest_tests.test_dbt_model_homepage import run_dbt_command
-from quotaclimat.data_ingestion.advertising.s03_classification.dictionary.normalize import normalize, nospace
-from quotaclimat.data_ingestion.external_sources.download_external_sources import SEEDS_DIR, download_source
+from quotaclimat.data_ingestion.advertising.tools.normalize import (
+    normalize,
+    nospace,
+)
+from quotaclimat.data_ingestion.external_sources.download_external_sources import (
+    SEEDS_DIR,
+    download_source,
+)
 from quotaclimat.metabase.questions import load_queries, read_query, render
 
 
@@ -108,6 +115,31 @@ def advertiser_inventory_test_source() -> dict:
     return production_source("inventaire_des_annonceurs")
 
 
+def cas_de_mesinfo_test_source() -> dict:
+    """Production settings of the misinformation cases / targets / ad categories source."""
+    return production_source("cas_de_mesinfo")
+
+
+# validated misinformation cases of the labelstudio seeds (see test_cas_de_mesinformation)
+CAS_FRANCEINFOTV = "70ff0eebb0d606feacde156e1584139ef1bea0d3a5f6b100dec9cb437617a23a"
+CAS_SUD_RADIO = "8c3c2001a96d3c2e2ede323a6115fd7948229baa56385f69cfbaa5555f0a13e0"
+CAS_EUROPE1 = "000dee7a4b8ef6cd99d8f9b58dc85505ddcee214fc7f756b569f4d1477e52c5a"
+CAS_TARGET_HEADERS = [
+    "ENR", "Prix élec.", "Nucléaire", "Fossiles", "VE", "Thermique", "Politiques auto", "Aérien",
+    "Vélo / mobilités douces", "Train / collectifs", "Rénovation", "Clim", "Élevage", "Pesticides / irrigation",
+    "Science", "Messagers", "Rôle FR / politiques",
+]
+
+
+def cas_affirmation_row(affirmation_id: str, cas: str, targets: dict[str, str]) -> list[str]:
+    """A row of the tab 1_affirmations: one column per target, then columns left out by the download."""
+    return (
+        [affirmation_id, cas, "2025-04-05", "France Info TV", "Pytest émission", "invité", f"affirmation {affirmation_id}"]
+        + [targets.get(h, "") for h in CAS_TARGET_HEADERS]
+        + ["VE", "oui", "transcription not downloaded", f"explication {affirmation_id}", "https://example.org"]
+    )
+
+
 def fake_fetch(sheets: dict[str, list[list]], source: dict | None = None):
     """Stands for the Google Drive / Sheets API calls: returns the rows the API would return."""
     def fetch(folder_id, spreadsheet_name):
@@ -148,6 +180,23 @@ def create_advertising_tables(db_connection):
                 occurrence_date timestamp NOT NULL,
                 channel_name varchar NOT NULL,
                 ad_id text REFERENCES advertising.ad (id)
+            )
+        """)
+        # read by the Metabase queries only (written by the screenshots job, not by dbt)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS advertising.ad_screenshot (
+                target_type varchar NOT NULL,
+                target_id text NOT NULL,
+                ad_id text NOT NULL,
+                status varchar NOT NULL,
+                source varchar,
+                image_url text,
+                frame_offsets_sec double precision[],
+                nb_frames integer,
+                details json,
+                created_at timestamp NOT NULL DEFAULT now(),
+                updated_at timestamp NOT NULL DEFAULT now(),
+                PRIMARY KEY (target_type, target_id)
             )
         """)
         cur.execute("DELETE FROM advertising.ad_occurrence WHERE id LIKE 'pytest_%' OR id LIKE 'mesinfo_pytest_%' OR id LIKE 'program_pytest_%' OR id LIKE 'emission_pytest_%'")
@@ -332,6 +381,70 @@ def load_test_external_sources():
         fetch=fake_fetch(agency_sheets, advertiser_inventory_test_source()),
     )
     assert results == {"ref_annonceurs_agence_entreprise": True}
+    cas_sheets = {
+        "Lisez-moi": [["Rattachement des cas"], ["for humans only"]],
+        "0_cibles": [
+            [
+                "Code", "Cible", "Famille", "Catégorie OMÉ (rapport 2025)", "Ce qu'elle couvre", "Sens le plus courant",
+                "Affirmations « attaque »", "Affirmations « défend »", "Cas concernés",
+            ],
+            ["VE", "Véhicule électrique", "Cible produit", "Solutions – Mobilité", "Voitures électriques", "attaque",
+             "3", "1", "2"],
+            ["VT", "Véhicule thermique et carburants", "Cible produit", "Solutions – Mobilité", "Diesel", "défend"],
+            ["ELV", "Élevage, viande et lait", "Cible produit", "Solutions – Agriculture", "Élevage", "défend"],
+        ],
+        "1_affirmations": [
+            ["id affirmation", "Identifiant du cas", "Date", "Chaîne", "Émission", "Locuteurs", "Affirmation"]
+            + CAS_TARGET_HEADERS
+            + ["Cibles par mots-clés (pour info)", "Accord avec les mots-clés", "Transcription du cas",
+               "Explication (debunk)", "Extrait"],
+            # attacks the electric vehicle, its reference direction: PYTEST_AUTO_EV attacked
+            cas_affirmation_row("0", CAS_FRANCEINFOTV, {"VE": "attaque"}),
+            # defends the combustion car (nothing attacked in the grid) and the electric one: PYTEST_AUTO_ICE
+            # attacked through the grid row VE défend (not through VE attaque)
+            cas_affirmation_row("1", CAS_FRANCEINFOTV, {"Thermique": "défend", "VE": "défend"}),
+            # defends livestock farming: PYTEST_FOOD_SNACK attacked (plant-based substitutes)
+            cas_affirmation_row("2", CAS_FRANCEINFOTV, {"Élevage": "défend"}),
+            # spaces and case ignored: VE défend, PYTEST_AUTO_ICE attacked
+            cas_affirmation_row("3", CAS_SUD_RADIO, {"VE": " Défend "}),
+            # case not validated in Label Studio: in cas_categorie_visee only
+            cas_affirmation_row("4", "pytest_cas_non_valide", {"VE": "attaque"}),
+            # in the sheet, direction without any grid row: targets but no category
+            cas_affirmation_row("5", CAS_EUROPE1, {"Thermique": "attaque"}),
+        ],
+        "3_grille_binaire": [
+            [
+                "Cible (code)", "Cible", "Famille", "Sens de référence", "Code catégorie", "Catégorie de pub", "Secteur",
+                "Note fine (copie de l'onglet 2_grille)", "Produit visé (1 = attaqué)", "Analyse", "À discuter",
+            ],
+            ["VE", "Véhicule électrique", "Cible produit", "attaque", "PYTEST_AUTO_EV", "Voiture électrique",
+             "Automobile", "-3", "1", "Gardé : cible directe."],
+            ["VE", "Véhicule électrique", "Cible produit", "attaque", "PYTEST_AUTO_ICE", "Voiture thermique",
+             "Automobile", "-1", "0", "Retiré : lien indirect."],
+            # the same target in the other direction: defending the electric car attacks the combustion one
+            ["VE", "Véhicule électrique", "Cible produit", "défend", "PYTEST_AUTO_ICE", "Voiture thermique",
+             "Automobile", "-2", "1", "Gardé."],
+            ["VT", "Véhicule thermique et carburants", "Cible produit", "défend", "PYTEST_AUTO_ICE",
+             "Voiture thermique", "Automobile", "3", "0", "Retiré : la cible conforte ce produit."],
+            ["ELV", "Élevage, viande et lait", "Cible produit", "défend", "PYTEST_FOOD_SNACK", "Snacks",
+             "Alimentation", "-2", "1", "Gardé.", "oui"],
+        ],
+        # computed tabs, not downloaded
+        "2_grille": [["Cible (code)", "Note"], ["VE", "-3"]],
+        "2_matrice": [["Catégorie", "VE"], ["PYTEST_AUTO_EV", "-3"]],
+        "3_matrice_binaire": [["Catégorie", "VE"], ["PYTEST_AUTO_EV", "1"]],
+        "par_cas": [["Identifiant du cas", "Cibles"], [CAS_FRANCEINFOTV, "VE"]],
+        "4_cas_categories": [["Identifiant du cas", "PYTEST_AUTO_EV"], [CAS_FRANCEINFOTV, "1"]],
+    }
+    results = download_source(
+        cas_de_mesinfo_test_source(), SEEDS_DIR, fetch=fake_fetch(cas_sheets, cas_de_mesinfo_test_source())
+    )
+    assert results == {"ref_cas_cibles": True, "ref_cas_affirmations": True, "ref_cas_grille_binaire": True}
+    # only the configured columns, renamed: no transcript
+    with open(SEEDS_DIR / "ref_cas_affirmations.csv", encoding="utf-8") as f:
+        header = next(csv.reader(f))
+    assert header[:3] == ["affirmation_id", "task_aggregate_id", "affirmation"]
+    assert header[-1] == "explication" and len(header) == 21
     # as entrypoints/dbt.sh: without --no-partial-parse, the column_types of the CSV files just written are ignored
     run_dbt_command(["seed", "--full-refresh", "--no-partial-parse", "--select", "path:seeds/ref"])
     run_dbt_command(["test", "--select", "path:seeds/ref"])
@@ -343,7 +456,7 @@ def load_test_external_sources():
 
 @pytest.fixture(scope="module", autouse=True)
 def run_analytics(create_test_roles, create_advertising_tables, load_test_external_sources):
-    logging.info("Load the methodology seeds versioned in the repository, read by cas_theme.")
+    logging.info("Load the methodology seeds versioned in the repository, read by the Metabase dashboards.")
     run_dbt_command(["seed", "--full-refresh", "--select", "path:seeds/themes"])
     run_dbt_command(["test", "--select", "path:seeds/themes"])
     logging.info("Run dbt for the thematics model once before related tests.")
@@ -359,13 +472,15 @@ def run_analytics(create_test_roles, create_advertising_tables, load_test_extern
             "--exclude",
             "cas_de_mesinformation",
             "--exclude",
+            "cas_affirmation_cible",
+            "--exclude",
+            "cas_categorie_visee",
+            "--exclude",
             "publicites",
             "--exclude",
             "emission_jour",
             "--exclude",
             "pub_annonceur_emission_jour",
-            "--exclude",
-            "cas_theme",
             "--exclude",
             "path:models/curated",
             "--full-refresh",
@@ -391,6 +506,10 @@ def run_analytics(create_test_roles, create_advertising_tables, load_test_extern
             "--select",
             "path:models/advertising",
             "--select",
+            "cas_affirmation_cible",
+            "--select",
+            "cas_categorie_visee",
+            "--select",
             "cas_de_mesinformation",
             "--select",
             "publicites",
@@ -398,8 +517,6 @@ def run_analytics(create_test_roles, create_advertising_tables, load_test_extern
             "emission_jour",
             "--select",
             "pub_annonceur_emission_jour",
-            "--select",
-            "cas_theme",
             # the advertising test rows are dated 2000-01-01, before the real analysis start date
             "--vars",
             '{"ad_analysis_start_date": "2000-01-01"}',
@@ -440,13 +557,13 @@ def test_environmental_shares_desinfo(db_connection):
     with db_connection.cursor() as cur:
         cur.execute("""
             SELECT
-                "public"."environmental_shares_with_desinfo_counts"."start",
-                "public"."environmental_shares_with_desinfo_counts"."channel_name",
-                "public"."environmental_shares_with_desinfo_counts"."sum_duration_minutes",
-                "public"."environmental_shares_with_desinfo_counts"."weekly_perc_climat",
-                "public"."environmental_shares_with_desinfo_counts"."total_mesinfo"
-            FROM public.environmental_shares_with_desinfo_counts
-            ORDER BY public.environmental_shares_with_desinfo_counts.start
+                "analytics"."environmental_shares_with_desinfo_counts"."start",
+                "analytics"."environmental_shares_with_desinfo_counts"."channel_name",
+                "analytics"."environmental_shares_with_desinfo_counts"."sum_duration_minutes",
+                "analytics"."environmental_shares_with_desinfo_counts"."weekly_perc_climat",
+                "analytics"."environmental_shares_with_desinfo_counts"."total_mesinfo"
+            FROM analytics.environmental_shares_with_desinfo_counts
+            ORDER BY analytics.environmental_shares_with_desinfo_counts.start
             LIMIT 1
         """)
         row = cur.fetchone()
@@ -669,49 +786,57 @@ def test_cas_de_mesinformation_emission(db_connection):
         assert sum(r[2] for r in par_emission) == 5
 
 
-def test_cas_theme(db_connection):
-    """Themes of the cases by keywords in the claim and the explanation: forte, moyenne or faible."""
+def test_cas_categorie_visee(db_connection):
+    """Ad categories attacked by the claims of the cases: same target and same direction as a row of the binary grid
+    of the Cas_de_mesinfo sheet with produit_vise = 1."""
     with db_connection.cursor() as cur:
         cur.execute("""
-            INSERT INTO analytics.cas_de_mesinformation (task_aggregate_id, country, claims, explanations)
-            VALUES
-                -- strong keyword in the claim, accents and plural
-                ('pytest_theme_fort', 'france', 'Les voitures électriques polluent plus que les thermiques', NULL),
-                -- strong keyword in the explanation only: the context of the debate
-                ('pytest_theme_contexte', 'france', 'Les ENR coûtent cher', 'Comme pour les véhicules électriques'),
-                -- weak keyword in the claim
-                ('pytest_theme_faible_affirmation', 'france', 'On ne sait pas recycler les batteries', NULL),
-                -- weak keyword in the explanation only
-                ('pytest_theme_faible_explication', 'france', 'Les ENR coûtent cher', 'stockage par batteries'),
-                -- VE: upper case only; "ve" inside a word does not count
-                ('pytest_theme_ve', 'france', 'Le VE est cher', NULL),
-                ('pytest_theme_rien', 'france', 'Le reve est nave', 'trouvé dans la cave'),
-                -- other countries left out
-                ('pytest_theme_belgique', 'belgium', 'Les voitures électriques polluent', NULL)
+            SELECT affirmation_id, cible_code, sens, est_sens_reference
+            FROM analytics.cas_affirmation_cible
+            ORDER BY affirmation_id, cible_code
         """)
-    db_connection.commit()
-    try:
-        run_dbt_command(["run", "--select", "cas_theme"])
-        with db_connection.cursor() as cur:
-            cur.execute("""
-                SELECT task_aggregate_id, theme, pertinence, mots_cles_affirmation, mots_cles_explication
-                FROM analytics.cas_theme
-                WHERE task_aggregate_id LIKE 'pytest_theme_%'
-                ORDER BY task_aggregate_id
-            """)
-            rows = cur.fetchall()
-    finally:
-        with db_connection.cursor() as cur:
-            cur.execute("DELETE FROM analytics.cas_de_mesinformation WHERE task_aggregate_id LIKE 'pytest_theme_%'")
-        db_connection.commit()
-        run_dbt_command(["run", "--select", "cas_theme"])
-    assert rows == [
-        ("pytest_theme_contexte", "automobile", "moyenne", None, "voiture électrique"),
-        ("pytest_theme_faible_affirmation", "automobile", "moyenne", "batterie", None),
-        ("pytest_theme_faible_explication", "automobile", "faible", None, "batterie"),
-        ("pytest_theme_fort", "automobile", "forte", "voiture électrique", None),
-        ("pytest_theme_ve", "automobile", "moyenne", "VE", None),
-    ]
+        assert cur.fetchall() == [
+            ("0", "VE", "attaque", True),
+            ("1", "VE", "défend", False),
+            ("1", "VT", "défend", True),
+            ("2", "ELV", "défend", True),
+            ("3", "VE", "défend", False),
+            ("4", "VE", "attaque", True),
+            ("5", "VT", "attaque", False),
+        ]
+        cur.execute("""
+            SELECT task_aggregate_id, cat_code, categorie, secteur, cibles, cibles_sens, nb_affirmations
+            FROM analytics.cas_categorie_visee
+            ORDER BY task_aggregate_id, cat_code
+        """)
+        assert cur.fetchall() == [
+            (CAS_FRANCEINFOTV, "PYTEST_AUTO_EV", "Voiture électrique", "Automobile", ["VE"], ["VE attaque"], 1),
+            # VE défend only: not through the row VE attaque of PYTEST_AUTO_ICE (produit_vise = 0)
+            (CAS_FRANCEINFOTV, "PYTEST_AUTO_ICE", "Voiture thermique", "Automobile", ["VE"], ["VE défend"], 1),
+            (CAS_FRANCEINFOTV, "PYTEST_FOOD_SNACK", "Snacks", "Alimentation", ["ELV"], ["ELV défend"], 1),
+            (CAS_SUD_RADIO, "PYTEST_AUTO_ICE", "Voiture thermique", "Automobile", ["VE"], ["VE défend"], 1),
+            ("pytest_cas_non_valide", "PYTEST_AUTO_EV", "Voiture électrique", "Automobile", ["VE"], ["VE attaque"], 1),
+        ]
+        cur.execute("""
+            SELECT task_aggregate_id, cibles, cibles_sens, categories_visees
+            FROM analytics.cas_de_mesinformation
+            WHERE task_aggregate_id IN (%s, %s, %s)
+            ORDER BY task_aggregate_id
+        """, (CAS_FRANCEINFOTV, CAS_SUD_RADIO, CAS_EUROPE1))
+        assert cur.fetchall() == [
+            # in the sheet without any attacked category: empty, not NULL
+            (CAS_EUROPE1, ["VT"], ["VT attaque"], []),
+            (CAS_FRANCEINFOTV, ["ELV", "VE", "VT"], ["ELV défend", "VE attaque", "VE défend", "VT défend"],
+             ["PYTEST_AUTO_EV", "PYTEST_AUTO_ICE", "PYTEST_FOOD_SNACK"]),
+            (CAS_SUD_RADIO, ["VE"], ["VE défend"], ["PYTEST_AUTO_ICE"]),
+        ]
+        # the cases not in the sheet: NULL
+        cur.execute("""
+            SELECT COUNT(*) FROM analytics.cas_de_mesinformation
+            WHERE cibles IS NULL AND cibles_sens IS NULL AND categories_visees IS NULL
+        """)
+        assert cur.fetchone()[0] == 2
+
 
 def test_emission_jour_environment(db_connection):
     """Keyword segments to the emission of their ingestion program on the air, within the ingestion margins."""
@@ -739,7 +864,7 @@ def test_emission_jour_environment(db_connection):
         """, {"program": programs[0][0]})
     db_connection.commit()
     try:
-        run_dbt_command(["run", "--select", "emission_jour"])
+        run_dbt_command(["run", "--select", "emission_jour", "--full-refresh"])  # older keyword segments: full refresh
         with db_connection.cursor() as cur:
             cur.execute("""
                 SELECT emission_cle, env_heures
@@ -751,7 +876,7 @@ def test_emission_jour_environment(db_connection):
         with db_connection.cursor() as cur:
             cur.execute("DELETE FROM public.keywords WHERE id LIKE 'pytest_env_%'")
         db_connection.commit()
-        run_dbt_command(["run", "--select", "emission_jour"])
+        run_dbt_command(["run", "--select", "emission_jour", "--full-refresh"])  # older keyword segments: full refresh
     # in seconds
     assert env == {
         "bfmtv|émission|BFM Première|false": 180,
@@ -773,7 +898,7 @@ def test_emission_jour_themes_legacy_segments_and_capture(db_connection):
         """)
     db_connection.commit()
     try:
-        run_dbt_command(["run", "--select", "emission_jour"])
+        run_dbt_command(["run", "--select", "emission_jour", "--full-refresh"])  # older keyword segments: full refresh
         with db_connection.cursor() as cur:
             cur.execute("""
                 SELECT env_heures, climat_heures, biodiversite_heures, climat_constat_heures, ressources_heures,
@@ -791,7 +916,7 @@ def test_emission_jour_themes_legacy_segments_and_capture(db_connection):
         with db_connection.cursor() as cur:
             cur.execute("DELETE FROM public.keywords WHERE id = 'pytest_env_legacy'")
         db_connection.commit()
-        run_dbt_command(["run", "--select", "emission_jour"])
+        run_dbt_command(["run", "--select", "emission_jour", "--full-refresh"])  # older keyword segments: full refresh
     # in seconds; the subjects of a 20 s window do not add up to the environment
     assert [round(float(v) * 3600) for v in row[:5]] == [80, 60, 40, 20, 0]
     assert row[5] is True
@@ -1184,6 +1309,7 @@ def test_brand_inventory_loaded_as_text(db_connection):
         "L’Oréal Paris", "L'OREAL  PARIS", "Cœur de Lion", "CŒUR DE LION", "Škoda", "Coca-Cola®",
         "Leclerc — E.Leclerc", "Kronenbourg 1664", "Ça c'est Paris !", "Bière_Æther", "Größe",
         "Øresund", "Mc Donald's™", "Intermarché\u00a0", "« Franprix »", "Łódź", "3M", "élan 50€", "",
+        "CO₂ Neutre", "Œnobiol", "Mæsk",
     ],
 )
 def test_name_key_matches_python(db_connection, name):
@@ -1297,7 +1423,9 @@ def test_external_source_without_folder_is_skipped(tmp_path, monkeypatch):
 
 
 def test_download_external_sources_removes_previous_seeds(tmp_path, monkeypatch):
-    from quotaclimat.data_ingestion.external_sources import download_external_sources as downloader
+    from quotaclimat.data_ingestion.external_sources import (
+        download_external_sources as downloader,
+    )
 
     monkeypatch.delenv("EXTERNAL_SOURCES_DRIVE_FOLDER", raising=False)
     (tmp_path / "ref_ome_old_tab.csv").write_text("a\nb\n")
@@ -1338,7 +1466,9 @@ class FakeResponse:
 
 def test_fetch_google_sheet_api_calls(monkeypatch):
     """Checks the Drive / Sheets API requests with a fake authorized session."""
-    from quotaclimat.data_ingestion.external_sources import download_external_sources as loader
+    from quotaclimat.data_ingestion.external_sources import (
+        download_external_sources as loader,
+    )
 
     calls = []
 
@@ -1374,7 +1504,9 @@ def test_fetch_google_sheet_api_calls(monkeypatch):
 
 
 def test_fetch_google_sheet_requires_exactly_one_file(monkeypatch):
-    from quotaclimat.data_ingestion.external_sources import download_external_sources as loader
+    from quotaclimat.data_ingestion.external_sources import (
+        download_external_sources as loader,
+    )
 
     class FakeSession:
         def get(self, url, params, timeout):
@@ -1386,7 +1518,9 @@ def test_fetch_google_sheet_requires_exactly_one_file(monkeypatch):
 
 
 def test_get_session_requires_credentials(monkeypatch):
-    from quotaclimat.data_ingestion.external_sources import download_external_sources as loader
+    from quotaclimat.data_ingestion.external_sources import (
+        download_external_sources as loader,
+    )
 
     monkeypatch.delenv(loader.CREDENTIALS_ENV, raising=False)
     with pytest.raises(loader.ExternalSourceError, match="no Google service account credentials"):
@@ -1413,7 +1547,9 @@ class FakeAnonymousResponse:
     ],
 )
 def test_ensure_not_public_accepts_private_spreadsheet(status, headers):
-    from quotaclimat.data_ingestion.external_sources.download_external_sources import ensure_not_public
+    from quotaclimat.data_ingestion.external_sources.download_external_sources import (
+        ensure_not_public,
+    )
 
     calls = []
 
@@ -1461,8 +1597,8 @@ def test_ensure_not_public_refuses_public_spreadsheet(permission_ids, status, he
 
 def test_advertising_models_schema(db_connection):
     """The advertising models and the reference seeds are built in the advertising schema (+schema,
-    generate_schema_name), program, publicites and cas_de_mesinformation in the analytics schema (schema config),
-    emission_jour, environmental_shares_with_desinfo_counts and the seeds mesinfo_theme_mots_cles,
+    generate_schema_name), program, publicites, cas_de_mesinformation and environmental_shares_with_desinfo_counts in the analytics schema (schema config),
+    emission_jour and the seeds
     pollution_chimique_mots_cles and chaine_communaute_belgique in the public schema, pub_annonceur_emission_jour in the advertising schema, the other models and seeds stay in the target
     schema."""
     with db_connection.cursor() as cur:
@@ -1474,7 +1610,7 @@ def test_advertising_models_schema(db_connection):
                 'ad_tunnel_programs', 'ref_ome_secteurs', 'ref_programmes_emissions_infos_en_continue',
                 'core_query_environmental_shares', 'task_global_completion', 'keywords', 'program',
                 'publicites', 'cas_de_mesinformation', 'emission_jour', 'environmental_shares_with_desinfo_counts',
-                'mesinfo_theme_mots_cles', 'pub_annonceur_emission_jour', 'pollution_chimique_mots_cles',
+                'pub_annonceur_emission_jour', 'pollution_chimique_mots_cles',
                 'chaine_communaute_belgique'
             )
               -- curated.emission_jour: see test_curated_documented_in_postgres
@@ -1492,10 +1628,9 @@ def test_advertising_models_schema(db_connection):
         ("public", "chaine_communaute_belgique"),
         ("public", "core_query_environmental_shares"),
         ("public", "emission_jour"),
-        # built by the --target analytics run, schema='public'
-        ("public", "environmental_shares_with_desinfo_counts"),
+        # built by the --target analytics run, schema='analytics'
+        ("analytics", "environmental_shares_with_desinfo_counts"),
         ("public", "keywords"),
-        ("public", "mesinfo_theme_mots_cles"),
         ("public", "pollution_chimique_mots_cles"),
         ("analytics", "program"),
         ("advertising", "pub_annonceur_emission_jour"),
@@ -1667,7 +1802,7 @@ def test_url_encode_matches_python(db_connection, text):
 
 
 def test_curated_cas_mesinformation(db_connection):
-    """Every validated case, in Paris time, with its speakers, themes (every pertinence) and emission."""
+    """Every validated case, in Paris time, with its speakers and emission."""
     with db_connection.cursor() as cur:
         cur.execute("SELECT COUNT(*) FROM analytics.cas_de_mesinformation")
         cases = cur.fetchone()[0]
@@ -1675,7 +1810,7 @@ def test_curated_cas_mesinformation(db_connection):
         assert cur.fetchone()[0] == cases > 0
         cur.execute("""
             SELECT debut_paris, chaine_nom, pays, emission_jour_id, locuteurs, est_dit_par_invite,
-                est_dit_par_journaliste, correction, themes, est_theme_automobile
+                est_dit_par_journaliste, correction
             FROM curated.cas_mesinformation
             WHERE chaine_id = 'sud-radio' AND jour = '2025-04-02'
         """)
@@ -1684,7 +1819,6 @@ def test_curated_cas_mesinformation(db_connection):
     assert rows == [(
         datetime.datetime(2025, 4, 2, 11, 10), "Sud Radio", "France",
         "sud-radio|programme|Mettez-vous d'accord|false|2025-04-02", "invité", True, False, "non renseignée",
-        "automobile", True,
     )]
 
 
@@ -1743,18 +1877,141 @@ def test_pollution_chimique_seeds(db_connection):
         assert [r[0] for r in cur.fetchall()] == sorted(channel_titles_belgium_flanders)
 
 
+def test_core_query_keywords_macro_category(db_connection):
+    """One row per channel, week, keyword and active sector, whose count is the number of segments where the keyword
+    was detected (themes without "indirect"), whatever its themes and categories: summing
+    core_query_thematics_keywords over a keyword counts it once per theme and category."""
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT channel_title, week, keyword, categorie, count(*)
+            FROM public.core_query_keywords_macro_category
+            GROUP BY 1, 2, 3, 4
+            HAVING count(*) > 1
+        """)
+        assert cur.fetchall() == []
+        # the count of a keyword is the same in each of its sectors, and equals its distinct segments
+        cur.execute("""
+            WITH segments AS (
+                SELECT COALESCE(pm.channel_title, k.channel_title) AS channel_title,
+                       DATE_TRUNC('week', k.start)::date AS week,
+                       kw ->> 'keyword' AS keyword,
+                       COUNT(DISTINCT k.start) AS nb_segments
+                FROM public.keywords k
+                LEFT JOIN public.program_metadata pm
+                  ON k.channel_program = pm.channel_program AND k.channel_name = pm.channel_name
+                 AND COALESCE(NULLIF(((EXTRACT(DOW FROM k.start)::int + 1 + 6) % 7), 0), 7) = pm.weekday
+                 AND CAST(k.start AS date) BETWEEN CAST(pm.program_grid_start AS date)
+                                               AND CAST(pm.program_grid_end AS date),
+                     json_array_elements(k.keywords_with_timestamp::json) AS kw
+                WHERE k.country = 'france' AND LOWER(kw ->> 'theme') NOT LIKE '%indirect%'
+                GROUP BY 1, 2, 3
+            )
+            SELECT m.keyword, m.categorie, m.count, s.nb_segments
+            FROM public.core_query_keywords_macro_category m
+            LEFT JOIN segments s USING (channel_title, week, keyword)
+            WHERE s.nb_segments IS DISTINCT FROM m.count
+        """)
+        assert cur.fetchall() == []
+        # green deal: French and Dutch rows in keyword_macro_category, counted once
+        cur.execute("""
+            SELECT channel_title, keyword, categorie, count, country
+            FROM public.core_query_keywords_macro_category
+            WHERE keyword IN ('ademe', 'green deal')
+            ORDER BY keyword, categorie
+        """)
+        assert cur.fetchall() == [
+            ('TF1', 'ademe', 'General', 2, 'france'),
+            ('Arte', 'green deal', 'Bâtiments', 1, 'france'),
+            ('Arte', 'green deal', 'Energie', 1, 'france'),
+        ]
+
+
+def test_core_query_keywords_macro_category_be(db_connection):
+    """Belgium: the dictionary and keyword_macro_category of the channel's community (seed
+    chaine_communaute_belgique). green deal is said on BX1 (French-speaking) in one segment with two themes, and on tvl
+    (Dutch-speaking) in two segments: 1 and 2 segments by sector, not one per theme or per language."""
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT channel_title, theme, category, high_risk_of_false_positive, count
+            FROM public.core_query_thematics_keywords_be
+            ORDER BY channel_title, theme
+        """)
+        assert cur.fetchall() == [
+            ('BX1', 'changement_climatique_constat', 'Transversal', False, 1),
+            ('BX1', 'ressources', 'Concepts généraux', False, 1),
+            ('TVL', 'changement_climatique_constat', 'Transversal', False, 2),
+        ]
+        cur.execute("""
+            SELECT channel_title, channel_name, keyword, categorie, count
+            FROM public.core_query_keywords_macro_category_be
+            ORDER BY channel_title, categorie
+        """)
+        assert cur.fetchall() == [
+            ('BX1', 'BX1', 'green deal', 'Bâtiments', 1),
+            ('BX1', 'BX1', 'green deal', 'Energie', 1),
+            ('TVL', 'tvl', 'green deal', 'Bâtiments', 2),
+            ('TVL', 'tvl', 'green deal', 'Energie', 2),
+        ]
+
+
 def test_fixture_seeds_disabled_in_production():
     """The fixture seeds have the names of the production tables (public.keywords...): with the production
     environment of entrypoints/dbt.sh (DBT_ENV=prod, `docker` target, no DBT_ENABLE_FIXTURE_SEEDS), a `dbt seed` or
     `dbt build` without --select only loads the seeds meant for production (seeds/ref, seeds/themes)."""
     prod_seeds = list_enabled_seeds(DBT_ENV="prod", DBT_ENABLE_FIXTURE_SEEDS=None)
     assert all(path.startswith(("seeds/ref/", "seeds/themes/")) for path in prod_seeds), prod_seeds
-    assert "seeds/themes/mesinfo_theme_mots_cles.csv" in prod_seeds
     assert "seeds/themes/pollution_chimique_mots_cles.csv" in prod_seeds
     assert "seeds/themes/chaine_communaute_belgique.csv" in prod_seeds
 
     test_seeds = list_enabled_seeds(DBT_ENABLE_FIXTURE_SEEDS="true")
     assert "seeds/fixtures/keywords.csv" in test_seeds
+
+
+def test_emission_jour_incremental(db_connection):
+    """An incremental run recomputes the days whose cases changed and leaves the older days as they are;
+    a full refresh gives back the table of the first build (run last: rebuilds the model)."""
+    # end the transaction left open by the previous SELECTs: its lock on the table would block dbt
+    db_connection.rollback()
+    query = "SELECT * FROM public.emission_jour ORDER BY emission_cle, jour"
+    with db_connection.cursor() as cur:
+        cur.execute(query)
+        full = cur.fetchall()
+        cur.execute("SELECT emission_cle, jour, nb_cas FROM public.emission_jour WHERE nb_cas > 0 ORDER BY jour LIMIT 1")
+        cas_cle, cas_jour, nb_cas = cur.fetchone()
+        cur.execute("SELECT emission_cle, jour FROM public.emission_jour WHERE jour < %s ORDER BY jour LIMIT 1", (cas_jour,))
+        ancien_cle, ancien_jour = cur.fetchone()
+        # an older day changed by hand (kept by the incremental run), a case lost on a later day (recomputed)
+        cur.execute(
+            "UPDATE public.emission_jour SET env_heures = -1 WHERE emission_cle = %s AND jour = %s",
+            (ancien_cle, ancien_jour),
+        )
+        cur.execute(
+            "UPDATE public.emission_jour SET nb_cas = 0 WHERE emission_cle = %s AND jour = %s",
+            (cas_cle, cas_jour),
+        )
+    db_connection.commit()
+
+    run_dbt_command(["run", "--select", "emission_jour"])
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT env_heures FROM public.emission_jour WHERE emission_cle = %s AND jour = %s",
+            (ancien_cle, ancien_jour),
+        )
+        assert cur.fetchone()[0] == -1
+        cur.execute(
+            "SELECT nb_cas FROM public.emission_jour WHERE emission_cle = %s AND jour = %s",
+            (cas_cle, cas_jour),
+        )
+        assert cur.fetchone()[0] == nb_cas
+        cur.execute("SELECT COUNT(*) FROM public.emission_jour")
+        assert cur.fetchone()[0] == len(full)
+    db_connection.rollback()
+
+    run_dbt_command(["run", "--select", "emission_jour", "--full-refresh"])
+    with db_connection.cursor() as cur:
+        cur.execute(query)
+        assert cur.fetchall() == full
+    db_connection.rollback()
 
 
 def test_publicites_start_date(db_connection):

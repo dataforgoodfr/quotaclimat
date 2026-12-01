@@ -7,9 +7,9 @@
 }}
 
 WITH grid_channels AS (
+    -- list shared with core_query_keywords_macro_category_be (macros/thematics_keywords.sql)
     SELECT unnest(ARRAY[
-        'vtm','stu-bru','la-premiere','canvas','qmusic','radio-1',
-        'ln-radio','radio-2','play','vivacite','bel-rtl','vrt1'
+        {{ belgium_grid_channels() }}
     ]) AS channel_name
 ),
 
@@ -33,16 +33,7 @@ kw_scoped AS (
     SELECT k.*
     FROM kw_base k
     WHERE k.channel_name IN (SELECT channel_name FROM grid_channels)
-      AND EXISTS (
-          SELECT 1 FROM "public"."program_metadata" pm
-          WHERE pm.country      = 'belgium'
-            AND pm.channel_name = k.channel_name
-            AND pm.channel_program = k.channel_program
-            AND COALESCE(pm.channel_program_type,'') = COALESCE(k.channel_program_type,'')
-            AND COALESCE(NULLIF(((EXTRACT(DOW FROM k.start)::int + 1 + 6) % 7), 0), 7) = pm.weekday
-            AND CAST(k.start AS date) BETWEEN CAST(pm.program_grid_start AS date)
-                                          AND CAST(pm.program_grid_end   AS date)
-      )
+      AND {{ belgium_segment_in_grid('k') }}
     UNION ALL
     SELECT k.*
     FROM kw_base k
@@ -137,10 +128,19 @@ keyword_occurrences AS (
           ELSE 'Autre'
         END AS crise_type,
         kw ->> 'theme'   AS theme,
-        kw ->> 'keyword' AS keyword
-    FROM kw_scoped ks,
+        kw ->> 'keyword' AS keyword,
+        {{ kw_is_promoted('kw') }} AS is_promoted,
+        {{ channel_language('ks.country', 'ccb.communaute') }} AS language
+    FROM kw_scoped ks
+    LEFT JOIN {{ ref('chaine_communaute_belgique') }} ccb
+           ON ccb.channel_name = ks.channel_name,
          json_array_elements(ks.keywords_with_timestamp::json) AS kw
     WHERE LOWER(kw ->> 'theme') NOT LIKE '%indirect%'
+),
+
+-- current dictionary by keyword, language and theme (see macros/thematics_keywords.sql)
+dictionary_by_theme AS (
+    {{ dictionary_by_theme() }}
 )
 
 SELECT
@@ -149,7 +149,7 @@ SELECT
     ko.country,
     ko.week,
     dw.has_grid,
-    COALESCE(NULLIF(d.category, ''), 'Transversal') AS category,
+    COALESCE(d.category, 'Transversal') AS category,
     d.high_risk_of_false_positive,
     ko.is_solution,
     ko.is_consequence,
@@ -174,21 +174,25 @@ SELECT
     COALESCE(dw.weekly_time_monitored_min, 0) AS sum_time_monitored,
     COALESCE(dw.weekly_in_perimeter_min,   0) AS sum_monitored_in_perimeter_min
 FROM keyword_occurrences ko
-LEFT JOIN "public"."dictionary" d
-       ON d.keyword = ko.keyword
-      AND d.theme LIKE ko.theme || '%'
+-- the entries of the channel's language (French or Dutch) only, otherwise a homograph (cop31, pesticide) counts
+-- once per language
+LEFT JOIN dictionary_by_theme d
+       ON {{ dictionary_join('d', 'ko') }}
 LEFT JOIN denom_weekly dw
        ON dw.channel_name = ko.channel_name
       AND dw.week         = ko.week
+-- one row per keyword and language: the channel's one (French or Dutch) only, otherwise a homograph (cop31,
+-- pesticide) counts twice
 LEFT JOIN "public"."keyword_macro_category" kmc
-       ON kmc.keyword = ko.keyword
+       ON kmc.keyword  = ko.keyword
+      AND kmc.language = ko.language
 LEFT JOIN channel_map cm
        ON cm.channel_name = ko.channel_name
 WHERE COALESCE(cm.channel_title, ko.channel_name) NOT IN ('LN24','LATROIS','CANALZ')
 GROUP BY
     COALESCE(cm.channel_title, ko.channel_name),
     ko.channel_name, ko.country, ko.week, dw.has_grid,
-    COALESCE(NULLIF(d.category, ''), 'Transversal'),
+    COALESCE(d.category, 'Transversal'),
     d.high_risk_of_false_positive,
     ko.is_solution, ko.is_consequence, ko.is_cause,
     ko.is_general_concepts, ko.is_statement,

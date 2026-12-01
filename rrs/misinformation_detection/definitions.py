@@ -83,7 +83,7 @@ l'agriculture, l'industrie, l'alimentation et la régulation sanitaire.
     "purchase_power": """
 Thème. Tout débat public sur l'argent en France : ce qu'il coûte de vivre, ce qu'il coûte de produire, ce que l'État prélève et dépense, et les choix économiques proposés pour changer cela.
 
-Ce que cela couvre. Le budget des ménages : revenus, salaires, prix (alimentation, courses, transports), énergie (factures d'électricité et de gaz, chauffage, prix des carburants), logement (loyers, charges, prix de l'immobilier, crédit immobilier, accession à la propriété, crise du logement, logement social, mal-logement), santé, retraites, prestations et aides ; les charges, les coûts (dont l'énergie) et les aides des entreprises ; les impôts, taxes et droits de douane, et la question de qui doit les payer, y compris la taxation des hauts patrimoines et des plus riches (taxe Zucman, ISF, flat tax, exil fiscal, justice fiscale) ; les finances publiques (dépense, budgets des services publics, dette, déficit, notation, fraude) et les négociations budgétaires (PLF, PLFSS, 49.3, censure) lorsqu'un choix fiscal ou social est en jeu ; l'économie du pays (emploi, croissance, industrie, commerce, Europe et accords commerciaux) ; ainsi que les causes avancées, les responsabilités désignées et les programmes économiques de campagne.
+Ce que cela couvre. Le budget des ménages : revenus, salaires, prix (alimentation, courses, transports), énergie (factures d'électricité et de gaz, chauffage, prix des carburants), logement (loyers, charges, prix de l'immobilier, crédit immobilier, accession à la propriété, crise du logement, logement social, mal-logement), santé, retraites, prestations et aides ; les charges, les coûts (dont l'énergie) et les aides des entreprises ; les marges et profits des entreprises lorsqu'ils sont mis en cause dans les prix payés en France ou visés par un choix politique ou économique (taxe sur les superprofits, blocage ou encadrement des prix, contrôle des marges, conditions attachées aux aides publiques) ; les impôts, taxes et droits de douane, et la question de qui doit les payer, y compris la taxation des hauts patrimoines et des plus riches (taxe Zucman, ISF, flat tax, exil fiscal, justice fiscale) ; les finances publiques (dépense, budgets des services publics, dette, déficit, notation, fraude) et les négociations budgétaires (PLF, PLFSS, 49.3, censure) lorsqu'un choix fiscal ou social est en jeu ; l'économie du pays (emploi, croissance, industrie, commerce, Europe et accords commerciaux) ; ainsi que les causes avancées, les responsabilités désignées et les programmes économiques de campagne.
 
 Y figurent les chiffres comme les récits qui les accompagnent, la contestation des chiffres officiels et des institutions, les exemples étrangers invoqués comme argument, les propositions désignées par le nom de leur auteur, et les contre-récits autant que les récits dominants.
 
@@ -97,13 +97,11 @@ Hors thème :
 - les guerres, conflits et relations internationales, sauf si le propos chiffre ou décrit un effet sur les prix, les revenus ou les finances publiques en France ;
 - l'économie d'un autre pays traitée pour elle-même ;
 - le fonctionnement d'une institution, d'un organisme ou d'un service public sans enjeu d'argent public ni de coût pour les ménages ou les entreprises ;
-- la vie d'une entreprise sans enjeu collectif ;
+- la vie d'une entreprise sans enjeu collectif : nominations, stratégie, résultats financiers ou cours de bourse présentés pour eux-mêmes, sans lien avec les prix payés en France ni avec une mesure publique ;
 - l'énergie ou le logement traités sans enjeu de prix, de coût ou de revenu (météo, technique, géopolitique sans effet sur les prix) ;
 - car traités ailleurs : le coût de l'immigration pour les finances publiques, et le coût des politiques climatiques et de la transition énergétique pour l'État ou l'économie (subventions aux renouvelables, EPR, ZFE…).
 
 Exception. Quand le propos relie une politique énergétique, migratoire, sécuritaire ou internationale à un prix, une facture, un loyer, un salaire ou un impôt payé en France, il reste dans le thème.
-
-Ordre d'analyse. D'abord décider si l'extrait est dans le thème, avec la phrase citée. Ensuite seulement, s'il est dans le thème, évaluer s'il contient de la désinformation.
 """.strip(),
 }
 

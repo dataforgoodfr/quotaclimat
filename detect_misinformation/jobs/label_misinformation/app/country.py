@@ -86,12 +86,11 @@ CORLAB_COUNTRY = Country(  # Corlab radios, separate database (virtual country)
     code="clb",
     name="corlab",
     language="french",
-    # TODO: placeholders, set the real bucket and Label Studio ids of the Corlab project
-    bucket=os.getenv("BUCKET_OUTPUT", "corlab-dev"),
+    bucket=os.getenv("BUCKET_OUTPUT", "misinformation-corlab-prod"),
     model=get_secret_docker("MODEL_NAME", "mistral-small-2603"),
     prompt_version=get_secret_docker("PROMPT_VERSION", "0.1.0"),
-    label_studio_id=os.getenv("LABEL_STUDIO_PROJECT_ID", 1),
-    label_studio_project=os.getenv("LABEL_STUDIO_PROJECT", 1),
+    label_studio_id=os.getenv("LABEL_STUDIO_PROJECT_ID", 19),
+    label_studio_project=os.getenv("LABEL_STUDIO_PROJECT", 25),
     channels=[
         "radio-kreiz-breizh",
         "radio-laser",

@@ -95,7 +95,7 @@ value:
               "MODIN_MEMORY": 2000000000,
               "NUMBER_OF_PREVIOUS_DAYS": (flow_input.days_back ?? 1),
               "POSTGRES_DB": "barometre",
-              "POSTGRES_PORT": 5432,
+              "POSTGRES_PORT": 6436,
               "RAY_COLOR_PREFIX": 1,
               "RAY_memory_monitor_refresh_ms": 0,
               "START_DATE": Math.floor((flow_input.start_date ? Date.parse(flow_input.start_date) : Date.now()) / 1000)
@@ -149,8 +149,8 @@ value:
               "COUNTRY": "clb",
               "ENV": "production",
               "KEYWORDS_URL": "https://keywords.mediatree.fr/api/v2/subtitle/",
-              "LABEL_STUDIO_PROJECT": flow_input.label_studio_project,
-              "LABEL_STUDIO_PROJECT_ID": flow_input.label_studio_project_id,
+              "LABEL_STUDIO_PROJECT": (flow_input.label_studio_project ?? 25),
+              "LABEL_STUDIO_PROJECT_ID": (flow_input.label_studio_project_id ?? 19),
               "LABEL_MISINFORMATION_OVERWRITE": 1,
               "LABEL_STUDIO_URL": "https://barometre7kfudatm-labelstudio.functions.fnc.fr-par.scw.cloud",
               "LOGLEVEL": "INFO",
@@ -165,7 +165,7 @@ value:
               "POSTGRES_DB_LS": "labelstudio",
               "POSTGRES_PORT_LS": 22737,
               "POSTGRES_DB": "barometre",
-              "POSTGRES_PORT": 5432,
+              "POSTGRES_PORT": 6436,
               "RAY_COLOR_PREFIX": 1,
               "DATE": (flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10)),
               "FORCE_WHISPER_TRANSCRIPTION": ""
@@ -224,7 +224,7 @@ value:
             MODIN_ENGINE: python
             MODIN_MEMORY: 3000000000
             POSTGRES_DB: barometre
-            POSTGRES_PORT: 5432
+            POSTGRES_PORT: 6436
         secret_env:
           type: static
           value:
@@ -278,11 +278,11 @@ schema:
       description: Reference date (YYYY-MM-DD) from which to count days back. Defaults to now.
     label_studio_project:
       type: integer
-      description: Id of the Corlab Label Studio project (in its URL), where detect_misinformation sends the extracts. No default on purpose, so that no other country's project is used by mistake.
+      description: Id of the Corlab Label Studio project (in its URL), where detect_misinformation sends the extracts. Defaults to 25.
+      default: 25
     label_studio_project_id:
       type: integer
-      description: Id of the Cloud Storage of that project in Label Studio (the S3 storage id, see detect_misinformation/jobs/README.md).
+      description: Id of the Cloud Storage of that project in Label Studio (the S3 storage id, see detect_misinformation/jobs/README.md). Defaults to 19.
+      default: 19
   required:
   - days_back
-  - label_studio_project
-  - label_studio_project_id

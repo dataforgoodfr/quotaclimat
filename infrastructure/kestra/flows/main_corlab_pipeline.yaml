@@ -21,12 +21,12 @@ inputs:
     description: "Reference date (YYYY-MM-DD) from which to count days back. Defaults to now."
   - id: label_studio_project
     type: INT
-    required: true
-    description: Id of the Corlab Label Studio project (in its URL), where detect_misinformation sends the extracts. No default on purpose, so that no other country's project is used by mistake.
+    defaults: 25
+    description: Id of the Corlab Label Studio project (in its URL), where detect_misinformation sends the extracts. Defaults to 25.
   - id: label_studio_project_id
     type: INT
-    required: true
-    description: Id of the Cloud Storage of that project in Label Studio (the S3 storage id, see detect_misinformation/jobs/README.md).
+    defaults: 19
+    description: Id of the Cloud Storage of that project in Label Studio (the S3 storage id, see detect_misinformation/jobs/README.md). Defaults to 19.
 
 tasks:
   - id: ingest_data_to_s3
@@ -98,7 +98,7 @@ tasks:
       MODIN_MEMORY: 2000000000
       NUMBER_OF_PREVIOUS_DAYS: "{{ inputs.days_back }}"
       POSTGRES_DB: barometre
-      POSTGRES_PORT: 5432
+      POSTGRES_PORT: 6436
       RAY_COLOR_PREFIX: 1
       RAY_memory_monitor_refresh_ms: 0
       START_DATE: "{{ (inputs.start_date ?? now()) | timestamp() }}"
@@ -152,7 +152,7 @@ tasks:
       POSTGRES_PASSWORD_LS: "{{ secret('POSTGRES_PASSWORD_READ') }}"
       POSTGRES_PORT_LS: 22737
       POSTGRES_DB: barometre
-      POSTGRES_PORT: 5432
+      POSTGRES_PORT: 6436
       RAY_COLOR_PREFIX: 1
       DATE: "{{ (inputs.start_date ?? now()) | date('yyyy-MM-dd') }}"
       API_LABEL_STUDIO_KEY: "{{ secret('API_LABEL_STUDIO_KEY') }}"
@@ -189,7 +189,7 @@ tasks:
       MODIN_ENGINE: python
       MODIN_MEMORY: 3000000000
       POSTGRES_DB: barometre
-      POSTGRES_PORT: 5432
+      POSTGRES_PORT: 6436
       POSTGRES_USER: "{{ secret('CORLAB_PG_USER') }}"
       POSTGRES_HOST: "{{ secret('CORLAB_PG_HOST') }}"
       POSTGRES_PASSWORD: "{{ secret('CORLAB_PG_PASSWORD') }}"

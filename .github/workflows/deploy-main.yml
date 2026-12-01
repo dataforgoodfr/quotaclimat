@@ -46,6 +46,9 @@ jobs:
         git config user.email barometre-github-actions@github.com
         git add pyproject.toml
         git commit -m "[no ci]: $PROJECT_VERSION bumping version"
+        # label-misinformation.yml may push its own version bump on the same merge: rebase on it,
+        # otherwise the push is rejected (non-fast-forward) and the whole deployment fails
+        git pull --rebase origin main
         git push origin main
         echo "version=$PROJECT_VERSION" >> $GITHUB_OUTPUT
         echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT

@@ -21,6 +21,7 @@ value:
           type: javascript
           expr: |-
             ({
+              "API_DATA_OVERWRITE": (flow_input.api_data_overwrite ?? true) ? '1' : '',
               "API_TO_S3_CONCURRENCY": 10,
               "BUCKET_NAME": "mediatree-corlab-prod",
               "COUNTRY": "clb",
@@ -151,7 +152,7 @@ value:
               "KEYWORDS_URL": "https://keywords.mediatree.fr/api/v2/subtitle/",
               "LABEL_STUDIO_PROJECT": (flow_input.label_studio_project ?? 25),
               "LABEL_STUDIO_PROJECT_ID": (flow_input.label_studio_project_id ?? 19),
-              "LABEL_MISINFORMATION_OVERWRITE": 1,
+              "LABEL_MISINFORMATION_OVERWRITE": (flow_input.label_misinformation_overwrite ?? true) ? '1' : '',
               "LABEL_STUDIO_URL": "https://barometre7kfudatm-labelstudio.functions.fnc.fr-par.scw.cloud",
               "LOGLEVEL": "INFO",
               "MEDIATREE_AUTH_URL": "https://keywords.mediatree.fr/api/auth/token/",
@@ -267,6 +268,8 @@ schema:
   - start_date
   - label_studio_project
   - label_studio_project_id
+  - api_data_overwrite
+  - label_misinformation_overwrite
   properties:
     days_back:
       type: integer
@@ -284,5 +287,13 @@ schema:
       type: integer
       description: Id of the Cloud Storage of that project in Label Studio (the S3 storage id, see detect_misinformation/jobs/README.md). Defaults to 19.
       default: 19
+    api_data_overwrite:
+      type: boolean
+      description: 'API_DATA_OVERWRITE=1: fetch from Mediatree again and overwrite channel/days already on S3. Defaults to true.'
+      default: true
+    label_misinformation_overwrite:
+      type: boolean
+      description: 'LABEL_MISINFORMATION_OVERWRITE=1: reprocess extracts not yet included in Label Studio. Defaults to true.'
+      default: true
   required:
   - days_back

@@ -40,9 +40,8 @@ def seed_dbt():
     run_dbt_command(commands)
 
 
-seed_dbt()
-
-GRANT_ROLES = ["climateguard-reader-user", "metabase-analytics-dev", "metabase-analytics-prod"]
+# the seeds grant select to these roles (dbt_project.yml): create them before seeding, on an empty database too
+GRANT_ROLES = ["rrs-read-dev", "rrs-read-prod", "climateguard-reader-user", "metabase-analytics-dev", "metabase-analytics-prod"]
 
 
 def create_test_roles():
@@ -66,6 +65,7 @@ def create_test_roles():
 
 
 create_test_roles()
+seed_dbt()
 
 @pytest.fixture(scope="module", autouse=True)
 def run_core_query_thematics_keywords():

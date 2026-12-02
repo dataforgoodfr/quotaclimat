@@ -224,11 +224,15 @@ value:
             MODIN_CPUS: 2
             MODIN_ENGINE: python
             MODIN_MEMORY: 3000000000
+            LABELSTUDIO_POSTGRES_PORT: 22737
             POSTGRES_DB: barometre
             POSTGRES_PORT: 6436
         secret_env:
           type: static
           value:
+            LABELSTUDIO_INGESTION_POSTGRES_USER: f/secrets/POSTGRES_USER_READ
+            LABELSTUDIO_INGESTION_POSTGRES_PASSWORD: f/secrets/POSTGRES_PASSWORD_READ
+            LABELSTUDIO_POSTGRES_HOST: f/secrets/POSTGRES_HOST
             POSTGRES_USER: f/secrets/CORLAB_PG_USER
             POSTGRES_HOST: f/secrets/CORLAB_PG_HOST
             POSTGRES_PASSWORD: f/secrets/CORLAB_PG_PASSWORD

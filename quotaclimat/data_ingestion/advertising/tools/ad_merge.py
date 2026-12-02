@@ -277,10 +277,9 @@ def inherited_classification(
 
     if dictionary is not None:
         product_names = " ".join(
-            ((_ad_type_entry(ad.prediction) or {}).get("raw_response") or {}).get(
-                "product_name"
+            brand_dictionary.sold(
+                (_ad_type_entry(ad.prediction) or {}).get("raw_response") or {}
             )
-            or ""
             for ad in source_ads
         )
         match = brand_dictionary.match(

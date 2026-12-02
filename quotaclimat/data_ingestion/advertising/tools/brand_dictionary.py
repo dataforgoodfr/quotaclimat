@@ -44,6 +44,14 @@ def brand_key(brand: str | None) -> str:
     return nospace(normalize(brand))
 
 
+def sold(ad_type: dict) -> str:
+    """What e1_classify_ad says is sold, the product given to match: its generic type ("dentifrice"),
+    which the keywords describe, and its name ("White Now"). Older answers only have product_name."""
+    return " ".join(
+        filter(None, (ad_type.get("product_type"), ad_type.get("product_name")))
+    )
+
+
 def build(tabs: dict[str, pd.DataFrame]) -> Tiers:
     """For each tier, its rules by brand key, in sheet order, also under the brand's aliases."""
     tiers = []

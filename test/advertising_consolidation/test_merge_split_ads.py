@@ -989,6 +989,28 @@ def test_pair_types(engine):
     assert first_broadcast.between_occurrence_ids == ("r1j",)
 
 
+def test_a_sponsorship_keeps_its_brand_but_is_no_piece_of_an_ad(engine):
+    # "la météo avec Tramier" right before a Tramier ad, and a GMF sponsorship between two pieces of a Renault ad
+    insert(
+        engine,
+        make_ad("sponsor", 4, "Tramier", llm_brand="Tramier", content_type="SPONSORSHIP"),
+        make_ad("tramier", 20, "Tramier", llm_brand="Tramier"),
+        make_ad("r1", 10, "Renault"),
+        make_ad("gmf", 1, "GMF", llm_brand="GMF", content_type="SPONSORSHIP"),
+        make_ad("r2", 10, "Renault"),
+        make_occ("osponsor", "sponsor", 0),
+        make_occ("otramier", "tramier", 4),
+        make_occ("or1", "r1", 100),
+        make_occ("ogmf", "gmf", 110),
+        make_occ("or2", "r2", 111),
+    )
+    with engine.connect() as connection:
+        pairs = fetch_pairs(connection, T0, T0 + timedelta(days=2), 2.0, 3.0)
+    assert {(p.ad_id, p.next_ad_id): p.pair_type for p in pairs} == {
+        ("r1", "r2"): PairType.SHORT_UNBRANDED
+    }
+
+
 def test_sequences(engine):
     insert_broadcasts(engine)
     with engine.connect() as connection:

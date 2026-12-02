@@ -48,10 +48,11 @@ WITH occ AS (
     o.occurrence_date AS start_date,
     o.occurrence_date + make_interval(secs => a.duration_sec) AS end_date,
     a.duration_sec,
-    COALESCE(
+    -- a content that is not an ad (a sponsorship...) keeps the brand it shows, but is no piece of an ad
+    CASE WHEN a.fragment_type NOT IN ('BUMPER', 'CHANNEL_PROMO', 'SPONSORSHIP', 'OTHER') THEN COALESCE(
       a.predicted_brand,
       jsonb_path_query_first(a.prediction::jsonb, '$[*] ? (@.stage == "ad_type").raw_response.brand_name') #>> '{}'
-    ) AS brand,
+    ) END AS brand,
     a.duration_sec >= :short_sec AS is_long
   FROM advertising.ad_occurrence o
   JOIN advertising.ad a ON a.id = o.ad_id
@@ -114,10 +115,10 @@ LEFT JOIN LATERAL (
   SELECT
     array_agg(o2.id ORDER BY o2.occurrence_date, o2.id) AS between_ids,
     SUM(a2.duration_sec) AS between_sec,
-    COUNT(COALESCE(
+    COUNT(CASE WHEN a2.fragment_type NOT IN ('BUMPER', 'CHANNEL_PROMO', 'SPONSORSHIP', 'OTHER') THEN COALESCE(
       a2.predicted_brand,
       jsonb_path_query_first(a2.prediction::jsonb, '$[*] ? (@.stage == "ad_type").raw_response.brand_name') #>> '{}'
-    )) AS nb_other_brand
+    ) END) AS nb_other_brand
   FROM advertising.ad_occurrence o2
   JOIN advertising.ad a2 ON a2.id = o2.ad_id
   WHERE o2.channel_name = c.channel_name

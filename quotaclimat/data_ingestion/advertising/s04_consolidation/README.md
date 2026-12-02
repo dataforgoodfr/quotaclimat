@@ -50,7 +50,7 @@ ads (automatic or manual). They only add to the session, the caller commits:
      the analyses like its pieces), the brand as spelled for the longest piece, the lowest confidence;
   2. otherwise, the classification of the brand dictionary of the classification (`dictionary`, see
      `load_brand_dictionary`), applied like `s03_classification/sector_and_brand/e3_dict_match.py` to
-     the product names and the transcripts of the pieces one after the other, searched together (unlike
+     the products (`product_type` and `product_name`) and the transcripts of the pieces one after the other, searched together (unlike
      `e3_dict_match`, which only reads the transcript of an ad without a product name), when it decides the sector
      and the category: the brand alone (tier 1) or a product keyword (tiers 2 and 3). Each piece was
      classified on its own part of the transcript, so with its own keywords (one piece says "SUV", the
@@ -127,7 +127,9 @@ with Session(connect_to_db(use_custom_json_serializer=True)) as session:
 Two consecutive segments of a channel with the same brand are pieces of one ad (two ads of the same
 brand never follow each other) when only short segments separate them (`AD_MERGE_SHORT_SEC`, default
 2 s, whatever their brand) and at most `AD_MERGE_GAP_MAX_SEC` (default 3 s) of uncovered time. The
-brand is the canonical one of the dictionary, the raw one of the LLM otherwise. Merged cases: pieces
+brand is the canonical one of the dictionary, the raw one of the LLM otherwise. A content that is not an ad
+(`fragment_type` `SPONSORSHIP`, `CHANNEL_PROMO`, `BUMPER`, `OTHER`) keeps its brand in the classification, but
+counts here as a segment without brand: a sponsorship is never merged with an ad of its sponsor. Merged cases: pieces
 contiguous, separated by short segments without brand, or by a short segment of another brand. Not
 merged (detection errors rather than split ads): the same ad twice in a row, a piece included in the
 other one, pieces overlapping by more than 1 s, a gap of 1 to 3 s with nothing between. Pairs sharing a
@@ -230,9 +232,11 @@ What changes in `advertising.ad`, depending on the ad:
   status and its prediction: empty the `traite_le` of its row to apply the correction again;
 - **an advertising not classified** (another content type corrected to `AD`, `no_sector_found`...): it goes back
   to the classification at the dictionary stage (`prediction_status = ad_type_done`), with the corrected brand and
-  sector in its `ad_type` prediction. The dictionary, then the sub-category stage, give its sector and category,
-  like for any ad: a given category is ignored (warning). Without sector and without a brand of the dictionary,
-  the sub-category stage has no sector (warning). Its `prediction_method` is emptied, as the classification
+  sector in its `ad_type` prediction (a corrected sector replaces the model's, and its `sector_confidence` is
+  emptied, so the dictionary stage uses it). The dictionary, then the sub-category stage, give its sector and
+  category, like for any ad: a given category is ignored (warning). Without a usable sector (none, or the model's
+  at `LOW` confidence, which the dictionary stage doesn't use) and without a brand of the dictionary, the
+  sub-category stage has no sector (warning). Its `prediction_method` is emptied, as the classification
   stages decide.
 
 The classification stages (`s03_classification/sector_and_brand`) never rewrite an ad whose `prediction_method`

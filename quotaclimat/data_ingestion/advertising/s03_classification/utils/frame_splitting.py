@@ -16,11 +16,18 @@ def data_url(frame: Image.Image) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def first_frames(url: str, n: int) -> list[Image.Image]:
+def first_frames(url: str, n: int) -> tuple[list[Image.Image], float]:
+    """The first n frames of the video, and the length of its video stream in seconds: its frames over its frame
+    rate, as the model's server counts them. The file can be longer (its audio): a 6.1 s file held 1.2 s of video."""
     with av.open(url, timeout=60) as container:
         if not container.streams.video:
-            return []
-        return [frame.to_image() for frame in islice(container.decode(video=0), n)]
+            return [], 0.0
+        stream = container.streams.video[0]
+        if stream.frames and stream.average_rate:
+            seconds = stream.frames / float(stream.average_rate)
+        else:
+            seconds = container.duration / av.time_base if container.duration else 0.0
+        return [frame.to_image() for frame in islice(container.decode(video=0), n)], seconds
 
 
 def split_frames(video: bytes, fps: float = 1.0) -> Iterator[tuple[float, Image.Image]]:

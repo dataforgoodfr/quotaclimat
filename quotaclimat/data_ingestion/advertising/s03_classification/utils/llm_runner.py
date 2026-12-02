@@ -12,6 +12,7 @@ endpoints (OCR, ASR) are set up in their stage, and go through `run_stage` too.
 
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -50,6 +51,9 @@ SAMPLING = {
     "repetition_penalty": float(os.environ.get("VLM_REPETITION_PENALTY") or 1.0),
     "reasoning_effort": os.environ.get("VLM_REASONING_EFFORT") or "low",
     "enable_thinking": (os.environ.get("VLM_ENABLE_THINKING") or "1") == "1",
+    "fps": float(os.environ.get("VLM_FPS") or 2),
+    "min_num_frames": int(os.environ.get("VLM_MIN_NUM_FRAMES") or 4),
+    "max_num_frames": int(os.environ.get("VLM_MAX_NUM_FRAMES") or 62),
 }
 # In the stamp of each result, as the settings can change from one run to the next.
 SAMPLING_VERSION = ",".join(f"{k}={v}" for k, v in SAMPLING.items())
@@ -188,7 +192,7 @@ def call_vlm(
     video_url: str | None = None,
     max_tokens: int = 6000,
 ) -> InferenceResult:
-    media = video_content(video_url) if video_url else []
+    media, params = video_content(video_url) if video_url else ([], {})
     return call_llm(
         client,
         prompt.messages(record, media),
@@ -196,29 +200,36 @@ def call_vlm(
         model=MODEL_NAME,
         temperature=SAMPLING["temperature"],
         max_tokens=max_tokens,
-        extra_body=EXTRA_API_PARAMS,
+        extra_body={**EXTRA_API_PARAMS, **params},
     )
 
 
-def video_content(url: str) -> list[dict]:
-    """The video for the message, or its readable frames as images (see MIN_VIDEO_FRAMES)."""
+def video_frames(seconds: float) -> int:
+    """How many frames the endpoint takes from a video, spread evenly: `fps` a second, within the bounds. Asked for
+    clip by clip: the server's own fps sampling can keep a single frame of a short clip, which Qwen3-VL rejects."""
+    per_second = math.floor(seconds * SAMPLING["fps"])
+    return max(SAMPLING["min_num_frames"], min(SAMPLING["max_num_frames"], per_second))
+
+
+def video_content(url: str) -> tuple[list[dict], dict]:
+    """The video for the message, or its readable frames as images (see MIN_VIDEO_FRAMES), and the request
+    parameters that go with it."""
     video = [{"type": "video_url", "video_url": {"url": url}}]
     try:
-        frames = frame_splitting.first_frames(url, MIN_VIDEO_FRAMES)
+        frames, seconds = frame_splitting.first_frames(url, MIN_VIDEO_FRAMES)
     except av.FFmpegError:
         # Sent anyway: the server's decode error is recorded (VIDEO_DECODE_ERROR_MARKERS).
-        return video
+        return video, {}
     if len(frames) >= MIN_VIDEO_FRAMES:
-        return video
+        # fps -1: no limit by time, the count decides
+        return video, {"media_io_kwargs": {"video": {"fps": -1, "num_frames": video_frames(seconds)}}}
     logging.info(
         "%s: %d readable frame(s), sent as images instead of the video",
         urlparse(url).path,
         len(frames),
     )
-    return [
-        {"type": "image_url", "image_url": {"url": frame_splitting.data_url(f)}}
-        for f in frames
-    ]
+    images = [{"type": "image_url", "image_url": {"url": frame_splitting.data_url(f)}} for f in frames]
+    return images, {}
 
 
 def is_video_decode_error(error: str | None) -> bool:

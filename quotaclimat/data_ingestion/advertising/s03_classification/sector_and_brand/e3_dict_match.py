@@ -4,7 +4,7 @@ Two modes:
   - normal: ads at ``ad_type_done``; whatever ``dictionary.match`` says is written.
   - full rerun (FULL_RERUN=1): once the dictionary changed (brands added, corrected or
     removed), run it again over every ad it already matched, and the new ones. An ad whose dictionary answer
-    (method, sector, sub-category, brand) is the same as last time is left as it is.
+    (method, sector, sub-category, brand) and sector to write are the same as last time is left as it is.
     Any other is rewritten as on a first match, so e4_classify_subcat and e5_canonicalise_brand pick it up again when the dictionary
     doesn't decide.
     Then run e5_canonicalise_brand with RECANONICALISE=1, so the brands reset here are compared with all the others.
@@ -31,6 +31,7 @@ from quotaclimat.data_ingestion.advertising.s03_classification.utils import (
     database,
     stage_version_stamp,
 )
+from quotaclimat.data_ingestion.advertising.tools import brand_dictionary
 from quotaclimat.data_ingestion.advertising.tools.prediction_status import (
     INHERITED_METHOD,
 )
@@ -71,7 +72,13 @@ def select_ads(limit: int | None, full_rerun: bool) -> Select:
             ),
         )
     stmt = (
-        select(Ad.id, Ad.prediction, Ad.prediction_status, Ad.transcript)
+        select(
+            Ad.id,
+            Ad.prediction,
+            Ad.prediction_status,
+            Ad.predicted_sector,
+            Ad.transcript,
+        )
         .where(to_match)
         .where(database.IN_POOL)
         .order_by(Ad.first_detection_date.desc())
@@ -92,24 +99,33 @@ def new_values(stamp: dict, ad: dict, full_rerun: bool) -> dict | None:
         return {"prediction_status": "not_ad"}
 
     match = dictionary.match(
-        ad_type.get("brand_name"), ad_type.get("product_name"), ad["transcript"]
+        ad_type.get("brand_name"), brand_dictionary.sold(ad_type), ad["transcript"]
     )
-    if full_rerun and answer(match) == answer(
-        stage_version_stamp.find_entry(ad["prediction"], STAGE)
+    method = match["method"]
+    trusted = method not in ("dict_miss", "dict_tier3_no_kw")
+    # Without the dictionary, the sector of e1_classify_ad, unless it could not tell what is sold.
+    model_sector = (
+        ad_type.get("sector_code")
+        if ad_type.get("sector_confidence") != "LOW"
+        else None
+    )
+    sector = match["sector_code"] if trusted else model_sector
+    if (
+        full_rerun
+        and answer(match)
+        == answer(stage_version_stamp.find_entry(ad["prediction"], STAGE))
+        and sector == ad["predicted_sector"]
     ):
         return None
 
-    method = match["method"]
-    trusted = method not in ("dict_miss", "dict_tier3_no_kw")
+
     # A new dictionary answer replaces the old one and the sub-category found from it.
     kept = [e for e in ad["prediction"] if e.get("stage") not in (STAGE, "subcat")]
     return {
         "prediction": [*kept, {**stamp, **match}],
         "prediction_status": method,
         "prediction_method": method,
-        "predicted_sector": match["sector_code"]
-        if trusted
-        else ad_type.get("sector_code"),
+        "predicted_sector": sector,
         "predicted_product_category": match.get("subcat_code"),
         "predicted_brand": match["matched_brand"] if trusted else None,
     }

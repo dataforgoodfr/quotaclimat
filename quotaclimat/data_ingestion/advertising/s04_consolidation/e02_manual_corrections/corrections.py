@@ -263,6 +263,8 @@ def correct_ad(
             raw["brand_name"] = correction.brand
         if correction.sector:
             raw["sector_code"] = correction.sector
+            # The model's confidence was about its own sector: a LOW one would make the dictionary stage drop it
+            raw["sector_confidence"] = None
         entry["raw_response"] = raw
         if correction.category:
             outcome.warn(
@@ -271,7 +273,9 @@ def correct_ad(
         has_dictionary_brand = (
             brand_key(raw.get("brand_name")) in references.dictionary_sectors
         )
-        if not raw.get("sector_code") and not has_dictionary_brand:
+        # the dictionary stage drops a sector the model gave with a LOW confidence
+        usable_sector = raw.get("sector_code") and raw.get("sector_confidence") != "LOW"
+        if not usable_sector and not has_dictionary_brand:
             outcome.warn(
                 "ni secteur ni marque du dictionnaire : l'étape des sous-catégories n'aura pas de secteur"
             )

@@ -549,6 +549,46 @@ def test_ad_waiting_for_its_subcategory_corrected_without_category_goes_back_to_
     assert ad.prediction[0]["raw_response"]["brand_name"] == "Renault"
 
 
+def uncertain_ad(ad_id):
+    """An ad whose sector the model gave with a LOW confidence, which e3_dict_match does not use."""
+    return make_ad(
+        ad_id,
+        status="no_sector_found",
+        brand=None,
+        predicted_sector=None,
+        prediction=[
+            {
+                "stage": "ad_type",
+                "raw_response": {
+                    "content_type": "AD",
+                    "sector_code": "FOD",
+                    "sector_confidence": "LOW",
+                },
+            }
+        ],
+    )
+
+
+def test_corrected_sector_no_longer_carries_the_low_confidence_of_the_model(engine):
+    insert(engine, uncertain_ad("a1"))
+    run(engine, MemorySheet({"correction_ads": [AD_HEADER, ["a1", "", "AUT", "", ""]]}))
+
+    ad = get_ad(engine, "a1")
+    assert (ad.prediction_status, ad.predicted_sector) == ("ad_type_done", "AUT")
+    raw = ad.prediction[0]["raw_response"]
+    assert (raw["sector_code"], raw["sector_confidence"]) == ("AUT", None)
+
+
+def test_brand_alone_on_an_ad_whose_sector_is_too_uncertain_gives_a_warning(engine):
+    insert(engine, uncertain_ad("a1"))
+    sheet = MemorySheet({"correction_ads": [AD_HEADER, ["a1", "Mazda", "", "", ""]]})
+    run(engine, sheet)
+    assert (
+        "ni secteur ni marque du dictionnaire"
+        in sheet.column("correction_ads", "message")[0]
+    )
+
+
 def test_each_row_is_processed_once(engine):
     insert(engine, make_ad("a1"))
     sheet = MemorySheet({"correction_ads": [AD_HEADER, ["a1", "Renault", "", "", ""]]})

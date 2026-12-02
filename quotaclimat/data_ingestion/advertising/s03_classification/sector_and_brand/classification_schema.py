@@ -1,4 +1,5 @@
-from typing import Literal
+import copy
+from typing import Literal, get_args
 
 from pydantic import BaseModel, model_validator
 
@@ -13,17 +14,42 @@ from quotaclimat.data_ingestion.advertising.tools.prediction_status import (
 ContentType = Literal[CONTENT_TYPES]
 Confidence = Literal["HIGH", "MEDIUM", "LOW"]
 AdSubject = Literal["PRODUCT", "GENERAL"]
+# Where the clip shows or says the brand
+BrandSource = Literal["ON_SCREEN", "SPOKEN", "BOTH", "NOT_IDENTIFIABLE"]
 
-# Part B describes the advertised product, so it only has a meaning when the fragment is an ad.
-PART_B_FIELDS = (
+# The brand is kept for every content type (a sponsorship shows its sponsor); the rest describes the advertised
+# product, so it only has a meaning when the clip is an ad.
+BRAND_FIELDS = ("brand_evidence", "brand_source", "brand_name")
+AD_ONLY_FIELDS = (
     "ad_subject",
-    "sector_code",
-    "sector_label",
-    "brand_name",
+    "product_type",
     "product_name",
+    "sector_reasoning",
+    "sector_code",
     "sector_confidence",
-    "sector_confidence_notes",
 )
+# Nothing in the clip names the brand (brand_evidence null): brand_source is NOT_IDENTIFIABLE and the clip is not
+# classified further, every later field is null.
+NOT_IDENTIFIABLE = "NOT_IDENTIFIABLE"
+WITHOUT_BRAND_FIELDS = ("brand_evidence", "brand_name", *AD_ONLY_FIELDS)
+
+
+def _empty_without_brand(schema: dict) -> None:
+    """Writes the rule above into the schema that guides the generation (the endpoint's grammar): two variants of
+    the answer, the same up to brand_evidence. With an evidence, brand_source says where it is; without one, it is
+    NOT_IDENTIFIABLE and only nulls follow."""
+    schema["additionalProperties"] = False
+    identified, unidentified = copy.deepcopy(schema), copy.deepcopy(schema)
+    evidence = schema["properties"]["brand_evidence"]["anyOf"]
+    identified["properties"]["brand_evidence"] = next(s for s in evidence if s.get("type") == "string")
+    sources = [source for source in get_args(BrandSource) if source != NOT_IDENTIFIABLE]
+    identified["properties"]["brand_source"] = {"enum": sources, "type": "string"}
+    unidentified["properties"]["brand_source"] = {"enum": [NOT_IDENTIFIABLE], "type": "string"}
+    for field in WITHOUT_BRAND_FIELDS:
+        unidentified["properties"][field] = {"type": "null"}
+    title = schema.get("title")
+    schema.clear()
+    schema.update({"title": title, "anyOf": [identified, unidentified]})
 
 
 def build_ad_classification_model(sector_codes) -> type[BaseModel]:
@@ -33,27 +59,36 @@ def build_ad_classification_model(sector_codes) -> type[BaseModel]:
     SectorCode = Literal[*tuple(sector_codes)]  # type: ignore[valid-type]
 
     class AdClassification(BaseModel):
-        # Part A: always populated
+        # The keys of the prompt's output format, all required, in its order: the endpoint generates them in this
+        # order, so the notes come before what they decide. What the clip shows comes before what it is, the evidence
+        # of the brand before the brand (nothing follows once there is none), and what is sold before the sector.
+        observations: SHORT_TEXT
+        sponsorship_formula: SHORT_TEXT | None
         content_type: ContentType
-        ad_type_evidence_for: SHORT_TEXT
         ad_type_confidence: Confidence
         ad_type_confidence_notes: SHORT_TEXT
+        # The brand, for every content type
+        brand_evidence: SHORT_TEXT | None
+        brand_source: BrandSource
+        brand_name: str | None
+        # Only for an ad
+        ad_subject: AdSubject | None
+        product_type: str | None
+        product_name: str | None
+        sector_reasoning: SHORT_TEXT | None
+        sector_code: SectorCode | None  # type: ignore[valid-type]
+        sector_confidence: Confidence | None
 
-        # Part B: populated only if content_type == "AD"
-        ad_subject: AdSubject | None = None
-        sector_code: SectorCode | None = None  # type: ignore[valid-type]
-        sector_label: str | None = None
-        brand_name: str | None = None
-        product_name: str | None = None
-        sector_confidence: Confidence | None = None
-        sector_confidence_notes: SHORT_TEXT | None = None
-
-        model_config = MODEL_CONFIG
+        model_config = {**MODEL_CONFIG, "json_schema_extra": _empty_without_brand}
 
         @model_validator(mode="after")
-        def _clear_part_b_when_not_ad(self):
+        def _clear_part_b(self):
+            # The grammar already empties the fields after NOT_IDENTIFIABLE; this covers a model it doesn't guide (Claude).
             if self.content_type != "AD":
-                for field in PART_B_FIELDS:
+                for field in AD_ONLY_FIELDS:
+                    setattr(self, field, None)
+            if self.brand_source == NOT_IDENTIFIABLE:
+                for field in WITHOUT_BRAND_FIELDS:
                     setattr(self, field, None)
             return self
 

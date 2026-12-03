@@ -305,6 +305,20 @@ def test_candidates_on_several_periods_the_most_broadcast_first(engine):
                 make_ad("merged"),
                 make_ad("source"),
                 make_ad("old_only"),
+                # already split: keeps what was not moved, left alone
+                make_ad(
+                    "split",
+                    prediction=[{"stage": "split_mixed_ad", "new_ad_ids": ["n"]}],
+                ),
+                # a new ad of a split, classified since: checked as any ad
+                make_ad(
+                    "new_of_split",
+                    duration_sec=1.0,
+                    prediction=[
+                        {"stage": "split_mixed_ad", "split_from": "split"},
+                        {"stage": "classification"},
+                    ],
+                ),
             ]
         )
         session.flush()
@@ -317,7 +331,15 @@ def test_candidates_on_several_periods_the_most_broadcast_first(engine):
             )
         )
         rows = []
-        for ad_id in ("long", "short", "deleted", "merged", "source"):
+        for ad_id in (
+            "long",
+            "short",
+            "deleted",
+            "merged",
+            "source",
+            "split",
+            "new_of_split",
+        ):
             rows += [
                 make_occ(f"{ad_id}-1", ad_id, T0),
                 make_occ(f"{ad_id}-2", ad_id, T0, "lci"),
@@ -343,6 +365,7 @@ def test_candidates_on_several_periods_the_most_broadcast_first(engine):
         assert [(c.ad_id, c.nb_occurrences, c.nb_periods) for c in found] == [
             ("long", 2, 2),
             ("short", 7, 3),
+            ("new_of_split", 2, 2),
         ]
         assert found[0].impact_sec == 60.0
         query.ad_ids = ["short"]
@@ -382,7 +405,7 @@ def add_old_ad(session, occurrences):
     session.commit()
 
 
-def test_apply_moves_the_occurrences_to_new_ads_and_soft_deletes_the_old_one(engine):
+def test_apply_moves_the_occurrences_to_new_ads_and_keeps_the_old_one(engine):
     occurrences, periods, representatives, decision = periods_and_representatives()
     plan = split_apply.build_plan("old", periods, decision, representatives)
     by_key = {n.key: n for n in plan.new_ads}
@@ -393,7 +416,9 @@ def test_apply_moves_the_occurrences_to_new_ads_and_soft_deletes_the_old_one(eng
         add_old_ad(session, occurrences)
         applied = split_apply.apply_plan(session, plan, exports, "run1")
         session.commit()
-        assert applied.error is None and applied.old_ad_deleted
+        assert applied.error is None and list(applied.moved) == [
+            by_key["groupe:tf1-1"].id
+        ]
         assert applied.left == {
             "tf1-4": "periode_partagee",
             "tf1-5": "periode_partagee",
@@ -426,8 +451,8 @@ def test_apply_moves_the_occurrences_to_new_ads_and_soft_deletes_the_old_one(eng
         assert session.get(Ad_Occurrence, "fr3-1").deleted_at is not None
 
         old = session.get(Ad, "old")
-        # a single new ad: the old one points to it
-        assert old.deleted_at is not None and old.replaced_by_ad_id == group_a.id
+        # kept, with its classification and the occurrences that were not moved
+        assert old.deleted_at is None and old.replaced_by_ad_id is None
         assert old.prediction[-1]["stage"] == "split_mixed_ad"
         assert old.prediction[-1]["nb_occurrences_moved"] == 3
         assert old.prediction[-1]["nb_occurrences_trashed"] == 1
@@ -447,8 +472,8 @@ def test_apply_without_any_video_changes_nothing(engine):
         add_old_ad(session, occurrences)
         applied = split_apply.apply_plan(session, plan, {}, "run1")
         session.commit()
-        assert not applied.old_ad_deleted and applied.moved == {}
-        assert session.get(Ad, "old").deleted_at is None
+        assert applied.moved == {}
+        assert session.get(Ad, "old").prediction == [{"stage": "ad_type"}]
         assert session.get(Ad_Occurrence, "fr3-1").deleted_at is None
 
 
@@ -545,7 +570,7 @@ def test_run_applies_the_split_and_writes_the_report(engine, monkeypatch, tmp_pa
     assert {r["statut"] for r in report.new_ads} == {"creee"}
     assert len(report.new_ads) == 2
     with Session(engine) as session:
-        assert session.get(Ad, "old").deleted_at is not None
+        assert session.get(Ad, "old").deleted_at is None
 
     folder = tmp_path / report.run_id
     with open(folder / "pubs.csv", encoding="utf-8") as f:

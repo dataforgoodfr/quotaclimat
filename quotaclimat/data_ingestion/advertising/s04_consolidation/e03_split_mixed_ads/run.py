@@ -7,7 +7,7 @@ For each ad broadcast in the window on at least MIN_PERIODS periods (channel x w
 2. their mosaic (made from the mediatree archives when missing, saved in advertising.ad_screenshot);
 3. groups of representatives showing the same spot (similarity.py), group of each period;
 4. with SPLIT_APPLY=true, the occurrences of the ad go to new ads (one per group of periods), each with its video and
-   fingerprints, and the old ad is soft deleted (apply.py).
+   fingerprints, without classification; the old ad keeps the occurrences that were not moved (apply.py).
 A CSV report is uploaded to the advertising bucket. See README.md.
 
 Run: poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.run
@@ -408,7 +408,7 @@ async def split(
         row["action"] = "erreur"
         row["message"] = applied.error
     else:
-        row["action"] = "appliquee" if applied.old_ad_deleted else "aucune_video"
+        row["action"] = "appliquee" if applied.moved else "aucune_video"
         row["nb_occurrences_deplacees"] = sum(len(m) for m in applied.moved.values())
         row["nb_occurrences_supprimees"] = len(applied.trashed)
         # every live occurrence left on the old ad: the window's ones, and the ones out of the window

@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, exists, func, literal_column, or_, select
+from sqlalchemy import and_, cast, exists, func, literal_column, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from postgres.schemas.advertising.models import (
@@ -19,6 +20,10 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
     order_candidates,
 )
 from quotaclimat.data_ingestion.advertising.tools.ad_merge import MERGE_STATUS_ACTIVE
+
+SPLIT_STAGE = "split_mixed_ad"
+# the entry written on an ad split by this job (the new ads have a split_mixed_ad entry without new_ad_ids)
+_ALREADY_SPLIT = f'$[*] ? (@.stage == "{SPLIT_STAGE}" && exists(@.new_ad_ids))'
 
 PARIS = ZoneInfo("Europe/Paris")
 UTC = ZoneInfo("UTC")
@@ -94,11 +99,15 @@ def _live_in_window(window: Window):
 
 
 def excluded_ad():
-    """SQL condition: an ad this job leaves alone. Soft deleted, without media, or part of a merge of split
+    """SQL condition: an ad this job leaves alone. Soft deleted, without media, part of a merge of split
     pieces (merged ad, or source of an active merge): its occurrences come from the merge
-    (s04_consolidation/README.md), splitting it would break the merge."""
+    (s04_consolidation/README.md), splitting it would break the merge. Or already split by this job: it keeps
+    the occurrences that were not moved, a new split would make duplicates of the new ads."""
     return or_(
         Ad.deleted_at.is_not(None),
+        func.coalesce(
+            func.jsonb_path_exists(cast(Ad.prediction, JSONB), _ALREADY_SPLIT), False
+        ),
         Ad.fragment_type == "no_data",
         exists(select(1).where(Ad_Merge.merged_ad_id == Ad.id)),
         exists(

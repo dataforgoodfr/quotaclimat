@@ -26,7 +26,8 @@ the variables of the exportation job.
 ## Steps
 
 1. **Ads**: not soft deleted, not `no_data`, not part of a merge of split pieces (merged ad, or source of an active
-   merge, see `s04_consolidation/README.md`: splitting them would break the merge), with live occurrences on at least
+   merge, see `s04_consolidation/README.md`: splitting them would break the merge), not already split by this job
+   (`split_mixed_ad` entry with `new_ad_ids` in `prediction`: a new split would make duplicates of its new ads), with live occurrences on at least
    `MIN_PERIODS` periods in the window. A period is a channel and a week (Monday to Sunday, Paris time). The most
    broadcast first: duration x occurrences of the window. `AD_IDS` takes the given ads, whatever their number of
    periods.
@@ -71,12 +72,10 @@ the variables of the exportation job.
    - each occurrence is replaced by an occurrence of its new ad (id of the detection formula), the old one soft
      deleted, as the manual corrections do (`e02_manual_corrections`, `move_occurrences`). The mosaic of a moved
      occurrence is copied to its new occurrence (`details.copied_from_occurrence`);
-   - the old ad is **soft deleted** (`deleted_at`; `replaced_by_ad_id` when there is a single new ad) with a
-     `split_mixed_ad` entry in its `prediction` (new ads, numbers of occurrences moved, left and trashed): the
-     detection no longer matches its fingerprints, and every step skips it (table in `s04_consolidation/README.md`).
-     Its occurrences left (`partagee` and `non_verifiee` periods, out of the window, new ad without video) stay live
-     on it, **and still count in `analytics.publicites`** with the classification of the old ad: this model filters
-     the deleted occurrences, not the deleted ads;
+   - the old ad is **kept** (not soft deleted), with its classification, its video, its fingerprints and the
+     occurrences that were not moved (`partagee` and `non_verifiee` periods, out of the window, new ad without
+     video), which count in the analyses with its classification. A `split_mixed_ad` entry is added to its
+     `prediction` (new ads, numbers of occurrences moved, left and trashed), so this job no longer selects it;
    - a new ad whose video can't be cut (no candidate with its archives) is not created, its occurrences stay on the
      old ad (`video_non_exportee`). When no new ad can be created, the old ad is left as it is;
    - the ids of the new ads are stable (old ad and group): a run again after a failure gives the same ids. An ad whose plan has more than `MAX_NEW_ADS_PER_AD` new ads (a large period without majority) is not
@@ -134,17 +133,19 @@ A run stopped by its timeout or by a crash can be run again as is:
 
 - the mosaics of the representatives are saved after each round of an ad (step 3), and reused;
 - the videos of the new ads of an ad are uploaded before its split, which is one database transaction (new ads,
-  moved occurrences, their mosaics, the junk occurrences and the old ad soft deleted): a stop leaves the ad whole, with at most videos in the
+  moved occurrences, their mosaics, the junk occurrences soft deleted, the entry of the old ad): a stop leaves the ad whole, with at most videos in the
   bucket under the ids of its new ads, overwritten by the next run;
-- a split ad is soft deleted, so the next run leaves it alone; the consistent ads are checked again, from their saved
+- a split ad has its `split_mixed_ad` entry, so the next run leaves it alone; the consistent ads are checked again, from their saved
   mosaics.
 
 `MAX_RUN_DURATION_MIN` stops starting new ads before the timeout of the job: keep it about an hour below it.
 
 ## Limits
 
-- A reprocessing of the detection deletes and recreates the occurrences of its window: as the old ad is soft
-  deleted, its broadcasts go to the new ads that match them (their fingerprints) or to new ads of the detection.
+- The old ad keeps its fingerprints: the detection still matches broadcasts to it, the next broadcasts of a spot
+  can go to the old ad as well as to its new ad (same duration), and the old ad can become mixed again, without
+  being split again. Same for a reprocessing of the detection, which deletes and recreates the occurrences of its
+  window.
 - The new ads are not compared with the existing ads: a spot that already had its own ad gets a second one (a
   duplicate, to merge with a `fusion` of the manual corrections if needed).
 - A period with two versions broadcast in turn (seen on one channel and week of the calibration) is `partagee`: its

@@ -898,7 +898,7 @@
       "label": "Pubs mélangées",
       "sublabel": "s04 e03 · rapport CSV",
       "tag": "SPLIT_APPLY=false par défaut",
-      "explanation": "Lancé à la main, après la fusion (il laisse de côté les pubs fusionnées et les morceaux d'une fusion active) et les mosaïques (il réutilise celles des occurrences). Compare les mosaïques de représentants de chaque chaîne × semaine, et décide par période (aucune occurrence vérifiée seule). Une pub mélangée est remplacée par de nouvelles pubs, chacune avec sa vidéo et ses empreintes ; l'ancienne est supprimée (soft delete), les occurrences d'un groupe trop petit pour être un spot aussi (déchets probables). Les nouvelles pubs naissent sans classement : classification, puis dbt. Rapport CSV dans le bucket advertising, même en simulation.",
+      "explanation": "Lancé à la main, après la fusion (il laisse de côté les pubs fusionnées et les morceaux d'une fusion active) et les mosaïques (il réutilise celles des occurrences). Compare les mosaïques de représentants de chaque chaîne × semaine, et décide par période (aucune occurrence vérifiée seule). Les occurrences d'une pub mélangée vont à de nouvelles pubs, chacune avec sa vidéo et ses empreintes ; l'ancienne pub garde ce qui n'a pas été déplacé, les occurrences d'un groupe trop petit pour être un spot sont supprimées (déchets probables). Les nouvelles pubs naissent sans classement : classification, puis dbt. Rapport CSV dans le bucket advertising, même en simulation.",
       "sources": [
         {
           "path": "quotaclimat/data_ingestion/advertising/s04_consolidation/e03_split_mixed_ads/similarity.py",

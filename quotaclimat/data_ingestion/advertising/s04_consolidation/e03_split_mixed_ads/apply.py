@@ -1,13 +1,13 @@
 """Split of a mixed ad: its occurrences go to new ads (one per group of periods), each with a video cut from one
-of its own broadcasts and the fingerprints of this video, and the old ad is soft deleted. The period is the unit:
-an occurrence goes where its period goes, no occurrence is checked on its own.
+of its own broadcasts and the fingerprints of this video, and no classification. The period is the unit: an
+occurrence goes where its period goes, no occurrence is checked on its own.
 
 The video of a new ad is cut from a representative of its group (verified by its mosaic),
 the most recent one whose archives are in the mediatree bucket, before the other occurrences of the group. Its
 fingerprints are computed from this video at once, with the margin it was cut with: the video and the
-fingerprints of the new ad come from the same broadcast. The old ad is soft deleted (as a manual fusion,
-s04_consolidation/README.md): the detection no longer matches its fingerprints, so the audio of one spot and
-the video of another one no longer live in the same ad.
+fingerprints of the new ad come from the same broadcast. The old ad is kept, with its classification, its
+fingerprints and the occurrences that were not moved (periods without majority or not verified, out of the window,
+new ad without video); this job no longer selects it.
 """
 
 import asyncio
@@ -42,6 +42,7 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e02_manual_correct
     _has_archives,
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.selection import (
+    SPLIT_STAGE,
     Occurrence,
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.similarity import (
@@ -61,13 +62,11 @@ from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree imp
 
 logger = logging.getLogger(__name__)
 
-SPLIT_STAGE = "split_mixed_ad"
 LOCAL_CACHE_DIR = "./.cache/split_mixed_ads_export"
 
 KIND_GROUP = "groupe"
 
-# Why an occurrence of the window stays on the old ad. It stays live there, with the classification of the old
-# ad: analytics.publicites filters the deleted occurrences, not the deleted ads.
+# Why an occurrence of the window stays on the old ad, which is kept with its classification.
 LEFT_UNVERIFIED = "periode_non_verifiee"
 LEFT_SPLIT = "periode_partagee"
 LEFT_TOO_SMALL = "dechet_probable"
@@ -240,7 +239,6 @@ class Applied:
     moved: dict[str, dict[str, str]] = field(default_factory=dict)
     left: dict[str, str] = field(default_factory=dict)
     trashed: list[str] = field(default_factory=list)
-    old_ad_deleted: bool = False
     error: str | None = None
 
 
@@ -274,8 +272,9 @@ def _copy_screenshots(session: Session, ad_id: str, moved: dict[str, str]) -> No
 def apply_plan(
     session: Session, plan: Plan, exports: dict[str, Export | None], run_id: str
 ) -> Applied:
-    """Create the new ads whose video was exported, move their occurrences to them, soft delete the occurrences
-    of a group too small to be a spot (dechet_probable) and the old ad. The caller commits."""
+    """Create the new ads whose video was exported, move their occurrences to them and soft delete the occurrences
+    of a group too small to be a spot (dechet_probable). The old ad is kept, with its classification and the
+    occurrences that were not moved. The caller commits."""
     applied = Applied(left=dict(plan.left))
     old_ad = session.get(Ad, plan.old_ad_id)
     if old_ad is None or old_ad.deleted_at is not None:
@@ -334,8 +333,6 @@ def apply_plan(
                 applied.left[occurrence_id] = TRASHED
                 applied.trashed.append(occurrence_id)
         new_ids = list(applied.moved)
-        old_ad.deleted_at = now
-        old_ad.replaced_by_ad_id = new_ids[0] if len(new_ids) == 1 else None
         old_ad.prediction = [
             *(old_ad.prediction or []),
             {
@@ -348,6 +345,5 @@ def apply_plan(
                 "at": now.isoformat(),
             },
         ]
-        applied.old_ad_deleted = True
     session.flush()
     return applied

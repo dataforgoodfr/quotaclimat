@@ -329,11 +329,61 @@ async def pending_logout_redirect(request: Request) -> RedirectResponse | None:
 
 
 # --------------------------------------------------------------------------
+# Guard: Keycloak must always be the way in. Traefik only sees that a metabase.SESSION cookie EXISTS; a stale or
+# expired one would let the page load, and Metabase would show its own login form inside the browser, where no
+# request can be redirected. So Traefik asks /sso/auth-check (forwardAuth) before every page navigation.
+# --------------------------------------------------------------------------
+SESSION_OK_TTL = 30  # seconds a session found valid is not asked about again
+JUST_MINTED = 15  # seconds during which a rejected session means Metabase refused what the adapter just created
+VALID_UNTIL: dict[str, float] = {}  # Metabase session id -> time until which it counts as valid
+MINTED_AT: dict[str, float] = {}  # Metabase session id -> time the adapter created it
+
+
+def _prune(table: dict, limit: int = MAX_REMEMBERED):
+    while len(table) > limit:
+        table.pop(next(iter(table)))
+
+
+async def session_is_valid(sid: str) -> bool:
+    now = time.time()
+    if VALID_UNTIL.get(sid, 0) > now:
+        return True
+    try:
+        r = await mb.http.get("/api/user/current", headers={"X-Metabase-Session": sid})
+    except httpx.HTTPError:
+        # Metabase unreachable: let the request through, it fails on its own rather than looping through Keycloak
+        log.warning("Could not ask Metabase whether a session is valid; letting the request through")
+        return True
+    if r.status_code == 200:
+        VALID_UNTIL[sid] = now + SESSION_OK_TTL
+        _prune(VALID_UNTIL)
+        return True
+    VALID_UNTIL.pop(sid, None)
+    return False
+
+
+# --------------------------------------------------------------------------
 # Routes
 # --------------------------------------------------------------------------
 @app.get("/sso/health")
 async def health():
     return {"ok": True}
+
+
+@app.get("/sso/auth-check")  # Traefik's forwardAuth calls this before every page navigation to Metabase
+async def auth_check(request: Request):
+    """200 lets the page through; anything else is what the browser gets instead of Metabase's own login form."""
+    sid = request.cookies.get("metabase.SESSION")
+    if sid and await session_is_valid(sid):
+        return Response(status_code=200)
+    if sid and time.time() - MINTED_AT.get(sid, 0) < JUST_MINTED:
+        # Not a stale cookie: Metabase refuses the session just created for it. Redirecting would loop forever.
+        log.error("Metabase rejected a session that the adapter had just created for it")
+        return error("Metabase did not accept the session that was just created. Please try again later.", 502)
+    pending = await pending_logout_redirect(request)  # signed out of Metabase a moment ago: end Keycloak's session
+    if pending:
+        return pending
+    return RedirectResponse(f"{PUBLIC_URL}/sso/login/{next(iter(ORGS))}", status_code=302)
 
 
 @app.get("/")  # Traefik sends / here only when there is no Metabase session cookie
@@ -413,6 +463,8 @@ async def callback(org: str, request: Request):
     request.session["org"] = org
     request.session["id_token"] = tok.get("id_token")
     remember_id_token(sid, tok.get("id_token"))
+    MINTED_AT[sid] = time.time()
+    _prune(MINTED_AT)
     resp = RedirectResponse(f"{PUBLIC_URL}/", status_code=302)
     resp.set_cookie(
         "metabase.SESSION", sid, httponly=True, secure=COOKIE_SECURE, samesite="lax", max_age=SESSION_MAX_AGE, path="/"
@@ -433,6 +485,7 @@ async def logout(request: Request):
         except httpx.HTTPError:
             pass
     ID_TOKENS.pop(sid, None)
+    VALID_UNTIL.pop(sid, None)
     target = await keycloak_logout_url(org, id_token) if org in ORGS else f"{PUBLIC_URL}/sso/"
     resp = RedirectResponse(target, status_code=302)
     resp.delete_cookie("metabase.SESSION", path="/")
@@ -453,6 +506,7 @@ async def metabase_logout(request: Request):
             await mb.http.delete("/api/session", headers={"X-Metabase-Session": sid, "Cookie": f"metabase.SESSION={sid}"})
         except httpx.HTTPError:
             log.warning("Metabase did not confirm the logout of a session; the cookie is cleared anyway")
+        VALID_UNTIL.pop(sid, None)
     org = next(iter(ORGS))
     nonce = secrets.token_urlsafe(16)
     PENDING_LOGOUTS[nonce] = (await keycloak_logout_url(org, ID_TOKENS.pop(sid, None) if sid else None), time.time() + LOGOUT_TTL)

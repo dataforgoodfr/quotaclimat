@@ -14,12 +14,11 @@ SPLIT_APPLY=true MAX_ADS=50 poetry run python -m quotaclimat.data_ingestion.adve
 ```
 
 Needs ffmpeg, the buckets (`BUCKET`, `BUCKET_SECRET`, `ADVERTISING_BUCKET_NAME`, `MEDIATREE_BUCKET_NAME`), the
-database (`POSTGRES_*`) and, for the transcripts, the speech-to-text endpoint of the classification (`ASR_*`, see
-`s03_classification/README.md`), read from `.advertising.env` for a manual run. No optional Poetry group: it runs
+database (`POSTGRES_*`) and, for the transcripts, read access to the buckets of the Mediatree transcripts
+(`TRANSCRIPT_BUCKETS`), read from `.advertising.env` for a manual run. No optional Poetry group: it runs
 in the image `quotaclimat_with_media_tools` (`entrypoints/ad_s04e03_split_mixed_ads.sh`), as the Scaleway job
 `ad-s04e03-split-mixed-ads` (listed in `.github/scaleway_jobs.yml`, run by hand, not scheduled), whose definition has
-the variables of the exportation job plus `ASR_*`. Without `ASR_*`, or with `TRANSCRIPTS=false`, the mosaics decide
-alone (warning in the logs).
+the variables of the exportation job. With `TRANSCRIPTS=false`, the mosaics decide alone (warning in the logs).
 
 ## Steps
 
@@ -35,9 +34,14 @@ alone (warning in the logs).
    period, once.
 3. **Mosaic and transcript** of each representative. A missing mosaic is made like the screenshots job does
    (`s05_enrichment/e02_screenshots`), from the 2-minutes archives of the mediatree bucket, and saved in
-   `advertising.ad_screenshot`. The transcript is the audio of the broadcast cut from the same archives (downloaded
-   once per channel and day), sent to the speech-to-text model, and saved in `ad_screenshot.transcript` (`""` for a
-   silent broadcast; `transcript_details`: model, date). Both are kept for the next runs.
+   `advertising.ad_screenshot`. The transcript is read, for the same channel and day, from the Mediatree transcripts
+   saved by the main pipeline (`quotaclimat/data_processing/mediatree/s3/api_to_s3.py`, parquet files
+   `<bucket>/[country=france/]year=/month=/day=/channel=/`, day in Paris time): the words whose time (`srt`,
+   `cts_in_ms`) is between the start and the end of the broadcast (`mediatree_transcripts.py`). Each channel and day
+   is read once for all the representatives. Saved in `ad_screenshot.transcript` (`""` when the broadcast is in a
+   transcribed 2-minutes chunk but nothing is said; `transcript_details`: source, files, number of words, date).
+   Only the shows of the program grid are transcribed by the main pipeline: a broadcast out of them has no
+   transcript, and its mosaic decides alone. Both are kept for the next runs.
 4. **Groups** (`similarity.py`): two representatives are another spot when their mosaics or their transcripts are
    under their threshold. The groups are built greedily: a representative joins the group none of whose members is
    another spot, the one it looks the most like. Each period then goes to:
@@ -46,7 +50,8 @@ alone (warning in the logs).
    - `partagee`: no majority (1 against 1, 2 against 1, 3 against 1);
    - `non_verifiee`: no representative could be read.
 5. **Decision** of the ad:
-   - `coherente`: one group, and the ad's own video (its mosaic, `ad_screenshot` of the ad, and `ad.transcript`)
+   - `coherente`: one group, and the ad's own video (its mosaic, `ad_screenshot` of the ad, and `ad.transcript`,
+     made by the speech-to-text of the classification, so another engine than the Mediatree transcripts)
      shows the same spot as the group of the most occurrences, or is unknown. Nothing to do;
    - `melangee`: several groups;
    - `video_incoherente`: one group, but the ad's own video is another spot (`CHECK_AD_VIDEO=false` turns this
@@ -118,11 +123,11 @@ CSV files written to `REPORT_DIR/<run id>/` and uploaded, after each ad (a stopp
 | `REPRESENTATIVE_SHARE`, `MAX_REPRESENTATIVES` | `0.10`, `5` | representatives of a period |
 | `MOSAIC_SAME_MIN`, `TRANSCRIPT_SAME_MIN` | `0.80`, `0.50` | thresholds of the same spot |
 | `MAJORITY_MIN_SHARE` | `0.8` | share of the representatives of a period in one group for the period to go to it |
-| `TRANSCRIPTS` | `true` | transcribe the representatives (needs `ASR_API_URL` and `ASR_MODEL_NAME`) |
-| `ASR_API_URL`, `ASR_API_TOKEN`, `ASR_MODEL_NAME`, `ASR_LANGUAGE` | | speech-to-text endpoint, as the classification |
+| `TRANSCRIPTS` | `true` | read the transcripts of the representatives (`false`: mosaics only) |
+| `TRANSCRIPT_BUCKETS` | `mediatree,mediatree-extended-perimeter-prod/country=france` | buckets of the Mediatree transcripts, each with its partition prefix, read in this order (barometre perimeter, then extended perimeter for `fr3-idf` and the other channels of "Droit à l'info") |
 | `CHECK_AD_VIDEO` | `true` | split a consistent ad whose own video is another spot |
 | `MAX_NEW_ADS_PER_AD` | `50` | an ad planned into more new ads is not split (`0`: no limit) |
-| `EXTRACT_CONCURRENCY` | `4` | occurrences screenshotted or transcribed at once |
+| `EXTRACT_CONCURRENCY` | `4` | occurrences screenshotted at once |
 | `REPORT_DIR`, `REPORT_PREFIX` | `./split_mixed_ads_reports`, `split_mixed_ads` | local folder and bucket prefix of the report |
 | `MARGIN_ON_MEDIA_EXPORT`, `SCREENSHOT_ON_EXPORT`, `SCREENSHOT_ACL` | | as the exportation (`s02_exportation/README.md`) |
 

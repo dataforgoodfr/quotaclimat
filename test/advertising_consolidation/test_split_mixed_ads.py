@@ -493,7 +493,7 @@ def test_run_applies_the_split_and_writes_the_report(engine, monkeypatch, tmp_pa
         session.commit()
 
     async def no_extraction(
-        fs, batch, need_mosaic, need_transcript, transcriber, concurrency
+        fs, batch, need_mosaic, need_transcript, transcripts, concurrency
     ):
         return split_run.split_features.Extracted([], {})
 

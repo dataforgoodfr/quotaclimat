@@ -4,7 +4,8 @@ or whose saved video is another spot than its broadcasts.
 For each ad broadcast in the window on at least MIN_PERIODS periods (channel x week), the most broadcast first:
 1. representatives of each period (REPRESENTATIVE_SHARE of its occurrences, at most MAX_REPRESENTATIVES, the ones
    that already have a mosaic first);
-2. their mosaic and transcript (made from the mediatree archives when missing, saved in advertising.ad_screenshot);
+2. their mosaic (made from the mediatree archives when missing) and transcript (read from the Mediatree transcripts of
+   the main pipeline), saved in advertising.ad_screenshot;
 3. groups of representatives showing the same spot (similarity.py), group of each period;
 4. with SPLIT_APPLY=true, the occurrences of the ad go to new ads (one per group, one per occurrence of a period
    without majority), each with its video and fingerprints, and the old ad is soft deleted (apply.py).
@@ -28,6 +29,10 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads import (
     features as split_features,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.mediatree_transcripts import (
+    MediatreeTranscripts,
+    sources_from_env,
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.report import (
     Report,
@@ -114,8 +119,8 @@ class Config:
                 "MAJORITY_MIN_SHARE", Thresholds.majority_min_share
             ),
         )
-        self.asr = split_features.AsrSettings()
-        self.transcripts = _env_bool("TRANSCRIPTS", True) and self.asr.enabled
+        self.transcripts = _env_bool("TRANSCRIPTS", True)
+        self.transcript_sources = sources_from_env()
         self.check_ad_video = _env_bool("CHECK_AD_VIDEO", True)
         self.apply = _env_bool("SPLIT_APPLY", False)
         # 0: no limit
@@ -137,7 +142,9 @@ class Config:
             "MAX_REPRESENTATIVES": self.max_representatives,
             **{k.upper(): v for k, v in self.thresholds.as_dict().items()},
             "TRANSCRIPTS": self.transcripts,
-            "ASR_MODEL_NAME": self.asr.model,
+            "TRANSCRIPT_BUCKETS": ",".join(
+                f"{t.bucket}/{t.prefix}".rstrip("/") for t in self.transcript_sources
+            ),
             "CHECK_AD_VIDEO": self.check_ad_video,
             "MAX_NEW_ADS_PER_AD": self.max_new_ads_per_ad,
         }
@@ -158,7 +165,7 @@ class Analysis:
 
 
 async def choose_and_read_representatives(
-    session: Session, fs, analysis: Analysis, config: Config, transcriber
+    session: Session, fs, analysis: Analysis, config: Config, transcripts_reader
 ) -> None:
     """Representatives of each period, with their mosaic and transcript. A representative that can't be read
     (archives gone, black mosaic and no transcript) is replaced by the next candidate of its period (one round)."""
@@ -196,7 +203,12 @@ async def choose_and_read_representatives(
             else set()
         )
         extracted = await split_features.extract(
-            fs, batch, need_mosaic, need_transcript, transcriber, config.concurrency
+            fs,
+            batch,
+            need_mosaic,
+            need_transcript,
+            transcripts_reader,
+            config.concurrency,
         )
         split_features.save_extracted(session, extracted)
         new_rows = {s.target_id: s for s in extracted.screenshots}
@@ -221,13 +233,15 @@ async def choose_and_read_representatives(
 
 
 async def analyse(
-    session: Session, fs, candidate: Candidate, config: Config, transcriber
+    session: Session, fs, candidate: Candidate, config: Config, transcripts_reader
 ) -> Analysis:
     ad = session.get(Ad, candidate.ad_id)
     analysis = Analysis(
         ad, candidate, occurrences_of(session, ad, config.selection.window)
     )
-    await choose_and_read_representatives(session, fs, analysis, config, transcriber)
+    await choose_and_read_representatives(
+        session, fs, analysis, config, transcripts_reader
+    )
     ad_row = screenshots_of(session, "ad", [ad.id]).get(ad.id)
     if ad_row is not None and ad_row.status == "done":
         analysis.ad_mosaic_url = ad_row.image_url
@@ -437,10 +451,10 @@ async def run(config: Config) -> Report:
         # the given ads, even with fewer periods
         config.selection.min_periods = 1
     if not config.transcripts:
-        logger.warning(
-            "No transcript (TRANSCRIPTS=false or ASR_API_URL/ASR_MODEL_NAME unset): mosaics only"
-        )
-    transcriber = split_features.Transcriber(config.asr) if config.transcripts else None
+        logger.warning("No transcript (TRANSCRIPTS=false): mosaics only")
+    transcripts_reader = (
+        MediatreeTranscripts(config.transcript_sources) if config.transcripts else None
+    )
     fs = get_s3_filesystem()
     started = time.monotonic()
     try:
@@ -461,7 +475,7 @@ async def run(config: Config) -> Report:
                     break
                 try:
                     analysis = await analyse(
-                        session, fs, candidate, config, transcriber
+                        session, fs, candidate, config, transcripts_reader
                     )
                     row = report_analysis(report, analysis, config)
                     if analysis.decision.to_split:

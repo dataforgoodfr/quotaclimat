@@ -2,26 +2,27 @@
 
 The mosaics already made by the screenshots job (s05_enrichment/e02_screenshots) are reused. The missing ones
 are made the same way, from the 2-minutes archives of the mediatree bucket, and saved in
-advertising.ad_screenshot like the screenshots job does. The transcript of a representative is the audio of the
-broadcast cut from the same archives (downloaded once per channel and day), sent to the speech-to-text model of
-the classification (ASR_*, see s03_classification/README.md), and saved in ad_screenshot.transcript.
+advertising.ad_screenshot like the screenshots job does. The transcript of a representative is read, for the same
+channel and day, from the Mediatree transcripts saved by the main pipeline (mediatree_transcripts.py), and saved in
+ad_screenshot.transcript.
 """
 
 import asyncio
-import io
 import logging
 import os
 import shutil
 import tempfile
-import wave
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
 from sqlalchemy import update
 
 from postgres.schemas.advertising.models import Ad_Screenshot
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.mediatree_transcripts import (
+    MediatreeTranscripts,
+)
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.selection import (
     Occurrence,
 )
@@ -50,64 +51,12 @@ from quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run i
 from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree import (
     cleanup_day_media_parts,
     download_media_parts,
-    extract_segment,
     list_available_part_starts,
-    required_part_starts,
 )
 
 logger = logging.getLogger(__name__)
 
 LOCAL_CACHE_DIR = "./.cache/split_mixed_ads"
-SAMPLE_RATE = 16000
-# Loudness (16-bit scale) under which a broadcast is taken as silent, as the ASR stage of the classification
-SILENCE_RMS = 30.0
-
-
-def _env(name: str):
-    return field(default_factory=lambda: os.environ.get(name) or None)
-
-
-@dataclass
-class AsrSettings:
-    url: str | None = _env("ASR_API_URL")
-    token: str | None = _env("ASR_API_TOKEN")
-    model: str | None = _env("ASR_MODEL_NAME")
-    language: str | None = _env("ASR_LANGUAGE")
-
-    @property
-    def enabled(self) -> bool:
-        return bool(self.url and self.model)
-
-
-class Transcriber:
-    """Speech-to-text of a broadcast, with the endpoint of the classification (OpenAI-compatible
-    /audio/transcriptions)."""
-
-    def __init__(self, settings: AsrSettings):
-        from openai import OpenAI
-
-        self.settings = settings
-        self.client = OpenAI(
-            base_url=settings.url,
-            api_key=settings.token or "none",
-            timeout=120,
-            max_retries=1,
-        )
-
-    def transcribe(self, wav: bytes) -> str | None:
-        from openai import NOT_GIVEN, APIError
-
-        try:
-            response = self.client.audio.transcriptions.create(
-                model=self.settings.model,
-                file=("audio.wav", wav, "audio/wav"),
-                language=self.settings.language or NOT_GIVEN,
-                temperature=0.0,
-            )
-        except APIError as e:
-            logger.warning(f"Speech-to-text failed: {type(e).__name__}: {e}")
-            return None
-        return response.text.strip()
 
 
 async def _run(*args: str, stdin: bytes | None = None) -> bytes:
@@ -121,41 +70,6 @@ async def _run(*args: str, stdin: bytes | None = None) -> bytes:
     if process.returncode != 0:
         raise RuntimeError(f"{args[0]} failed: {stderr.decode(errors='replace')[:500]}")
     return stdout
-
-
-async def audio_samples(audio_path: str) -> np.ndarray:
-    """16 kHz mono 16-bit samples of an audio file."""
-    raw = await _run(
-        "ffmpeg",
-        "-loglevel",
-        "error",
-        "-i",
-        audio_path,
-        "-f",
-        "s16le",
-        "-ac",
-        "1",
-        "-ar",
-        str(SAMPLE_RATE),
-        "-",
-    )
-    return np.frombuffer(raw, dtype="<i2")
-
-
-def is_silent(samples: np.ndarray) -> bool:
-    if samples.size == 0:
-        return True
-    return float(np.sqrt(np.mean(samples.astype(np.float64) ** 2))) < SILENCE_RMS
-
-
-def wav_bytes(samples: np.ndarray) -> bytes:
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(SAMPLE_RATE)
-        wav.writeframes(samples.astype("<i2").tobytes())
-    return buffer.getvalue()
 
 
 async def grey_mosaic(
@@ -211,47 +125,31 @@ def _utc(d: datetime) -> datetime:
     return d.replace(tzinfo=timezone.utc)
 
 
-async def _transcribe_occurrence(
-    occurrence: Occurrence, parts: dict, transcriber: Transcriber, work_dir: str
-) -> tuple[str, dict] | None:
-    start = _utc(occurrence.occurrence_date)
-    end = start + timedelta(seconds=occurrence.duration_sec)
-    audio_path = os.path.join(work_dir, f"{occurrence.id}.mp3")
-    try:
-        if not await extract_segment(parts, start, end, "mp3", audio_path):
-            return None
-        samples = await audio_samples(audio_path)
-    except Exception as e:
-        logger.warning(f"Audio of occurrence {occurrence.id} not read: {e}")
-        return None
-    finally:
-        if os.path.exists(audio_path):
-            os.remove(audio_path)
-    details = {
-        "model": transcriber.settings.model,
-        "at": datetime.now(timezone.utc).isoformat(),
-    }
-    if is_silent(samples):
-        return "", {**details, "silent": True}
-    text = await asyncio.to_thread(transcriber.transcribe, wav_bytes(samples))
-    if text is None:
-        return None
-    return text, {**details, "silent": False}
-
-
 async def extract_channel_day(
     fs,
     channel: str,
     occurrences: list[Occurrence],
     need_mosaic: set[str],
     need_transcript: set[str],
-    transcriber: Transcriber | None,
+    transcripts: MediatreeTranscripts | None,
     semaphore: asyncio.Semaphore,
 ) -> Extracted:
-    """Mosaics and transcripts of occurrences of one channel (and day): the archives are listed first, the ones
-    needed downloaded once. An occurrence whose archives are missing gets a missing_source mosaic and no
-    transcript."""
+    """Mosaics and transcripts of occurrences of one channel (and day). Mosaics: the archives are listed first,
+    the ones needed downloaded once; an occurrence whose archives are missing gets a missing_source mosaic.
+    Transcripts: the Mediatree transcripts of the channel and day, read once."""
     extracted = Extracted([], {})
+    if transcripts is not None:
+        for occurrence in occurrences:
+            if occurrence.id in need_transcript:
+                start = _utc(occurrence.occurrence_date)
+                result = await transcripts.transcript(
+                    fs,
+                    channel,
+                    start,
+                    start + timedelta(seconds=occurrence.duration_sec),
+                )
+                if result is not None:
+                    extracted.transcripts[occurrence.id] = result
     planned = []
     available: dict = {}
     part_starts: set[datetime] = set()
@@ -260,70 +158,44 @@ async def extract_channel_day(
         offsets = frame_offsets(occurrence.duration_sec)
         positions = frame_positions_in_parts(start, offsets)
         mosaic_parts = {p for p, _ in positions}
-        audio_parts = required_part_starts(
-            [(start, start + timedelta(seconds=occurrence.duration_sec))]
-        )
-        for day in {p.date() for p in mosaic_parts | audio_parts} - available.keys():
-            available[day] = await list_available_part_starts(fs, channel, day)
-        missing = sorted(
-            p for p in mosaic_parts | audio_parts if p not in available[p.date()]
-        )
-        wants_mosaic = occurrence.id in need_mosaic
-        wants_transcript = occurrence.id in need_transcript and transcriber is not None
-        if missing:
-            if wants_mosaic:
-                extracted.screenshots.append(
-                    ScreenshotResult(
-                        target_type="occurrence",
-                        target_id=occurrence.id,
-                        ad_id=occurrence.ad_id,
-                        status="missing_source",
-                        source="mediatree_archive",
-                        frame_offsets_sec=offsets,
-                        details={"missing_parts": [p.isoformat() for p in missing]},
-                    )
-                )
+        if occurrence.id not in need_mosaic:
             continue
-        if wants_mosaic or wants_transcript:
-            planned.append(
-                (occurrence, positions, offsets, wants_mosaic, wants_transcript)
+        for day in {p.date() for p in mosaic_parts} - available.keys():
+            available[day] = await list_available_part_starts(fs, channel, day)
+        missing = sorted(p for p in mosaic_parts if p not in available[p.date()])
+        if missing:
+            extracted.screenshots.append(
+                ScreenshotResult(
+                    target_type="occurrence",
+                    target_id=occurrence.id,
+                    ad_id=occurrence.ad_id,
+                    status="missing_source",
+                    source="mediatree_archive",
+                    frame_offsets_sec=offsets,
+                    details={"missing_parts": [p.isoformat() for p in missing]},
+                )
             )
-            part_starts |= (mosaic_parts if wants_mosaic else set()) | (
-                audio_parts if wants_transcript else set()
-            )
+            continue
+        planned.append((occurrence, positions, offsets))
+        part_starts |= mosaic_parts
     if not planned:
         return extracted
 
-    formats = tuple(
-        f
-        for f, wanted in (
-            ("mp3", any(p[4] for p in planned)),
-            ("mp4", any(p[3] for p in planned)),
-        )
-        if wanted
-    )
     os.makedirs(LOCAL_CACHE_DIR, exist_ok=True)
     os.makedirs(SCREENSHOTS_CACHE_DIR, exist_ok=True)
     local_dir = tempfile.mkdtemp(dir=LOCAL_CACHE_DIR, prefix=f"{channel}_")
     try:
         parts = await download_media_parts(
-            fs, channel, part_starts, local_dir, formats=formats, disable_progress=True
+            fs, channel, part_starts, local_dir, formats=("mp4",), disable_progress=True
         )
 
-        async def one(occurrence, positions, offsets, wants_mosaic, wants_transcript):
+        async def one(occurrence, positions, offsets):
             async with semaphore:
-                if wants_mosaic:
-                    extracted.screenshots.append(
-                        await _screenshot_occurrence(
-                            fs, occurrence, positions, offsets, parts
-                        )
+                extracted.screenshots.append(
+                    await _screenshot_occurrence(
+                        fs, occurrence, positions, offsets, parts
                     )
-                if wants_transcript:
-                    result = await _transcribe_occurrence(
-                        occurrence, parts, transcriber, local_dir
-                    )
-                    if result is not None:
-                        extracted.transcripts[occurrence.id] = result
+                )
 
         await asyncio.gather(*(one(*p) for p in planned))
     finally:
@@ -337,7 +209,7 @@ async def extract(
     occurrences: list[Occurrence],
     need_mosaic: set[str],
     need_transcript: set[str],
-    transcriber: Transcriber | None,
+    transcripts: MediatreeTranscripts | None,
     concurrency: int,
 ) -> Extracted:
     """extract_channel_day for each channel and UTC day of the occurrences."""
@@ -350,7 +222,7 @@ async def extract(
     results = await asyncio.gather(
         *(
             extract_channel_day(
-                fs, channel, group, need_mosaic, need_transcript, transcriber, semaphore
+                fs, channel, group, need_mosaic, need_transcript, transcripts, semaphore
             )
             for (channel, _), group in sorted(groups.items())
         )

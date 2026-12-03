@@ -8,7 +8,7 @@ step, each with its own entry point:
 - `e02_manual_corrections`: corrections listed by humans in a Google Sheet, for instance after a check of the
   screenshots (`entrypoints/ad_s04e02_manual_corrections.sh`).
 - `e03_split_mixed_ads`: split of the ads whose occurrences are several different spots, or whose saved video is
-  another spot, told apart by the mosaics and transcripts of representatives of each channel and week; the old ad is
+  another spot, told apart by the mosaics of representatives of each channel and week; the old ad is
   soft deleted, each spot gets a new ad with its own video and fingerprints
   (`entrypoints/ad_s04e03_split_mixed_ads.sh`, see [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md)).
 

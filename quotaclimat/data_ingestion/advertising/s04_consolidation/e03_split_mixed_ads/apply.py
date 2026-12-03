@@ -1,8 +1,8 @@
-"""Split of a mixed ad: its occurrences go to new ads (one per group of periods, one per occurrence of a period
-without majority), each with a video cut from one of its own broadcasts and the fingerprints of this video, and
-the old ad is soft deleted.
+"""Split of a mixed ad: its occurrences go to new ads (one per group of periods), each with a video cut from one
+of its own broadcasts and the fingerprints of this video, and the old ad is soft deleted. The period is the unit:
+an occurrence goes where its period goes, no occurrence is checked on its own.
 
-The video of a new ad is cut from a representative of its group (verified by the mosaic and the transcript),
+The video of a new ad is cut from a representative of its group (verified by its mosaic),
 the most recent one whose archives are in the mediatree bucket, before the other occurrences of the group. Its
 fingerprints are computed from this video at once, with the margin it was cut with: the video and the
 fingerprints of the new ad come from the same broadcast. The old ad is soft deleted (as a manual fusion,
@@ -65,9 +65,14 @@ SPLIT_STAGE = "split_mixed_ad"
 LOCAL_CACHE_DIR = "./.cache/split_mixed_ads_export"
 
 KIND_GROUP = "groupe"
-KIND_OCCURRENCE = "occurrence"
 
+# Why an occurrence of the window stays on the old ad. It stays live there, with the classification of the old
+# ad: analytics.publicites filters the deleted occurrences, not the deleted ads.
 LEFT_UNVERIFIED = "periode_non_verifiee"
+LEFT_SPLIT = "periode_partagee"
+LEFT_TOO_SMALL = "dechet_probable"
+# a dechet_probable occurrence once the split is applied: soft deleted, it leaves the analyses
+TRASHED = "dechet_supprime"
 LEFT_NO_VIDEO = "video_non_exportee"
 
 
@@ -78,7 +83,7 @@ def new_ad_id(old_ad_id: str, key: str) -> str:
 
 @dataclass
 class NewAd:
-    key: str  # "groupe:<group>" or "occurrence:<occurrence id>"
+    key: str  # "groupe:<occurrence id of the first representative of the group>"
     kind: str
     occurrences: list[Occurrence]
     # in the order they are tried to cut the video
@@ -108,25 +113,29 @@ def build_plan(
     periods: dict[tuple[str, str], list[Occurrence]],
     decision: AdDecision,
     representatives: list[Representative],
+    min_group_occurrences: int = 2,
 ) -> Plan:
     """Where each occurrence of the window goes: the occurrences of the periods of a group to the new ad of this
-    group, each occurrence of a period without majority to its own new ad, the occurrences of the periods without
-    usable representative stay on the old ad."""
+    group. Stay on the old ad: the occurrences of the periods without majority or without usable representative,
+    and the ones of a group of fewer than `min_group_occurrences` occurrences (a broadcast alone in its period
+    showing another spot: most often not an ad, a channel ident or a programme matched by the fingerprints)."""
     by_id = {o.id: o for occurrences in periods.values() for o in occurrences}
     group_occurrences: dict[int, list[Occurrence]] = {}
-    split: list[Occurrence] = []
     left = {}
     for period, occurrences in periods.items():
         period_decision = decision.periods[period]
         if period_decision.kind == PERIOD_GROUP:
             group_occurrences.setdefault(period_decision.group, []).extend(occurrences)
         elif period_decision.kind == PERIOD_SPLIT:
-            split.extend(occurrences)
+            left.update({o.id: LEFT_SPLIT for o in occurrences})
         else:
             left.update({o.id: LEFT_UNVERIFIED for o in occurrences})
 
     new_ads = []
     for group, occurrences in sorted(group_occurrences.items()):
+        if len(occurrences) < min_group_occurrences:
+            left.update({o.id: LEFT_TOO_SMALL for o in occurrences})
+            continue
         members = [by_id[r.occurrence_id] for r in representatives if r.group == group]
         member_ids = {o.id for o in members}
         new_ads.append(
@@ -140,16 +149,6 @@ def build_plan(
                 ),
                 old_ad_id=old_ad_id,
                 group=group,
-            )
-        )
-    for occurrence in split:
-        new_ads.append(
-            NewAd(
-                key=f"{KIND_OCCURRENCE}:{occurrence.id}",
-                kind=KIND_OCCURRENCE,
-                occurrences=[occurrence],
-                video_candidates=[occurrence],
-                old_ad_id=old_ad_id,
             )
         )
     return Plan(old_ad_id, new_ads, left)
@@ -240,12 +239,13 @@ class Applied:
     # new ad id -> {old occurrence id: new occurrence id}
     moved: dict[str, dict[str, str]] = field(default_factory=dict)
     left: dict[str, str] = field(default_factory=dict)
+    trashed: list[str] = field(default_factory=list)
     old_ad_deleted: bool = False
     error: str | None = None
 
 
 def _copy_screenshots(session: Session, ad_id: str, moved: dict[str, str]) -> None:
-    """The mosaic (and transcript) of a moved occurrence also describes its new occurrence: same broadcast."""
+    """The mosaic of a moved occurrence also describes its new occurrence: same broadcast."""
     rows = session.scalars(
         select(Ad_Screenshot).where(
             Ad_Screenshot.target_type == "occurrence",
@@ -264,8 +264,6 @@ def _copy_screenshots(session: Session, ad_id: str, moved: dict[str, str]) -> No
             "frame_offsets_sec": row.frame_offsets_sec,
             "nb_frames": row.nb_frames,
             "details": {**(row.details or {}), "copied_from_occurrence": row.target_id},
-            "transcript": row.transcript,
-            "transcript_details": row.transcript_details,
         }
         for row in rows
     ]
@@ -276,8 +274,8 @@ def _copy_screenshots(session: Session, ad_id: str, moved: dict[str, str]) -> No
 def apply_plan(
     session: Session, plan: Plan, exports: dict[str, Export | None], run_id: str
 ) -> Applied:
-    """Create the new ads whose video was exported, move their occurrences to them, soft delete the old ad. The
-    caller commits."""
+    """Create the new ads whose video was exported, move their occurrences to them, soft delete the occurrences
+    of a group too small to be a spot (dechet_probable) and the old ad. The caller commits."""
     applied = Applied(left=dict(plan.left))
     old_ad = session.get(Ad, plan.old_ad_id)
     if old_ad is None or old_ad.deleted_at is not None:
@@ -328,6 +326,13 @@ def apply_plan(
         applied.moved[new_ad.id] = moved
 
     if applied.moved:
+        # only once the split is applied: a run with no video exported changes nothing, the next one retries
+        for occurrence_id, reason in plan.left.items():
+            occurrence = live.get(occurrence_id)
+            if reason == LEFT_TOO_SMALL and occurrence is not None:
+                occurrence.deleted_at = now
+                applied.left[occurrence_id] = TRASHED
+                applied.trashed.append(occurrence_id)
         new_ids = list(applied.moved)
         old_ad.deleted_at = now
         old_ad.replaced_by_ad_id = new_ids[0] if len(new_ids) == 1 else None
@@ -337,7 +342,8 @@ def apply_plan(
                 "stage": SPLIT_STAGE,
                 "new_ad_ids": new_ids,
                 "nb_occurrences_moved": sum(len(m) for m in applied.moved.values()),
-                "nb_occurrences_left": len(applied.left),
+                "nb_occurrences_left": len(applied.left) - len(applied.trashed),
+                "nb_occurrences_trashed": len(applied.trashed),
                 "run_id": run_id,
                 "at": now.isoformat(),
             },

@@ -1,5 +1,5 @@
-"""Do two broadcasts show the same spot? Score of their mosaics and transcripts, and the decisions of the
-split of a mixed ad (pure functions, no database nor bucket).
+"""Do two broadcasts show the same spot? Score of their mosaics, and the decisions of the split of a mixed ad
+(pure functions, no database nor bucket).
 
 Mosaic: the screenshots of s05_enrichment/e02_screenshots, `SCREENSHOT_NB_FRAMES` tiles at the same relative
 positions of the ad, so tile i of a broadcast compares with tile i of another one. Each tile is cropped to its
@@ -7,17 +7,12 @@ non-black part (a channel that broadcasts the spot with black bands, as LCI does
 broadcasts it full screen), reduced to a difference hash (dHash, 16 x 16 bits), and the similarity of two
 mosaics is the mean share of equal bits over the tiles that are not black in both.
 
-Transcript: the words (lower case, without accents nor punctuation) compared in order
-(difflib.SequenceMatcher ratio).
-
-Two broadcasts are different spots when one of the two scores is under its threshold, the same spot when no
-available score is under it, unknown when no score can be computed (black mosaics, transcripts too short).
+Two broadcasts are different spots when this score is under its threshold, unknown when it can't be computed
+(black mosaics). No transcript: the Mediatree transcripts, cut on the time of the broadcast, split broadcasts of
+one spot (first run on 6 mixed ads, see the README).
 """
 
-import difflib
 import math
-import re
-import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -39,13 +34,11 @@ HASH_SIZE = 16
 @dataclass(frozen=True)
 class Thresholds:
     """Thresholds of the decisions. Mosaic: calibrated on the mosaics of 6 mixed ads (same spot >= 0.85,
-    other spot <= 0.77, see the README). Transcript: not calibrated yet."""
+    other spot <= 0.77, see the README)."""
 
     mosaic_same_min: float = 0.80
-    transcript_same_min: float = 0.50
-    # fewer common non-black tiles, or fewer words: the score is unknown
+    # fewer common non-black tiles: the score is unknown
     min_common_tiles: int = 3
-    min_transcript_words: int = 5
     # share of the representatives of a period in one group for the period to go to this group (4 against 1)
     majority_min_share: float = 0.8
 
@@ -131,58 +124,31 @@ def mosaic_similarity(
     return float(np.mean(scores))
 
 
-def transcript_words(text: str | None) -> list[str]:
-    if not text:
-        return []
-    text = unicodedata.normalize("NFKD", text.lower())
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    return re.findall(r"[a-z0-9]+", text)
-
-
-def transcript_similarity(a: str | None, b: str | None, min_words: int) -> float | None:
-    words_a, words_b = transcript_words(a), transcript_words(b)
-    if len(words_a) < min_words or len(words_b) < min_words:
-        return None
-    return difflib.SequenceMatcher(None, words_a, words_b, autojunk=False).ratio()
-
-
 @dataclass
 class Features:
     """What is known of a broadcast (an occurrence, or the ad's own video)."""
 
     hashes: list[np.ndarray | None] | None = None
-    transcript: str | None = None
 
     def is_usable(self, thresholds: Thresholds) -> bool:
-        has_mosaic = (
+        return (
             self.hashes is not None
             and sum(h is not None for h in self.hashes) >= thresholds.min_common_tiles
         )
-        has_words = (
-            len(transcript_words(self.transcript)) >= thresholds.min_transcript_words
-        )
-        return has_mosaic or has_words
 
 
 @dataclass(frozen=True)
 class Comparison:
     mosaic: float | None
-    transcript: float | None
     # True: same spot, False: other spot, None: nothing to compare
     same: bool | None
 
 
 def compare(a: Features, b: Features, thresholds: Thresholds) -> Comparison:
     mosaic = mosaic_similarity(a.hashes, b.hashes, thresholds.min_common_tiles)
-    transcript = transcript_similarity(
-        a.transcript, b.transcript, thresholds.min_transcript_words
-    )
-    if mosaic is None and transcript is None:
-        return Comparison(None, None, None)
-    different = (mosaic is not None and mosaic < thresholds.mosaic_same_min) or (
-        transcript is not None and transcript < thresholds.transcript_same_min
-    )
-    return Comparison(mosaic, transcript, not different)
+    if mosaic is None:
+        return Comparison(None, None)
+    return Comparison(mosaic, mosaic >= thresholds.mosaic_same_min)
 
 
 @dataclass
@@ -197,8 +163,7 @@ class Representative:
 
 
 def _mean_score(comparisons: list[Comparison]) -> float:
-    scores = [c.mosaic if c.mosaic is not None else c.transcript for c in comparisons]
-    scores = [s for s in scores if s is not None]
+    scores = [c.mosaic for c in comparisons if c.mosaic is not None]
     return float(np.mean(scores)) if scores else 0.0
 
 
@@ -234,7 +199,7 @@ def cluster_representatives(
 
 
 PERIOD_GROUP = "groupe"  # every representative, or the majority, in one group
-PERIOD_SPLIT = "partagee"  # no majority: one ad per occurrence
+PERIOD_SPLIT = "partagee"  # no majority: its occurrences stay on the old ad
 PERIOD_UNVERIFIED = "non_verifiee"  # no usable representative
 
 
@@ -315,7 +280,7 @@ def decide_ad(
     """Decision for an ad, from the representatives of its periods:
     - non_verifiable: no usable representative;
     - melangee: the representatives are not all the same spot;
-    - video_incoherente: they are, but the ad's own video (its mosaic and transcript) is another spot;
+    - video_incoherente: they are, but the ad's own video (its mosaic) is another spot;
     - coherente: nothing to do."""
     usable = [r for r in representatives if r.features.is_usable(thresholds)]
     groups = cluster_representatives(usable, thresholds)

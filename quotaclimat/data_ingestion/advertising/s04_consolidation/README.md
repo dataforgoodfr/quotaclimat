@@ -347,7 +347,29 @@ How the 400k ads are compared without comparing every pair:
   the whole ad: the pairs of its chunks one after the other, shifted by the start of their chunk, so that two copies
   split differently in chunks still match.
 
-Output: the pairs with `score_min` >= `--min-score` are grouped, and every ad of a group is at most
+Strict matching: a duplicate is the same audio all along, not another version of the same spot. A pair is kept only
+when the three scores of `coherent_match` reach their thresholds:
+- `score_min` >= `--min-score` (default 0.5): the share of the pairs of the shorter ad found in the other at one
+  consistent time offset (the score of `FingerprintsCompare._score`);
+- `score_max` >= `--min-score-max` (default 0.5): the same count relative to the longer ad, so that a short ad
+  contained in a longer one (a shared jingle, the end of a spot) is not a duplicate;
+- `coverage` >= `--min-coverage` (default 0.8): each ad is cut in slices of `--coverage-bin-sec` (1 s), and the
+  coverage is the share of its slices holding pairs where the common sound is, the lowest of the two ads. Two
+  versions of a spot sharing their music bed or their end jingle match on a few seconds only.
+
+The log counts the pairs rejected by each threshold (`rejected_score_max`, `rejected_coverage`). The defaults are a
+first guess: `--calibrate-fusions` scores instead the pairs of ads merged by hand (`fusion` tab of the manual
+corrections, `advertising.ad.replaced_by_ad_id`: duplicates confirmed by a person, own fingerprints of each ad, not the
+entries the fusion copied), with the `--min-duration`/`--max-duration`/`--max-ads` filters, logs the distribution of
+the scores and the share of these duplicates each threshold keeps, and writes the scores of each pair to `--output`.
+Choose thresholds that keep most of them, then check the groups of a run by eye. The thresholds before the strict
+matching were `--min-score 0.2 --min-score-max 0 --min-coverage 0 --grouping chain`.
+
+Groups (`--grouping star`, default): the target of a group (as `target_ad_id` below) and the ads that match it
+directly, at most `--group-duration-tol` seconds (default 1) away from its duration, then the next target among the
+ads left. An ad never gets into a group through another ad (A ~ B ~ C without C ~ A). `--grouping chain`, as before:
+
+Output (`--grouping chain`): the pairs are grouped, and every ad of a group is at most
 `--group-duration-tol` seconds (default 1) away from the duration of the target of its group. The connected
 components of the pairs are not enough: each pair is within `--duration-tol`, but the pairs chain the durations
 (2 s, 3 s... 11 s ads of a brand end up in one component). Each component is split again: the target is chosen among
@@ -373,13 +395,15 @@ components. Every ad of a group gets its own row (a group of 2 ads has 2 rows), 
   direct matches of the ad at least matches chunk by chunk, in order, as the detection recognises a known ad: same
   number of chunks, chunk i `is_similar` to chunk i) and `chunk_coherent_target` (the same with the target of the
   group, empty on the target's row). Two copies of an ad split in chunks at different places are not chunk-coherent:
-  `False` does not mean a wrong match, but a wrong match should be `False`;
+  `False` does not mean a wrong match, but a wrong match should be `False`. Then the scores of the ad with the target
+  of its group (`score_min_cible`, `score_max_cible`, `couverture_cible`, empty on the target's row) and with its best
+  match (`meilleur_score_min`, `meilleur_score_max`, `meilleure_couverture`);
 - `<csv name>_metabase.txt`: a SQL query to paste in Metabase (database holding the `advertising` schema). The ids
   and matching columns of the rows are written in the query (`VALUES`); it loads the data of each ad: mosaic
   (`advertising.ad_screenshot`, column to display as an image), brand, sector, category, classification status,
   transcript, broadcasts, link to the saved video in the advertising bucket (`lien_sauvegarde`, bucket
   `--advertising-bucket`, default `ADVERTISING_BUCKET_NAME` or `advertising-detection`) and Mediatree link of the
-  last broadcast (`lien_mediatree`, valid for recent broadcasts only).
+  last broadcast (`lien_mediatree`, valid for recent broadcasts only), and the same scores as the CSV.
 - `<csv name>_metabase_multimarques.txt`: a second Metabase query, to inspect the matches between brands. Only the
   groups whose ads have at least two different brands (`brand_key`, ads without brand not counted), still one row per
   ad. The `match_*` columns only describe the best match of the ad with an ad of another brand: scores, shared keys,
@@ -400,7 +424,7 @@ and compared. An ad without mosaic is left out on both sides
 of a pair, so its duplicates are not found: a merged ad whose own mosaic is not made yet is skipped even when its
 pieces have theirs. With `--screenshots`, only the mosaics of the pieces of the merged ads can still be missing.
 
-Thresholds are not calibrated: start on a brand (`--brand`) or a duration range (`--min-duration`, `--max-duration`)
+Thresholds: calibrate them first (`--calibrate-fusions`), then start on a brand (`--brand`) or a duration range (`--min-duration`, `--max-duration`)
 or a sample (`--max-ads`), check pairs at several score levels, then widen. Other filters: `--date-from`/`--date-to`
 (first detection), `--occurrences-from` (only the ads with a live occurrence from this date, UTC, e.g. `2026-01-01`:
 an ad no longer broadcast since then is not compared at all, so a recent ad and its old duplicate are not paired),

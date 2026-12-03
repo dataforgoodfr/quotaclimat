@@ -433,6 +433,9 @@ def args(**kwargs):
         min_shared_keys=10,
         max_posting=5000,
         min_score=0.2,
+        min_score_max=0.0,
+        min_coverage=0.0,
+        coverage_bin_sec=1.0,
         compare=COMPARE,
         freq_tol=2,
         dt_tol=1,
@@ -489,14 +492,17 @@ def test_run_on_database(connection, tmp_path):
     assert lines == [
         "group_id,group_size,mosaique,mosaique_image,ad_id,target_ad_id,brand,sector,"
         "category,nb_occurrences,duration_sec,lien_mediatree,nb_sources_fusion,"
-        f"{sources_header},chunk_coherent,chunk_coherent_target",
+        f"{sources_header},chunk_coherent,chunk_coherent_target,score_min_cible,"
+        "score_max_cible,couverture_cible,meilleur_score_min,meilleur_score_max,"
+        "meilleure_couverture",
+        # the target has no score with itself
         "dup-1,2,https://bucket/screenshots/ads/dup-1.jpg,,dup-1,dup-1,Renault,,,2,20.0,"
-        f"{link_1},{',' * 10},False,",
+        f"{link_1},{',' * 10},False,,,,,0.998,0.998,1.0",
         # dup-2 is merged from 3 pieces, piece-b has no mosaic
         f"dup-1,2,,,dup-2,dup-1,RENAULT,,,1,20.0,{link_2},3,"
         "https://bucket/screenshots/ads/piece-a.jpg,,"
         "https://bucket/screenshots/ads/piece-c.jpg,"
-        f"{',' * 6},False,False",
+        f"{',' * 6},False,False,0.998,0.998,1.0,0.998,0.998,1.0",
     ]
     # --screenshots: the ads of the groups and the pieces of the merged ones
     assert fd.screenshot_ad_ids(connection, rows) == [
@@ -633,3 +639,138 @@ def test_only_with_mosaic_from_env(monkeypatch):
     assert fd.parse_args([]).only_with_mosaic is True
     monkeypatch.setenv("ONLY_WITH_MOSAIC", "false")
     assert fd.parse_args([]).only_with_mosaic is False
+
+
+def shifted(pairs: list, seconds: float) -> list:
+    return [(p[0], p[1], p[2], p[3] + round(seconds * FPS), p[4]) for p in pairs]
+
+
+def test_coherent_match_score_is_the_detection_score():
+    audio = random_audio(1, 15)
+    rng = random.Random(4)
+    # another capture of the same audio: a third of its pairs replaced
+    noisy = [p if rng.random() > 0.33 else (0, 0, 0, p[3], 0) for p in audio]
+    for pairs_b in (audio, noisy, random_audio(2, 15), audio[:100]):
+        fp_a = fd.whole_ad_fingerprint(split_in_chunks(audio, [0, 15]), FPS)
+        fp_b = fd.whole_ad_fingerprint(split_in_chunks(pairs_b, [0, 15]), FPS)
+        score, _ = fd.coherent_match(COMPARE, fp_a, fp_b, FPS)
+        assert score == COMPARE._score(fp_a, fp_b)
+
+
+def test_coverage_separates_versions_sharing_a_jingle_from_copies():
+    jingle = random_audio(9, 3)
+    version_1 = random_audio(1, 12) + shifted(jingle, 12)
+    version_2 = random_audio(2, 12) + shifted(jingle, 12)
+    rng = random.Random(4)
+    copy_1 = [p if rng.random() > 0.3 else (0, 0, 0, p[3], 0) for p in version_1]
+
+    def match(pairs_a, pairs_b):
+        return fd.coherent_match(
+            COMPARE,
+            fd.whole_ad_fingerprint(split_in_chunks(pairs_a, [0, 15]), FPS),
+            fd.whole_ad_fingerprint(split_in_chunks(pairs_b, [0, 15]), FPS),
+            FPS,
+        )
+
+    score, coverage = match(version_1, version_2)
+    # only the 3 s of jingle in common, at the same place
+    assert score < 0.3 and coverage < 0.3
+    score, coverage = match(version_1, copy_1)
+    assert score > 0.6 and coverage == 1.0
+
+    # the default thresholds keep the copy, not the other version
+    finder = fd.DuplicateFinder(
+        COMPARE, min_score=0.2, min_score_max=0.5, min_coverage=0.8
+    )
+    finder.add(ad_print("v1", split_in_chunks(version_1, [0, 15])))
+    assert finder.add(ad_print("v2", split_in_chunks(version_2, [0, 15]))) == []
+    pairs = finder.add(ad_print("copy", split_in_chunks(copy_1, [0, 7, 15])))
+    assert [(p.ad_a.id, p.ad_b.id) for p in pairs] == [("v1", "copy")]
+    assert pairs[0].coverage == 1.0
+    assert finder.stats["rejected_score_max"] + finder.stats["rejected_coverage"] == 0
+    # without the score threshold, the shared jingle is rejected by the coverage
+    loose = fd.DuplicateFinder(COMPARE, min_score=0.1, min_coverage=0.8)
+    loose.add(ad_print("v1", split_in_chunks(version_1, [0, 15])))
+    assert loose.add(ad_print("v2", split_in_chunks(version_2, [0, 15]))) == []
+    assert loose.stats["rejected_coverage"] == 1
+
+
+def test_star_groups_only_ads_matching_the_target():
+    # a ~ b ~ c, but c does not match a: chained in one group, not with star
+    ads = {x: ad_print(x, []) for x in "abc"}
+    for ad in ads.values():
+        ad.duration_sec = 10.0
+    ads["a"].meta["nb_occurrences"] = 5
+    pair = lambda x, y: fd.DuplicatePair(  # noqa: E731
+        ads[x], ads[y], 10, 0.9, 0.9, True, 0.95
+    )
+    pairs = [pair("a", "b"), pair("b", "c")]
+    groups, _ = fd.duration_groups(pairs, 1.0)
+    assert {group for group, _ in groups.values()} == {"a"}
+    groups, targets = fd.duration_groups(pairs, None, star=True)
+    # a (most broadcast) with b; c is left alone: dropped
+    assert groups == {"a": ("a", 2), "b": ("a", 2)}
+    assert targets == {"a": "a"}
+    rows = {row["ad_id"]: row for row in fd.group_rows(pairs, star=True)}
+    assert set(rows) == {"a", "b"}
+    assert rows["b"]["target_score_min"] == 0.9
+    assert rows["b"]["target_coverage"] == 0.95
+    assert rows["a"]["target_score_min"] is None
+    assert rows["a"]["best_coverage"] == 0.95
+
+
+def test_calibrate_fusions(connection):
+    audio = random_audio(5, 15)
+    rng = random.Random(4)
+    other_capture = [p if rng.random() > 0.3 else (0, 0, 0, p[3], 0) for p in audio]
+    engine = connect_to_db(use_custom_json_serializer=True)
+    with Session(engine) as session:
+        session.add(
+            Ad(
+                id="kept",
+                first_detection_date=T0,
+                duration_sec=15.0,
+                fragment_type="AD",
+                chunks=[
+                    # copied by the fusion from the merged ad: not the audio of "kept"
+                    {
+                        "hash": HASH,
+                        "from_ad_id": "merged",
+                        "fingerprints": split_in_chunks(random_audio(6, 15), [0, 15]),
+                    },
+                    {"hash": HASH, "fingerprints": split_in_chunks(audio, [0, 15])},
+                ],
+            )
+        )
+        session.add(
+            Ad(
+                id="merged",
+                first_detection_date=T0,
+                duration_sec=15.2,
+                fragment_type="AD",
+                deleted_at=T0,
+                replaced_by_ad_id="kept",
+                chunks=[
+                    {
+                        "hash": HASH,
+                        "fingerprints": split_in_chunks(other_capture, [0, 6, 15]),
+                    }
+                ],
+            )
+        )
+        session.commit()
+    engine.dispose()
+    rows = fd.calibrate_fusions(
+        connection,
+        args(min_score=0.5, min_score_max=0.5, min_coverage=0.8, max_ads=None),
+    )
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["ad_id"], row["target_ad_id"], row["duration_diff_sec"]) == (
+        "merged",
+        "kept",
+        0.2,
+    )
+    assert row["score_min"] > 0.6 and row["coverage"] == 1.0 and row["kept"]
+    # a deleted ad is not searched
+    assert "merged" not in [ad.id for ad in fd.stream_ads(connection, args(), FPS)]

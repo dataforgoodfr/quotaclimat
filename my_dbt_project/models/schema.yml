@@ -114,8 +114,10 @@ models:
 
   - name: core_query_thematics_keywords
     description: >
-      Thematic keyword analysis by channel and week, 
+      Thematic keyword analysis by channel and week,
       including crisis type, theme, and keyword frequency.
+      One row per theme and category of a keyword: to count a keyword once per segment (e.g. by sector),
+      use core_query_keywords_macro_category.
     columns:
       - name: channel_title
         description: Title of the broadcast channel.
@@ -126,11 +128,15 @@ models:
       - name: theme
         description: Thematic category associated with the keyword.
       - name: category
-        description: Sub-category or secondary classification for the keyword.
+        description: >
+          Sub-category of the keyword in the current French dictionary (Transversal when empty or when the
+          keyword is no longer in the dictionary).
       - name: keyword
         description: The keyword identified in the broadcast or transcript.
       - name: count
-        description: Count of lines or mentions related to the keyword
+        description: >
+          Number of segments (2 minutes) where the keyword was detected with this theme and category.
+          Summed over the themes or categories of a keyword, it counts the keyword several times in a segment.
       - name: sum_duration_minutes_week
         description: Number of program minutes for the week
 
@@ -148,11 +154,15 @@ models:
       - name: theme
         description: Thematic category associated with the keyword.
       - name: category
-        description: Sub-category or secondary classification for the keyword.
+        description: >
+          Sub-category of the keyword in the current dictionary, in the language of the channel (country,
+          and community for Belgium). Transversal when empty or when the keyword is no longer in the dictionary.
       - name: keyword
         description: The keyword identified in the broadcast or transcript.
       - name: count
-        description: Count of lines or mentions related to the keyword.
+        description: >
+          Number of segments (2 minutes) where the keyword was detected with this theme and category.
+          Summed over the themes or categories of a keyword, it counts the keyword several times in a segment.
       - name: country
         description: country
 
@@ -316,6 +326,7 @@ models:
       category, theme and keyword. Only meaningful when keyword, theme and category are
       read together, since a keyword present in several themes appears once per theme.
       Shares the denominator definition of core_query_environmental_shares_i8n.
+      To count a keyword once per segment (e.g. by sector), use core_query_keywords_macro_category_be.
     columns:
       - name: channel_title
         description: Human-readable channel name, resolved from keywords.
@@ -330,9 +341,14 @@ models:
           True when the channel has an editorial grid in program_metadata. Indicates which
           denominator rule applies.
       - name: category
-        description: Keyword category from the dictionary, defaulted to Transversal when empty.
+        description: >
+          Keyword category from the current dictionary in the language of the channel's community
+          (seed chaine_communaute_belgique), defaulted to Transversal when empty or when the keyword
+          is no longer in the dictionary.
       - name: high_risk_of_false_positive
-        description: Dictionary flag marking keywords prone to false positives (HRFP).
+        description: >
+          Dictionary flag marking keywords prone to false positives (HRFP): true for an indirect
+          keyword promoted to its direct theme. NULL when the keyword is no longer in the dictionary.
       - name: is_solution
         description: True when the theme refers to solutions.
       - name: is_consequence
@@ -352,7 +368,7 @@ models:
       - name: keyword
         description: Detected keyword.
       - name: general
-        description: Macro-category flag from keyword_macro_category.
+        description: Macro-category flag from keyword_macro_category, in the language of the channel's community.
       - name: agriculture
         description: Macro-category flag from keyword_macro_category.
       - name: transport
@@ -370,7 +386,10 @@ models:
       - name: economie_ressources
         description: Macro-category flag from keyword_macro_category.
       - name: count
-        description: Number of keyword occurrences for the group.
+        description: >
+          Number of segments (2 minutes) where the keyword was detected with this theme and category.
+          Summed over the themes or categories of a keyword, it counts the keyword several times in a
+          segment: use core_query_keywords_macro_category_be for counts by keyword or sector.
       - name: sum_duration_minutes
         description: >
           Effective denominator in minutes for the week and channel. In-perimeter captured
@@ -384,6 +403,73 @@ models:
         description: >
           Control column. Minutes captured within declared program slots for the week and
           channel. Repeated on every row of the group.
+
+  - name: core_query_keywords_macro_category
+    description: >
+      France: number of segments (2 minutes) where a keyword was detected, one row per channel, week,
+      keyword and active macro-category (sector) of the keyword. A keyword counts once per segment,
+      whatever its themes and categories (summing core_query_thematics_keywords over a keyword counts it
+      once per theme and category). Same scope (themes without "indirect") and denominator as
+      core_query_thematics_keywords. Read by the Metabase dashboards "Secteurs d'activité" (model 1060).
+    columns:
+      - name: channel_title
+        description: Channel title from the program grid (program_metadata), else from keywords.
+      - name: country
+        description: Always france.
+      - name: week
+        description: Monday of the week of the segments.
+      - name: keyword
+        description: Detected keyword, lowercase.
+      - name: count
+        description: >
+          Number of distinct segments of the channel and week where the keyword was detected, the
+          same in every sector of the keyword. Additive over keywords, channels and weeks.
+      - name: sum_duration_minutes
+        description: >
+          Weekly program duration of the channel (core_query_thematics_keywords.sum_duration_minutes),
+          repeated on every row of the channel and week: aggregate it with MAX or MIN, never SUM.
+      - name: categorie
+        description: >
+          Sector of the keyword in keyword_macro_category (French rows): General, Agriculture, Transport,
+          Bâtiments, Energie, Industrie, Eau, Ecosystème, Economie des ressources. A keyword of several
+          sectors has one row per sector.
+      - name: actif
+        description: Always true (kept for the Metabase models that filter on it).
+
+  - name: core_query_keywords_macro_category_be
+    description: >
+      Belgium: number of segments (2 minutes) where a keyword was detected, one row per channel, week,
+      keyword and active macro-category (sector) of the keyword, a keyword counting once per segment
+      (see core_query_keywords_macro_category). Same scope (grid channels inside their programs, themes
+      without "indirect", LN24 / LATROIS / CANALZ excluded) and denominators as
+      core_query_thematics_keywords_be. Macro-categories in the language of the channel's community (seed
+      chaine_communaute_belgique). Read by the BBIE dashboards "Analyse sectorielle" (model 1861).
+    columns:
+      - name: channel_title
+        description: Human-readable channel name, as in core_query_thematics_keywords_be.
+      - name: channel_name
+        description: Technical channel identifier, join key with chaine_communaute_belgique.
+      - name: country
+        description: Always belgium.
+      - name: week
+        description: Monday of the week of the segments.
+      - name: keyword
+        description: Detected keyword, lowercase.
+      - name: count
+        description: >
+          Number of distinct segments of the channel and week where the keyword was detected, the
+          same in every sector of the keyword. Additive over keywords, channels and weeks.
+      - name: sum_duration_minutes
+        description: >
+          Effective denominator of core_query_thematics_keywords_be for the channel and week, repeated
+          on every row of the channel and week: aggregate it with MAX or MIN, never SUM.
+      - name: categorie
+        description: >
+          Sector of the keyword in keyword_macro_category (rows of the channel's language), as in
+          core_query_keywords_macro_category.
+      - name: actif
+        description: Always true (kept for the Metabase models that filter on it).
+
   - name: publicites
     description: >
       In the analytics schema (formerly advertising.ad_occurrences_classified).
@@ -791,6 +877,10 @@ models:
           Ad product categories attacked by the case (cat_code of cas_categorie_visee, e.g. {AUT1,AUT6}), filter
           with 'AUT1' = ANY(categories_visees). NULL for a case not in the sheet, empty for a case in it attacking
           no category.
+      - name: cibles_sens
+        description: >
+          Targets of the claims of the case with their direction, e.g. {"NUC défend","VE attaque"}. NULL for a case
+          not in the sheet, empty for a case in it without any target.
 
   - name: emission_jour
     description: >
@@ -974,20 +1064,21 @@ models:
               arguments:
                 values: ['attaque', 'défend']
       - name: sens_reference
-        description: Reference direction of the target (tab 0_cibles, "Sens le plus courant").
+        description: Most common direction of the target (tab 0_cibles, "Sens le plus courant"), for information.
       - name: est_sens_reference
         description: >
-          The claim goes the reference direction of its target, the only direction the binary grid applies to
-          (cas_categorie_visee).
+          The claim goes the most common direction of its target. For information only: the attacked categories
+          depend on the direction of the grid rows (cas_categorie_visee).
 
   - name: cas_categorie_visee
     description: >
-      In the analytics schema. One row per misinformation case and per ad product category its claims attack:
-      at least one claim in the reference direction of a target whose row of the binary grid (tab
-      3_grille_binaire of the Cas_de_mesinfo Google Sheet) has "Produit visé" = 1. Left out: the claims in the
-      other direction, the indirect links (fine grade -1) and the categories comforted by the claims. Cases of
-      the sheet, validated or not since: join with cas_de_mesinformation. To compare with the ads: join on
-      analytics.publicites.cat_code.
+      In the analytics schema. One row per misinformation case and per ad product category its claims attack. A
+      target is taken with a direction: each row of the binary grid (tab 3_grille_binaire of the Cas_de_mesinfo
+      Google Sheet) gives a target, a direction (attaque or défend) and a category, with "Produit visé" = 1 when the
+      claims on that target in that direction attack the category. A case attacks a category when at least one of its
+      claims matches such a row (same target, same direction). Left out: the indirect links (fine grade -1) and the
+      categories comforted by the claims. Cases of the sheet, validated or not since: join with
+      cas_de_mesinformation. To compare with the ads: join on analytics.publicites.cat_code.
     columns:
       - name: task_aggregate_id
         description: Label Studio task of the case (cas_de_mesinformation.task_aggregate_id).
@@ -1003,42 +1094,10 @@ models:
         description: French label of the sector of the category.
       - name: cibles
         description: Targets through which the case attacks the category, e.g. {ENR,PRX}.
+      - name: cibles_sens
+        description: The same targets with the direction of the claims, e.g. {"ENR attaque","PRX attaque"}.
       - name: nb_affirmations
         description: Claims of the case attacking the category.
-
-  - name: cas_theme
-    description: >
-      In the analytics schema. Themes of the validated misinformation cases of the French channels, found by
-      keywords (seed mesinfo_theme_mots_cles) in the claim written by the annotator only, not in the explanation
-      nor the transcript, which often speak of something else. One row per case and theme with at least one
-      keyword in the claim. A shortlist to review by hand before any external use.
-    columns:
-      - name: task_aggregate_id
-        description: Label Studio task of the case (cas_de_mesinformation.task_aggregate_id).
-        tests:
-          - not_null
-      - name: theme
-        description: Theme of the keywords.
-        tests:
-          - not_null
-          - accepted_values:
-              arguments:
-                values: ['automobile']
-      - name: pertinence
-        description: >
-          forte (strong keyword in the claim), moyenne (weak keywords only in the claim). faible is no longer
-          given (it was a weak keyword in the explanation only).
-        tests:
-          - not_null
-          - accepted_values:
-              arguments:
-                values: ['forte', 'moyenne']
-      - name: mots_cles_affirmation
-        description: Keywords found in the claim.
-      - name: mots_cles_explication
-        description: >
-          Always NULL: the explanation is no longer read. Kept so that the queries reading the column do not
-          break.
 
   - name: dbt_objects
     description: >

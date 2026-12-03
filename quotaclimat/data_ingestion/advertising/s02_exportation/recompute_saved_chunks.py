@@ -47,6 +47,7 @@ from quotaclimat.data_ingestion.advertising.s02_exportation.ad_bucket import (
 )
 from quotaclimat.data_ingestion.advertising.s02_exportation.run import get_s3_filesystem
 from quotaclimat.data_ingestion.advertising.tools.ad_merge import MERGE_STATUS_ACTIVE
+from quotaclimat.data_ingestion.advertising.tools.ad_split import is_split_ad
 from quotaclimat.data_ingestion.advertising.tools.fingerprints import fingerprinter
 from quotaclimat.utils.logger import getLogger
 from quotaclimat.utils.sentry import sentry_init
@@ -126,7 +127,7 @@ def is_source_of_active_merge():
 
 
 def needs_processing(fingerprint_hash: str, clean_other_chunks: bool):
-    """SQL condition: the ad has media, is not a merged ad, and either has no chunk with this
+    """SQL condition: the ad has media, is not a merged ad nor a split one, and either has no chunk with this
     hash or, with clean_other_chunks, has other chunk entries to remove."""
     has_hash = has_chunk_with_hash(fingerprint_hash)
     # a soft deleted ad (merged by hand into another) is no longer matched by the detection: no
@@ -138,7 +139,8 @@ def needs_processing(fingerprint_hash: str, clean_other_chunks: bool):
         to_do = ~has_hash | has_chunk_with_other_hash(fingerprint_hash)
     else:
         to_do = ~has_hash
-    return live & has_media() & ~is_merged_ad() & to_do
+    # a split ad (e03_split_mixed_ads) keeps its occurrences but is out of the detection: no fingerprints
+    return live & has_media() & ~is_merged_ad() & ~is_split_ad() & to_do
 
 
 def _live_occurrences():

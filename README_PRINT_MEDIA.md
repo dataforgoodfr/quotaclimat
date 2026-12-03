@@ -136,18 +136,24 @@ Defined in:
 
 ## Data Pipeline - Scaleway Jobs
 
-The print media pipeline consists of 3 Docker containers running as **Scaleway serverless jobs**.
+The print media pipeline runs as **Scaleway serverless jobs** (Factiva, plus the Le Monde FTP job), created by hand in the Scaleway console with their cron schedules and environment variables.
 
 ### CI/CD Deployment
 
-Docker images are built and deployed via **GitHub Actions**: [`.github/workflows/deploy-main-print-media.yml`](.github/workflows/deploy-main-print-media.yml)
+The jobs run on the [`quotaclimat_base`](Dockerfile) image, built and deployed by **GitHub Actions** with the rest of the pipeline: [`.github/workflows/deploy-main.yml`](.github/workflows/deploy-main.yml) (see "Deploy" in the root [README](README.md)).
 
-- **Triggers**: Push to `main` or `dev/print_media` branches, or manual workflow dispatch
-- **Process**: 
-  1. Bump version with Poetry
-  2. Build 3 Docker images
-  3. Push to Scaleway Container Registry
-  4. Update Scaleway job definitions with new image versions
+- **Triggers**: Push to `main`, or manual workflow dispatch
+- **Process**: at each deployment, the job definitions get the new `quotaclimat_base` version and their startup command:
+
+| Scaleway job | Startup command |
+|---|---|
+| `job-factiva-stats-to-s3` | `python -m quotaclimat.data_ingestion.factiva.factiva_to_s3.factiva_stats_to_s3` |
+| `factiva-to-s3` | `python quotaclimat/data_ingestion/factiva/factiva_to_s3/factiva_to_s3.py` |
+| `job-s3-factiva-to-postgre` | [`./entrypoints/s3_factiva_to_postgre.sh`](entrypoints/s3_factiva_to_postgre.sh) |
+| `job-lemonde-web` | [`./entrypoints/lemonde_web.sh`](entrypoints/lemonde_web.sh) |
+
+The image sets `DBT_PROJECT_DIR`/`DBT_PROFILES_DIR` to the audiovisual dbt project (`my_dbt_project`): the definition of `job-s3-factiva-to-postgre` overrides them with `/app/my_dbt_project_print_media` and `/app/my_dbt_project_print_media/dbt`. Keep these two variables when editing the job.
+
 - **Jobs run daily** via Scaleway's cron scheduler
 
 **Tests**: Keyword detection logic is validated via [`test/print_media/test_print_media_detect_keywords.py`](test/print_media/test_print_media_detect_keywords.py)
@@ -194,7 +200,7 @@ Docker images are built and deployed via **GitHub Actions**: [`.github/workflows
 - Articles are saved in batches (max 1000 per file) onto S3, partitioned by year and month, with traceability and ordering preserved by filenames.
 - This job ensures that all content published by followed press sources is captured for detailed downstream analysis and keyword extraction.
 
-**Docker**: [`Dockerfile_factiva_to_s3`](Dockerfile_factiva_to_s3)  
+**Docker**: [`quotaclimat_base`](Dockerfile)  
 **Python entry point**: [`quotaclimat/data_ingestion/factiva/factiva_to_s3/factiva_to_s3.py`](quotaclimat/data_ingestion/factiva/factiva_to_s3/factiva_to_s3.py)
 
 **Initial setup** (one-time):
@@ -228,7 +234,7 @@ Docker images are built and deployed via **GitHub Actions**: [`.github/workflows
 - Additionally, it performs duplicate detection, updates the keyword dictionary, and triggers DBT to compute all final analysis indicators used in Metabase.
 - Supports a specialized 'UPDATE' mode to re-process all articles (if dictionary/logic changes) without re-importing from S3.
 
-**Docker**: [`Dockerfile_s3_factiva_to_postgre`](Dockerfile_s3_factiva_to_postgre)  
+**Docker**: [`quotaclimat_base`](Dockerfile), startup command [`./entrypoints/s3_factiva_to_postgre.sh`](entrypoints/s3_factiva_to_postgre.sh)  
 **Python entry point**: [`quotaclimat/data_processing/factiva/s3_to_postgre/s3_factiva_to_postgre.py`](quotaclimat/data_processing/factiva/s3_to_postgre/s3_factiva_to_postgre.py)
 
 **Key components**:
@@ -340,7 +346,7 @@ Docker images are built and deployed via **GitHub Actions**: [`.github/workflows
   * Order: agriculture_alimentation, mobilite, batiments_amenagement, economie_circulaire, energie, industrie, eau, ecosysteme
   * Example: "1,1,1,1,1,1,1,1" (default: all sectors require at least 1 keyword)
 
-**Entrypoint script**: [`docker-entrypoint-s3-factiva-to-postgre.sh`](docker-entrypoint-s3-factiva-to-postgre.sh)
+**Entrypoint script**: [`entrypoints/s3_factiva_to_postgre.sh`](entrypoints/s3_factiva_to_postgre.sh)
 - Runs Alembic migrations before starting the Python job
 - Ensures database schema is up-to-date
 

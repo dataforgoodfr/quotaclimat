@@ -18,10 +18,16 @@ How it works:
 6. Score: FingerprintsCompare._score of the detection (s01_detection/processor.py tolerances) on the two
    whole-ad fingerprints: share of the pairs of the smaller ad found in the other at a consistent time
    offset (score_min), also given relative to the bigger ad (score_max).
-7. The pairs with score_min >= --min-score are grouped: a group_id gathers the ads linked by these
-   pairs, all of them at most --group-duration-tol (1 s) away from the duration of the target of
-   the group (duration_groups: the connected components chain the durations, 2 s, 3 s... 11 s, and
-   are split again around their targets). Output, one row per ad of a group (an ad of a group of 2 has its
+   Strict matching, a duplicate is the same audio all along: the pair is kept only with
+   score_min >= --min-score (0.5), score_max >= --min-score-max (0.5) and coverage >=
+   --min-coverage (0.8), the share of the seconds of both ads where the common sound is (coherent_match:
+   two versions of a spot sharing their music or their end jingle match on a few seconds only).
+   --calibrate-fusions computes these scores on the pairs merged by hand (confirmed duplicates)
+   to choose the thresholds.
+7. The kept pairs are grouped (--grouping star, default): a target (choose_target) and the ads
+   that match it directly, at most --group-duration-tol (1 s) away from its duration; then the
+   next target among the ads left. --grouping chain gathers the ads linked through other ads
+   (A ~ B ~ C, connected components split again around their targets), as before. Output, one row per ad of a group (an ad of a group of 2 has its
    own row, as the other one): the CSV with the mosaic and data of the ad, the target proposed for
    a merge of its group (choose_target, first row of the group), its duration and Mediatree link,
    the mosaics of the pieces of a merged ad (one column each), whether it matches chunk by chunk as the detection (chunks_coherent),
@@ -32,8 +38,8 @@ How it works:
    each ad, its best match with an ad of another brand (scores, mosaic and transcript of the
    match), to inspect these matches. Groups with several brands need --blocking none.
 
-Thresholds are not calibrated: start on one brand or a duration range, check pairs by eye at several
-score levels, then widen. A high score_min with a low score_max means that a short ad is contained in
+Thresholds are a first guess: calibrate them with --calibrate-fusions, start on one brand or a
+duration range, check pairs by eye at several score levels, then widen. A high score_min with a low score_max means that a short ad is contained in
 a longer one (a shared jingle or end of ad), not a duplicate.
 
 Usage (POSTGRES_* env vars of the database holding the advertising schema):
@@ -56,6 +62,7 @@ from dataclasses import dataclass, field
 import os
 from datetime import UTC, date, datetime, timedelta
 
+import numpy as np
 from sqlalchemy import cast, exists, func, literal_column, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
@@ -150,6 +157,69 @@ def sample_index_keys(
     return frozenset(random.Random(seed).sample(keys, n))
 
 
+def coherent_match(
+    compare: FingerprintsCompare,
+    fp_a: Fingerprint,
+    fp_b: Fingerprint,
+    frames_per_sec: float,
+    bin_sec: float = 1.0,
+) -> tuple[float, float]:
+    """(score, coverage) of two fingerprints.
+
+    score: FingerprintsCompare._score, same computation: each pair of A matched with its closest
+    pair of B in tolerance, then the largest number of matches at a consistent time offset (the
+    best coherent match), divided by the number of pairs of the smaller fingerprint.
+
+    coverage: where these coherent matches are in time. Each fingerprint is cut in slices of
+    bin_sec seconds; coverage is the share of its slices holding pairs that hold a pair of the
+    best coherent match, the lowest of the two fingerprints. Two versions of a spot sharing only
+    their music or their end jingle match on a few seconds: a low coverage even with a fair score.
+    A copy of the same audio matches all along."""
+    pairs_a = np.asarray(fp_a.pairs if fp_a.pairs is not None else (), dtype=np.int32)
+    pairs_b = np.asarray(fp_b.pairs if fp_b.pairs is not None else (), dtype=np.int32)
+    if (
+        len(pairs_a) < compare.min_matching_pairs
+        or len(pairs_b) < compare.min_matching_pairs
+    ):
+        return 0.0, 0.0
+    order_b = np.argsort(pairs_b[:, 0] + pairs_b[:, 1] + pairs_b[:, 2])
+    pairs_b = pairs_b[order_b]
+    diffs = np.abs(pairs_a[:, None, :3] - pairs_b[None, :, :3])
+    close = (
+        (diffs[:, :, 0] <= compare.freq_tol)
+        & (diffs[:, :, 1] <= compare.freq_tol)
+        & (diffs[:, :, 2] <= compare.dt_tol)
+    )
+    matched_a = np.flatnonzero(close.any(axis=1))
+    if len(matched_a) < compare.min_matching_pairs:
+        return 0.0, 0.0
+    dists = np.where(close, diffs.sum(axis=2), np.iinfo(np.int32).max)
+    matched_b = dists[matched_a].argmin(axis=1)
+
+    raw_offsets = pairs_a[matched_a, 3] - pairs_b[matched_b, 3]
+    order = np.argsort(raw_offsets, kind="stable")
+    offsets = raw_offsets[order]
+    window_starts = np.searchsorted(offsets, offsets - 2 * compare.offset_tol)
+    counts = np.arange(len(offsets)) - window_starts
+    end = int(counts.argmax())
+    best_count = int(counts[end]) + 1
+    score = best_count / (min(len(pairs_a), len(pairs_b)) + 1)
+
+    members = order[window_starts[end] : end + 1]
+    bin_frames = max(bin_sec * frames_per_sec, 1e-9)
+
+    def share(all_times: np.ndarray, matched_times: np.ndarray) -> float:
+        all_bins = np.unique(np.floor(all_times / bin_frames))
+        matched_bins = np.unique(np.floor(matched_times / bin_frames))
+        return len(matched_bins) / len(all_bins) if len(all_bins) else 0.0
+
+    coverage = min(
+        share(pairs_a[:, 3], pairs_a[matched_a[members], 3]),
+        share(pairs_b[:, 3], pairs_b[matched_b[members], 3]),
+    )
+    return score, coverage
+
+
 @dataclass
 class DuplicatePair:
     ad_a: AdPrint
@@ -158,6 +228,7 @@ class DuplicatePair:
     score_min: float
     score_max: float
     features_compatible: bool
+    coverage: float = 0.0
 
 
 class DuplicateFinder:
@@ -170,12 +241,20 @@ class DuplicateFinder:
         min_shared_keys: int = 10,
         max_posting: int = 5000,
         min_score: float = 0.2,
+        min_score_max: float = 0.0,
+        min_coverage: float = 0.0,
+        frames_per_sec: float = 16000 / 1024,
+        coverage_bin_sec: float = 1.0,
     ):
         self.compare = compare
         self.duration_tol = duration_tol
         self.min_shared_keys = min_shared_keys
         self.max_posting = max_posting
         self.min_score = min_score
+        self.min_score_max = min_score_max
+        self.min_coverage = min_coverage
+        self.frames_per_sec = frames_per_sec
+        self.coverage_bin_sec = coverage_bin_sec
         self._window: deque[AdPrint] = deque()
         self._index: dict[str, dict[tuple, set[str]]] = defaultdict(
             lambda: defaultdict(set)
@@ -234,22 +313,36 @@ class DuplicateFinder:
                 continue
             other = self._ads[other_id]
             self.stats["candidates"] += 1
-            score_min = self.compare._score(ad.fingerprint, other.fingerprint)
+            score_min, coverage = coherent_match(
+                self.compare,
+                ad.fingerprint,
+                other.fingerprint,
+                self.frames_per_sec,
+                self.coverage_bin_sec,
+            )
             if score_min < self.min_score:
                 continue
             n_small = min(len(ad.fingerprint.pairs), len(other.fingerprint.pairs))
             n_big = max(len(ad.fingerprint.pairs), len(other.fingerprint.pairs))
             best_count = score_min * (n_small + 1)
+            score_max = best_count / (n_big + 1)
+            if score_max < self.min_score_max:
+                self.stats["rejected_score_max"] += 1
+                continue
+            if coverage < self.min_coverage:
+                self.stats["rejected_coverage"] += 1
+                continue
             found.append(
                 DuplicatePair(
                     ad_a=other,
                     ad_b=ad,
                     shared_keys=shared_keys,
                     score_min=round(score_min, 3),
-                    score_max=round(best_count / (n_big + 1), 3),
+                    score_max=round(score_max, 3),
                     features_compatible=self.compare._features_compatible(
                         ad.fingerprint, other.fingerprint
                     ),
+                    coverage=round(coverage, 3),
                 )
             )
         self.stats["pairs"] += len(found)
@@ -287,7 +380,7 @@ def connected_groups(pairs: list[DuplicatePair]) -> dict[str, tuple[str, int]]:
 
 
 def duration_groups(
-    pairs: list[DuplicatePair], duration_tol: float
+    pairs: list[DuplicatePair], duration_tol: float | None, star: bool = False
 ) -> tuple[dict[str, tuple[str, int]], dict[str, str]]:
     """Groups whose ads all have a duration at most duration_tol away from the target of the group,
     as (ad id -> (group id, group size), group id -> target ad id).
@@ -298,6 +391,9 @@ def duration_groups(
     1. the target is chosen among the ads left (choose_target);
     2. its group is the ads left connected to it through pairs whose two ads are at most
        duration_tol away from the target's duration.
+    With star, the group is only the target and the ads left that match it directly (a pair with
+    the target itself): no chain A ~ B ~ C putting together a C that does not sound like A.
+    Without duration_tol (None), no duration condition.
     A target left alone (its matches already in other groups) is dropped. The group id is the
     smallest ad id of the group."""
     ads: dict[str, AdPrint] = {}
@@ -324,10 +420,14 @@ def duration_groups(
             allowed = {
                 ad_id
                 for ad_id in remaining
-                if abs(ads[ad_id].duration_sec - target.duration_sec)
+                if duration_tol is None
+                or abs(ads[ad_id].duration_sec - target.duration_sec)
                 <= duration_tol + 1e-9
             }
             members, todo = {target.id}, [target.id]
+            if star:
+                members |= neighbours[target.id] & allowed
+                todo = []
             while todo:
                 for other in neighbours[todo.pop()] & allowed:
                     if other not in members:
@@ -356,7 +456,11 @@ def ads_query(args: argparse.Namespace):
     entry = func.json_array_elements(Ad.chunks).table_valued("value").alias("entry")
     fingerprints = (
         select(entry.c.value.op("->")("fingerprints"))
-        .where(entry.c.value.op("->>")("hash") == args.hash)
+        .where(
+            entry.c.value.op("->>")("hash") == args.hash,
+            # not the entries a fusion copied from another ad (manual corrections)
+            entry.c.value.op("->>")("from_ad_id").is_(None),
+        )
         .limit(1)
         .correlate(Ad)
         .scalar_subquery()
@@ -419,6 +523,9 @@ def ads_query(args: argparse.Namespace):
                 )
             ).correlate(Ad)
         )
+    if args.only_with_mosaic:
+        # partial run: only the ads whose mosaic is already made, on both sides of a pair
+        query = query.where(mosaic.is_not(None))
     if args.max_ads is not None:
         # sample of ads spread over all durations, stable across runs (hash of the id)
         sampled = aliased(Ad)
@@ -540,6 +647,7 @@ def group_rows(
     pairs: list[DuplicatePair],
     compare: FingerprintsCompare | None = None,
     group_duration_tol: float | None = None,
+    star: bool = False,
 ) -> list[dict]:
     """One row per ad of a group, sorted by group (biggest first), the target of the group first
     (choose_target, in target_ad_id on every row of the group), then by occurrences. Without
@@ -551,12 +659,14 @@ def group_rows(
     MULTIBRAND_COLUMNS: a group is multi-brand when its ads have at least two different brands
     (brand_key, the ads without brand not counted). With compare: chunk_coherent (one of its direct
     matches at least is chunk-coherent, see chunks_coherent) and chunk_coherent_target (with the
-    target of the group, empty on the target's own row)."""
+    target of the group, empty on the target's own row). With star, a group is a target and the ads
+    that match it directly (duration_groups); target_score_min, target_score_max and target_coverage
+    give the pair of the ad with the target of its group, empty on the target's own row."""
     targets: dict[str, str] | None = None
-    if group_duration_tol is None:
+    if group_duration_tol is None and not star:
         groups = connected_groups(pairs)
     else:
-        groups, targets = duration_groups(pairs, group_duration_tol)
+        groups, targets = duration_groups(pairs, group_duration_tol, star)
         pairs = [
             p
             for p in pairs
@@ -566,7 +676,9 @@ def group_rows(
         ]
     ads: dict[str, AdPrint] = {}
     matches: dict[str, list[tuple[DuplicatePair, AdPrint]]] = defaultdict(list)
+    pair_of: dict[frozenset, DuplicatePair] = {}
     for pair in pairs:
+        pair_of[frozenset((pair.ad_a.id, pair.ad_b.id))] = pair
         ads[pair.ad_a.id], ads[pair.ad_b.id] = pair.ad_a, pair.ad_b
         matches[pair.ad_a.id].append((pair, pair.ad_b))
         matches[pair.ad_b.id].append((pair, pair.ad_a))
@@ -601,6 +713,9 @@ def group_rows(
         ]
         ad_matches = sorted(matches[ad_id], key=lambda m: (-m[0].score_min, m[1].id))
         best_pair, best_ad = ad_matches[0]
+        target_pair = pair_of.get(frozenset((ad_id, targets[group_id])))
+        if ad_id == targets[group_id]:
+            target_pair = None
         rows.append(
             {
                 "group_id": group_id,
@@ -614,6 +729,10 @@ def group_rows(
                 "best_score_min": best_pair.score_min,
                 "best_score_max": best_pair.score_max,
                 "best_shared_keys": best_pair.shared_keys,
+                "best_coverage": best_pair.coverage,
+                "target_score_min": target_pair.score_min if target_pair else None,
+                "target_score_max": target_pair.score_max if target_pair else None,
+                "target_coverage": target_pair.coverage if target_pair else None,
                 "matches": " ".join(
                     f"{other.id}:{p.score_min}" for p, other in ad_matches
                 ),
@@ -701,6 +820,13 @@ CSV_COLUMNS = {
     },
     "chunk_coherent": "chunk_coherent",
     "chunk_coherent_target": "chunk_coherent_target",
+    # scores with the target of the group (empty on the target's row), then with the best match
+    "score_min_cible": "target_score_min",
+    "score_max_cible": "target_score_max",
+    "couverture_cible": "target_coverage",
+    "meilleur_score_min": "best_score_min",
+    "meilleur_score_max": "best_score_max",
+    "meilleure_couverture": "best_coverage",
 }
 SEPARATOR_ROW = {column: "-" for column in CSV_COLUMNS}
 
@@ -845,11 +971,17 @@ def _sql_literal(value) -> str:
 METABASE_QUERY = """-- Doublons de pubs (s04_consolidation/duplicate_ads/find_duplicates.py), {nb_rows} lignes.
 -- Une ligne par pub d'un groupe : les pubs d'un groupe sont reliées par des paires dont l'audio se
 -- ressemble. meilleur_match_id est la pub du groupe la plus proche (elle a sa propre ligne).
+-- Scores : score_min = part de l'audio de la plus courte des deux pubs retrouvée dans l'autre au
+-- même décalage, score_max = la même part rapportée à la plus longue, couverture = part des
+-- secondes des deux pubs où ce son commun se trouve (deux versions d'un spot qui ne partagent que
+-- leur musique ou leur jingle de fin ont une couverture basse). *_cible : avec la pub cible du
+-- groupe (vide sur sa ligne), meilleur_* : avec la pub la plus proche.
 -- Colonnes à afficher en image (réglage de colonne « Afficher comme : Image ») : mosaique.
 -- Colonnes à afficher en lien : lien_sauvegarde, lien_mediatree (dernière diffusion, le lien
 -- Mediatree n'est valable que pour les diffusions récentes).
 WITH resultat (groupe_id, taille_groupe, ad_id, nb_matches, meilleur_match_id, meilleur_score_min,
-               meilleur_score_max, matches) AS (
+               meilleur_score_max, matches, meilleure_couverture, score_min_cible, score_max_cible,
+               couverture_cible) AS (
   VALUES
 {values}
 )
@@ -875,6 +1007,10 @@ SELECT
   r.meilleur_match_id,
   r.meilleur_score_min,
   r.meilleur_score_max,
+  r.meilleure_couverture,
+  r.score_min_cible,
+  r.score_max_cible,
+  r.couverture_cible,
   r.matches,
   'https://console.scaleway.com/object-storage/buckets/fr-par/{bucket}/files/ads/' || r.ad_id || '/'
     AS lien_sauvegarde,
@@ -914,6 +1050,10 @@ def metabase_query(rows: list[dict], advertising_bucket: str) -> str:
         "best_score_min",
         "best_score_max",
         "matches",
+        "best_coverage",
+        "target_score_min",
+        "target_score_max",
+        "target_coverage",
     ]
     if rows:
         values = ",\n".join(
@@ -922,7 +1062,10 @@ def metabase_query(rows: list[dict], advertising_bucket: str) -> str:
         )
     else:
         # no duplicate: one empty typed row, filtered out by the query, so that it still runs
-        values = "    (NULL::text, 0, NULL::text, 0, NULL::text, 0.0, 0.0, NULL::text)"
+        values = (
+            "    (NULL::text, 0, NULL::text, 0, NULL::text, 0.0, 0.0, NULL::text, 0.0, 0.0, 0.0,"
+            " 0.0)"
+        )
     return METABASE_QUERY.format(
         nb_rows=len(rows), values=values, bucket=advertising_bucket
     )
@@ -1040,6 +1183,11 @@ def metabase_multibrand_query(rows: list[dict], advertising_bucket: str) -> str:
     )
 
 
+def env_flag(name: str) -> bool:
+    """A boolean env var (true, 1 or yes, whatever the case), for the options of a Scaleway job."""
+    return os.environ.get(name, "false").strip().lower() in ("1", "true", "yes")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     from quotaclimat.data_ingestion.advertising.s01_detection.processor import (
         fingerprints_compare,
@@ -1120,6 +1268,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "videos of its pieces)",
     )
     parser.add_argument(
+        "--only-with-mosaic",
+        action="store_true",
+        default=env_flag("ONLY_WITH_MOSAIC"),
+        help="only the ads that already have a mosaic (advertising.ad_screenshot done), for a "
+        "quicker partial run: an ad without mosaic is not compared at all, so its duplicates "
+        "are not found (default: env var ONLY_WITH_MOSAIC, true/1/yes)",
+    )
+    parser.add_argument(
         "--mediatree-link-max-age-days",
         type=int,
         default=365,
@@ -1143,7 +1299,48 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--index-pairs", type=int, default=60)
     parser.add_argument("--min-shared-keys", type=int, default=10)
     parser.add_argument("--max-posting", type=int, default=5000)
-    parser.add_argument("--min-score", type=float, default=0.2)
+    parser.add_argument(
+        "--min-score",
+        type=float,
+        default=0.5,
+        help="pairs: minimum score_min, share of the pairs of the shorter ad found in the other at a "
+        "consistent time offset (default 0.5; 0.2 before the strict matching)",
+    )
+    parser.add_argument(
+        "--min-score-max",
+        type=float,
+        default=0.5,
+        help="pairs: minimum score_max, the same count relative to the longer ad: a short ad "
+        "contained in a longer one (shared jingle) is not a duplicate (default 0.5, 0 to disable)",
+    )
+    parser.add_argument(
+        "--min-coverage",
+        type=float,
+        default=0.8,
+        help="pairs: minimum coverage, share of the seconds of both ads where the common sound is "
+        "(default 0.8, 0 to disable): two versions of a spot sharing only their music or their "
+        "end jingle are not duplicates",
+    )
+    parser.add_argument(
+        "--coverage-bin-sec",
+        type=float,
+        default=1.0,
+        help="length of the time slices of the coverage (default 1 s)",
+    )
+    parser.add_argument(
+        "--grouping",
+        choices=["star", "chain"],
+        default="star",
+        help="star (default): a group is a target and the ads that match it directly; chain: the "
+        "ads linked through other ads (A ~ B ~ C), as before the strict matching",
+    )
+    parser.add_argument(
+        "--calibrate-fusions",
+        action="store_true",
+        help="instead of searching duplicates, score the pairs of ads merged by hand (fusion of the "
+        "manual corrections: duplicates confirmed by a person) and log the distribution of "
+        "their scores, to choose the thresholds; the scores of each pair go to the CSV",
+    )
     args = parser.parse_args(argv)
     args.compare = fingerprints_compare
     args.freq_tol = fingerprints_compare.freq_tol
@@ -1159,6 +1356,10 @@ def run(connection, args: argparse.Namespace) -> list[DuplicatePair]:
         min_shared_keys=args.min_shared_keys,
         max_posting=args.max_posting,
         min_score=args.min_score,
+        min_score_max=args.min_score_max,
+        min_coverage=args.min_coverage,
+        frames_per_sec=args.frames_per_sec,
+        coverage_bin_sec=args.coverage_bin_sec,
     )
     pairs: list[DuplicatePair] = []
     started = time.monotonic()
@@ -1173,19 +1374,164 @@ def run(connection, args: argparse.Namespace) -> list[DuplicatePair]:
     return pairs
 
 
+def fusions_query(args: argparse.Namespace):
+    """Pairs of ads merged by hand (fusion of the manual corrections): the soft deleted ad, its
+    target (replaced_by_ad_id) and their own fingerprints with the hash (the entries a fusion
+    copied to the target, marked from_ad_id, are not the target's own audio)."""
+    merged = aliased(Ad)
+    target = aliased(Ad)
+
+    def own_fingerprints(ad):
+        entry = func.json_array_elements(ad.chunks).table_valued("value").alias("entry")
+        return (
+            select(entry.c.value.op("->")("fingerprints"))
+            .where(
+                entry.c.value.op("->>")("hash") == args.hash,
+                entry.c.value.op("->>")("from_ad_id").is_(None),
+            )
+            .limit(1)
+            .correlate(ad)
+            .scalar_subquery()
+        )
+
+    fp_merged, fp_target = own_fingerprints(merged), own_fingerprints(target)
+    query = (
+        select(
+            merged.id.label("ad_id"),
+            target.id.label("target_ad_id"),
+            merged.duration_sec.label("duration_sec"),
+            target.duration_sec.label("target_duration_sec"),
+            fp_merged.label("fingerprints"),
+            fp_target.label("target_fingerprints"),
+        )
+        .join(target, target.id == merged.replaced_by_ad_id)
+        .where(fp_merged.is_not(None), fp_target.is_not(None))
+        .order_by(merged.id)
+    )
+    if args.min_duration is not None:
+        query = query.where(merged.duration_sec >= args.min_duration)
+    if args.max_duration is not None:
+        query = query.where(merged.duration_sec <= args.max_duration)
+    if args.max_ads is not None:
+        query = query.order_by(None).order_by(func.md5(merged.id)).limit(args.max_ads)
+    return query
+
+
+def calibrate_fusions(connection, args: argparse.Namespace) -> list[dict]:
+    """Scores of the pairs merged by hand, as the search would compute them, and the share of
+    these confirmed duplicates each threshold keeps (logged)."""
+    rows = []
+    for row in connection.execute(fusions_query(args)).mappings():
+        fp_a = whole_ad_fingerprint(row["fingerprints"] or [], args.frames_per_sec)
+        fp_b = whole_ad_fingerprint(
+            row["target_fingerprints"] or [], args.frames_per_sec
+        )
+        score_min, coverage = coherent_match(
+            args.compare, fp_a, fp_b, args.frames_per_sec, args.coverage_bin_sec
+        )
+        n_small = min(len(fp_a.pairs), len(fp_b.pairs))
+        n_big = max(len(fp_a.pairs), len(fp_b.pairs))
+        score_max = score_min * (n_small + 1) / (n_big + 1)
+        duration_diff = abs(
+            float(row["duration_sec"]) - float(row["target_duration_sec"])
+        )
+        rows.append(
+            {
+                "ad_id": row["ad_id"],
+                "target_ad_id": row["target_ad_id"],
+                "duration_sec": float(row["duration_sec"]),
+                "target_duration_sec": float(row["target_duration_sec"]),
+                "duration_diff_sec": round(duration_diff, 2),
+                "score_min": round(score_min, 3),
+                "score_max": round(score_max, 3),
+                "coverage": round(coverage, 3),
+                "kept": (
+                    duration_diff <= args.duration_tol
+                    and score_min >= args.min_score
+                    and score_max >= args.min_score_max
+                    and coverage >= args.min_coverage
+                ),
+            }
+        )
+    log_calibration(rows, args)
+    return rows
+
+
+def log_calibration(rows: list[dict], args: argparse.Namespace) -> None:
+    if not rows:
+        logger.info("No pair merged by hand with the fingerprint hash")
+        return
+    logger.info(f"{len(rows)} pairs merged by hand (confirmed duplicates)")
+    for column in ("score_min", "score_max", "coverage", "duration_diff_sec"):
+        values = np.array([row[column] for row in rows], dtype=float)
+        percentiles = {
+            f"p{q}": round(float(np.percentile(values, q)), 3)
+            for q in (1, 5, 10, 25, 50, 75)
+        }
+        logger.info(f"{column}: {percentiles}")
+    for column, thresholds in (
+        ("score_min", (0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8)),
+        ("score_max", (0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8)),
+        ("coverage", (0.5, 0.6, 0.7, 0.8, 0.9, 1.0)),
+    ):
+        kept = {
+            t: f"{100 * sum(row[column] >= t for row in rows) / len(rows):.0f}%"
+            for t in thresholds
+        }
+        logger.info(f"share kept by {column} >= threshold: {kept}")
+    kept = sum(row["kept"] for row in rows)
+    logger.info(
+        f"kept with the current thresholds (duration tol {args.duration_tol}, min score "
+        f"{args.min_score}, min score max {args.min_score_max}, min coverage "
+        f"{args.min_coverage}): {kept} / {len(rows)} ({100 * kept / len(rows):.0f}%)"
+    )
+
+
+def write_calibration_csv(path: str, rows: list[dict]) -> None:
+    columns = [
+        "ad_id",
+        "target_ad_id",
+        "duration_sec",
+        "target_duration_sec",
+        "duration_diff_sec",
+        "score_min",
+        "score_max",
+        "coverage",
+        "kept",
+    ]
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def main(argv: list[str] | None = None) -> None:
     from postgres.database_connection import connect_to_db
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     args = parse_args(argv)
-    logger.info(f"Fingerprint hash {args.hash}, blocking {args.blocking}")
+    logger.info(
+        f"Fingerprint hash {args.hash}, blocking {args.blocking}, min score {args.min_score}, "
+        f"min score max {args.min_score_max}, min coverage {args.min_coverage}, "
+        f"grouping {args.grouping}"
+    )
     engine = connect_to_db()
+    if args.calibrate_fusions:
+        with engine.connect() as connection:
+            calibration = calibrate_fusions(connection, args)
+        write_calibration_csv(args.output, calibration)
+        logger.info(f"{len(calibration)} merged pairs written to {args.output}")
+        if args.output_bucket:
+            logger.info(f"Uploaded to s3://{upload_file(args, args.output)}")
+        return
     with engine.connect() as connection:
         pairs = run(connection, args)
         group_duration_tol = (
             args.group_duration_tol if args.group_duration_tol >= 0 else None
         )
-        rows = group_rows(pairs, args.compare, group_duration_tol)
+        rows = group_rows(
+            pairs, args.compare, group_duration_tol, star=args.grouping == "star"
+        )
         grouped = {row["ad_id"] for row in rows}
         paired = {p.ad_a.id for p in pairs} | {p.ad_b.id for p in pairs}
         if len(paired) > len(grouped):

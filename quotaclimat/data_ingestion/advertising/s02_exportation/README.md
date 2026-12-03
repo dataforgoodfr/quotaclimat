@@ -9,7 +9,7 @@ Exports the detected ads (audio/video saved in the advertising bucket, `ads/<ad_
 | Value | Script | What it does |
 |---|---|---|
 | `run` (default) | `run.py` | Exports the new ads. |
-| `recompute_saved_chunks` | `recompute_saved_chunks.py` | Recomputes the audio chunks (fingerprints) of the ads already exported with the current fingerprinter parameters, identified by `fingerprinter.params_hash()`. |
+| `recompute_saved_chunks` | `recompute_saved_chunks.py` | Recomputes the audio chunks (fingerprints) of the ads already exported with the current fingerprinter parameters, identified by `fingerprinter.params_hash()`. Leaves alone the soft deleted ads, the merged ads and the ads split by `s04_consolidation/e03_split_mixed_ads` (out of the detection). |
 
 ## `run` env vars
 
@@ -17,7 +17,40 @@ Exports the detected ads (audio/video saved in the advertising bucket, `ads/<ad_
 |---|---|---|
 | `SCREENSHOT_ON_EXPORT` | `true` | Makes the screenshot mosaic of each exported ad from its local video, see `s05_enrichment/e02_screenshots/README.md` (Sources). |
 | `EXPORT_MERGED_ADS` | `false` | `false`: the ads that are not merged ads. `true`: only the merged ads of an active merge, see below. |
-| `START_DATE`, `END_DATE` | unset | Window on the first detection of the ads (Paris time). A merged ad has the first detection of its oldest source ad. |
+| `START_DATE`, `END_DATE` | unset | Window on the broadcasts of the ads (Paris time, end excluded): an ad is taken when at least one of its occurrences not soft deleted is in it, whatever its first detection (an ad detected in 2025 and broadcast again in 2026 is taken by `START_DATE=2026-01-01`), like the classification (`CLASSIFICATION_START_DATE`). It is still cut from its most recent occurrence, in or after the window. Same for the merged ads (`EXPORT_MERGED_ADS=true`). |
+| `MAX_RUN_DURATION_MIN` | `300` | After this time, the run starts no new (channel, day) group, finishes the started ones and ends normally, before the 6 h timeout of the job. Each group is saved as soon as it is done (see below), so the next run goes on with the ads left. The groups are taken day by day (UTC date of the most recent occurrence of the ads), every channel of a day before the next day: a stopped run has caught up the oldest days of all the channels. |
+| `MAX_ADS` | unset (no limit) | Stops starting new groups once this many ads were taken. |
+| `MAX_CONCURRENT_EXPORTS` | CPUs of the job (`SCW_SLS_CPU`) | Ads cut or rebuilt (ffmpeg), uploaded and screenshotted at once. The video encoding is most of the CPU of the run: more exports than CPUs only make them wait for each other and fill the memory of the job (its disk counts in it). The bucket checks have their own limit (50), so they no longer wait behind the exports. |
+| `VIDEO_PRESET` | `veryfast` | libx264 preset of the videos cut or rebuilt (was the default `medium`: ~40 % more CPU for a file of about the same size, measured on a synthetic video). |
+| `FFMPEG_THREADS` | `2` | Threads of each ffmpeg encoding. |
+| `MAX_CONCURRENT_REBUILDS` | a third of `MAX_CONCURRENT_EXPORTS`, at least 1 | Merged ads rebuilt from their sources at once (`EXPORT_MERGED_ADS=true`), within the exports. A rebuild decodes every source video in one ffmpeg: 6 at once ran the job out of memory, the kernel killed some ffmpeg (error with no message) and the run froze. |
+| `REBUILD_TIMEOUT_SEC` | `900` | A rebuild (sources downloaded, ffmpeg, upload, screenshots) still running after this time is cancelled: the ad goes to the missing ads, the next run tries again. |
+| `REBUILD_FFMPEG_TIMEOUT_SEC` | `300` | Each ffmpeg/ffprobe of a rebuild is killed after this time. The error of a failed ffmpeg gives its exit code, or the signal that killed it (SIGKILL: likely out of memory). |
+
+### What is left to export (`advertising.ad.media_export`)
+
+The run only reads the ads left to export: `media_export` NULL, or an mp4 smaller than
+`(duration + 2) × 10 kB`. `media_export` is a JSON written for each ad as soon as its (channel, day)
+group is done:
+
+| Key | Content |
+|---|---|
+| `exported_at` | Upload of `raw.mp4` (UTC, ISO). For an ad found in the bucket: the `LastModified` of `raw.mp4`. |
+| `mp4_bytes` | Size of `raw.mp4`. Missing size: the ad is trusted (not exported again). |
+| `margin_sec` | Margin of the video before and after the ad: `MARGIN_ON_MEDIA_EXPORT` for an export of this run; for an ad found in the bucket, the margin of `MARGIN_ON_MEDIA_EXPORT_HISTORY` (`ad_bucket.py`) at its `exported_at` (null before the history). |
+| `method` | `mediatree_cut` (cut from the mediatree archives) or `merged_rebuild` (merged ad rebuilt from its sources). Absent for an ad found in the bucket: not known. |
+
+An ad with `media_export` NULL is looked up in the bucket (one request on `raw.mp4`): missing or too
+small, it is exported; present, its `media_export` is made from it, so the next runs no longer check it.
+The column needs no backfill: the first run after the migration checks the bucket as before and fills
+it. A folder without `raw.mp4` is not exported again (as before) and stays NULL. The new ads of the
+manual corrections (`s04_consolidation/e02_manual_corrections`) are saved without `media_export`: the
+next run finds them in the bucket.
+
+To have an ad exported again (video deleted by hand, wrong cut), set its `media_export` back to NULL.
+
+The `no_data` ads whose media are now in the bucket get `fragment_type = 'advertising'` with the same
+group commit (before, only at the end of a run, so never when the run timed out).
 
 ### Merged ads (`EXPORT_MERGED_ADS=true`)
 
@@ -25,7 +58,9 @@ A merged ad (`advertising.ad_merge`, see `s04_consolidation/README.md`) is a new
 advertising bucket for it until it is exported. A run with `EXPORT_MERGED_ADS=false` (default) leaves out
 every merged ad, whatever the status of its merge; a run with `EXPORT_MERGED_ADS=true` takes only the
 merged ads of an active merge, without video or with a too small mp4, like the default run does for the
-other ads. Schedule both runs: a merged ad is only exported by the second one.
+other ads. Schedule both runs: a merged ad is only exported by the second one. The second one is its own Scaleway job
+definition (same image and entrypoint, `EXPORT_MERGED_ADS=true` in its environment), updated by
+`deploy-main.yml` when the GitHub secret `SCALEWAY_JOB_ADVERTISING_EXPORTATION_MERGED_ADS` holds its id.
 
 For each merged ad (`merged_ads.py`):
 
@@ -34,7 +69,8 @@ For each merged ad (`merged_ads.py`):
    was merged from (`ads/<source_ad_id>/raw.mp4`), placed as they were broadcast in the most recent
    occurrence of the merged ad that still has its journal rows (`advertising.ad_merge_occurrence`): the
    pieces, and the short segments absorbed between them. The time covered by no source video (gap
-   between two pieces, absorbed segment without video) is black and silent. Without journal rows
+   between two pieces, absorbed segment without video) is black and silent; a source video with no
+   video stream (audio only) is black under its sound. Without journal rows
    (deleted by a reprocessing of the detection), the pieces are put end to end. The video lasts the
    duration of the merged ad, cut or padded with black at the end, with the export margin
    (`MARGIN_ON_MEDIA_EXPORT`) of black before and after; the mp3 is made from it. The margin of each
@@ -45,7 +81,9 @@ For each merged ad (`merged_ads.py`):
 
 Limits: a rebuilt video is made of the videos of the pieces, cut from other broadcasts than the one of
 the layout; where two pieces overlap (up to 1 s, see `e01_merge_split_ads`), the second one starts where
-the first one ends. The log says for each rebuilt ad its layout (`journal` with the occurrence, or
+the first one ends. A step shorter than 1 ms (float residue between two pieces or at the end) is left
+out: ffmpeg reads a duration written `0.000` as "no limit", which gave an endless black step that froze
+the run and filled the memory of the job. The log says for each rebuilt ad its layout (`journal` with the occurrence, or
 `end_to_end`), and the progress counts `rebuilt` apart from `uploaded`.
 
 ## `recompute_saved_chunks` env vars

@@ -11,8 +11,11 @@ For each ad and each occurrence, one mosaic jpg of `SCREENSHOT_NB_FRAMES` frames
 duration of the ad: tile i of an occurrence's mosaic compares with tile i of its ad's mosaic. A frame
 that could not be read (past the end of the video) is a black tile, so tiles stay in place.
 
+The job makes the occurrence mosaics (`TARGETS=occurrences` by default): the ad mosaics are made by the
+exportation and `run_ads_by_ids` (see Sources). Every occurrence of a week, on two channels:
+
 ```bash
-START_DATE=2026-04-01 END_DATE=2026-04-08 poetry run python -m quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run
+START_DATE=2026-04-01 END_DATE=2026-04-08 CHANNELS=tf1,m6 poetry run python -m quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run
 ```
 
 ## Sources
@@ -24,7 +27,7 @@ START_DATE=2026-04-01 END_DATE=2026-04-08 poetry run python -m quotaclimat.data_
   of an ad (merged ad, corrupted mp4 exported again) replaces its mosaic. A failed mosaic is an `error` row
   and does not fail the export. `SCREENSHOT_ON_EXPORT=false` turns it off. The exportation job needs the same
   `ADVERTISING_BUCKET_REGION` and `SCREENSHOT_ACL` as this job (defaults `fr-par`, `public-read`).
-- **Ads, catch-up by this job**: the ads without a `done` row (exported before this change, or whose mosaic
+- **Ads, catch-up by this job** (`TARGETS=ads,occurrences`, no longer by default): the ads without a `done` row (exported before this change, or whose mosaic
   failed at the exportation), from the video saved by the exportation (`s02_exportation`), `ads/<ad_id>/raw.mp4` in the advertising
   bucket. It starts a margin before the ad, which changed over time (`MARGIN_ON_MEDIA_EXPORT_HISTORY` in
   `s02_exportation/ad_bucket.py`, shared with `recompute_saved_chunks.py`: 1s, then 0.1s from
@@ -48,6 +51,9 @@ START_DATE=2026-04-01 END_DATE=2026-04-08 poetry run python -m quotaclimat.data_
   the group are downloaded once (mp4 only) and deleted after the group. The frames are taken at the
   nominal times of the archives (start of the archive in its name): a shift of the archive (overlap, see
   `tools/mediatree/overlay_correction.py`) shifts the frames by as much.
+  The archives also hold jpg thumbnails, but only 12 per archive (one every 10 seconds, 426x240): too few
+  for the 6 frames of an ad of 10 to 30 seconds, and not at its offsets. The frames are read from the mp4
+  (about 0.1s of ffmpeg per frame, small next to the download of the archive).
 
 ## Storage
 
@@ -82,7 +88,8 @@ retries the errors. The rows of soft deleted occurrences stay.
 
 ## Selection
 
-- Ads: by `first_detection_date` (like the exportation), occurrences: by `occurrence_date`.
+- Ads: by `first_detection_date` (the exportation selects on the broadcasts instead, see its README), occurrences: by `occurrence_date`, both in
+  `[START_DATE, END_DATE)`. `CHANNELS` keeps the occurrences of these channels (every channel when empty).
   `OCCURRENCES_FROM` keeps only the occurrences broadcast from a date (e.g. `2025-09-29`, start of the ad
   analysis), and only the ads broadcast since then, whatever their detection date.
 - Only the classified ads and their occurrences by default: the final statuses of the classification
@@ -92,8 +99,10 @@ retries the errors. The rows of soft deleted occurrences stay.
 
 ## Order
 
-The ads with the longest cumulated broadcast time first (duration of the ad x number of occurrences, from
-`OCCURRENCES_FROM` and on `CHANNEL` when set; then the number of occurrences), so that their checks are complete
+With a date window (`START_DATE` or `END_DATE`), one pass over every occurrence of the window, one channel and
+UTC day at a time: each mediatree archive is downloaded once. Without one (catch-up of the whole history), the
+ads with the longest cumulated broadcast time first (duration of the ad x number of occurrences, from
+`OCCURRENCES_FROM` and on `CHANNELS` when set; then the number of occurrences), so that their checks are complete
 first: a long ad broadcast less often comes before short ones broadcast more. Without `OCCURRENCES_FROM`, every
 occurrence counts, old ones included: set it (`2025-09-29`) for the order of the Metabase dashboard.
 The ads and occurrences already `done` or `missing_source` are skipped (see Storage), so a change of order does
@@ -106,14 +115,14 @@ the first ads sooner.
 
 | Variable | Default | Role |
 |---|---|---|
-| `START_DATE`, `END_DATE` | none | window, Paris time (`2026-04-01`) |
-| `CHANNEL` | all | one channel |
+| `START_DATE`, `END_DATE` | none | window, Paris time (`2026-04-01`), end excluded; with one of them, no batches of ads (see Order) |
+| `CHANNELS` | all | comma separated channels (`tf1,m6`); `CHANNEL` (one channel) still works |
 | `AD_IDS` | all | comma separated ad ids, for a spot check |
-| `TARGETS` | `ads,occurrences` | what to screenshot |
+| `TARGETS` | `occurrences` | what to screenshot: `ads,occurrences` to also catch up the ads |
 | `PREDICTION_STATUSES` | `classified` | `classified` (`FINAL_PREDICTION_STATUSES`), `all` or a comma separated list |
 | `LIMIT` | none | max number of ads, and of occurrences |
 | `OCCURRENCES_FROM` | none | only the occurrences broadcast from this date, Paris time (`2025-09-29`) |
-| `ADS_PER_OCCURRENCE_BATCH` | `20` | ads per batch of occurrences, see Order |
+| `ADS_PER_OCCURRENCE_BATCH` | `20` | ads per batch of occurrences, without date window, see Order |
 | `RETRY_MISSING` | `false` | also retry the `missing_source` rows |
 | `MERGED_FROM_SOURCES` | `false` | a merged ad without video: mosaic from the videos of its pieces (see Sources) |
 | `SCREENSHOT_ON_EXPORT` | `true` | exportation job (`s02_exportation`) only: make the mosaic of each exported ad |

@@ -23,7 +23,7 @@ value:
           type: javascript
           expr: |-
             ({
-              "API_DATA_OVERWRITE": 1,
+              "API_DATA_OVERWRITE": (flow_input.api_data_overwrite ?? true) ? '1' : '',
               "API_TO_S3_CONCURRENCY": 10,
               "BUCKET_NAME": "mediatree",
               "COUNTRY": "fra",
@@ -154,7 +154,7 @@ value:
               "COUNTRY": "france",
               "ENV": "production",
               "KEYWORDS_URL": "https://keywords.mediatree.fr/api/export/single",
-              "LABEL_MISINFORMATION_OVERWRITE": 1,
+              "LABEL_MISINFORMATION_OVERWRITE": (flow_input.label_misinformation_overwrite ?? true) ? '1' : '',
               "LABEL_STUDIO_PROJECT": 6,
               "LABEL_STUDIO_PROJECT_ID": 4,
               "LABEL_STUDIO_URL": "https://barometre7kfudatm-labelstudio.functions.fnc.fr-par.scw.cloud",
@@ -210,6 +210,8 @@ schema:
   order:
   - days_back
   - start_date
+  - api_data_overwrite
+  - label_misinformation_overwrite
   properties:
     days_back:
       type: integer
@@ -219,5 +221,13 @@ schema:
       type: string
       format: date
       description: Reference date (YYYY-MM-DD) from which to count days back. Defaults to now.
+    api_data_overwrite:
+      type: boolean
+      description: 'API_DATA_OVERWRITE=1: fetch from Mediatree again and overwrite channel/days already on S3. Defaults to true.'
+      default: true
+    label_misinformation_overwrite:
+      type: boolean
+      description: 'LABEL_MISINFORMATION_OVERWRITE=1: reprocess extracts not yet included in Label Studio. Defaults to true.'
+      default: true
   required:
   - days_back

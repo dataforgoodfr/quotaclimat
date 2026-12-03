@@ -67,7 +67,8 @@ LOCAL_CACHE_DIR = "./.cache/screenshots"
 class Filters:
     start_date: datetime | None = None
     end_date: datetime | None = None
-    channel: str | None = None
+    # empty: every channel
+    channels: list[str] = field(default_factory=list)
     ad_ids: list[str] = field(default_factory=list)
     # None: every ad, whatever its classification
     prediction_statuses: tuple[str, ...] | None = FINAL_PREDICTION_STATUSES
@@ -133,15 +134,15 @@ def _ad_filters(filters: Filters) -> list:
 
 
 def _occurrence_counts(filters: Filters):
-    """Number of occurrences of each ad (on the channel and from occurrences_from when set), from
+    """Number of occurrences of each ad (on the channels and from occurrences_from when set), from
     which the priority of the ads is computed (see _most_broadcast_first)."""
     query = select(Ad_Occurrence.ad_id, func.count().label("nb_occurrences")).where(
         Ad_Occurrence.deleted_at.is_(None)
     )
     if filters.occurrences_from:
         query = query.where(Ad_Occurrence.occurrence_date >= filters.occurrences_from)
-    if filters.channel:
-        query = query.where(Ad_Occurrence.channel_name == filters.channel)
+    if filters.channels:
+        query = query.where(Ad_Occurrence.channel_name.in_(filters.channels))
     return query.group_by(Ad_Occurrence.ad_id).subquery()
 
 
@@ -158,13 +159,13 @@ def _most_broadcast_first(counts) -> list:
 
 
 def ads_query(filters: Filters):
-    """Ads to screenshot, the longest cumulated broadcast time first. With a channel or occurrences_from, only the ads
+    """Ads to screenshot, the longest cumulated broadcast time first. With channels or occurrences_from, only the ads
     broadcast there."""
     counts = _occurrence_counts(filters)
     query = select(Ad.id, Ad.duration_sec, Ad.first_detection_date).join(
         counts,
         counts.c.ad_id == Ad.id,
-        isouter=not (filters.channel or filters.occurrences_from),
+        isouter=not (filters.channels or filters.occurrences_from),
     )
     query = query.where(
         *_ad_filters(filters),
@@ -214,14 +215,23 @@ def occurrences_query(filters: Filters):
         query = query.where(Ad_Occurrence.occurrence_date < filters.end_date)
     if filters.occurrences_from:
         query = query.where(Ad_Occurrence.occurrence_date >= filters.occurrences_from)
-    if filters.channel:
-        query = query.where(Ad_Occurrence.channel_name == filters.channel)
+    if filters.channels:
+        query = query.where(Ad_Occurrence.channel_name.in_(filters.channels))
     return query.order_by(
         Ad_Occurrence.channel_name, Ad_Occurrence.occurrence_date
     ).limit(filters.limit)
 
 
 def save_results(session, results: list[ScreenshotResult]) -> None:
+    # no commit without rows: it would close the cursor of a streamed query of the same session
+    if not results:
+        return
+    upsert_results(session, results)
+    session.commit()
+
+
+def upsert_results(session, results: list[ScreenshotResult]) -> None:
+    """Insert or update the rows, without committing (to write them in the caller's transaction)."""
     if not results:
         return
     rows = [r.__dict__ for r in results]
@@ -240,7 +250,6 @@ def save_results(session, results: list[ScreenshotResult]) -> None:
         },
     )
     session.execute(stmt)
-    session.commit()
 
 
 async def _upload_mosaic(
@@ -640,41 +649,52 @@ async def run_ads(session, fs: s3fs.S3FileSystem, filters: Filters) -> None:
     _log_counts("Ads", all_results)
 
 
+def occurrence_batches(session, filters: Filters) -> list[Filters]:
+    """Filters of the successive passes over the occurrences.
+
+    With a date window (START_DATE / END_DATE), one pass over every occurrence of the window, one
+    (channel, day) group at a time: each mediatree archive is downloaded once. Without one (catch-up
+    of the whole history), batches of ADS_PER_OCCURRENCE_BATCH ads, the longest cumulated broadcast
+    time first, so that their checks are complete first; an archive shared by two batches is then
+    downloaded twice.
+    """
+    if filters.start_date or filters.end_date:
+        return [filters]
+    ranked_ad_ids = session.execute(ranked_ad_ids_query(filters)).scalars().all()
+    logger.info(
+        f"{len(ranked_ad_ids)} ads by batches of {ADS_PER_OCCURRENCE_BATCH}, "
+        "the most broadcast first"
+    )
+    return [
+        replace(filters, ad_ids=ranked_ad_ids[i : i + ADS_PER_OCCURRENCE_BATCH])
+        for i in range(0, len(ranked_ad_ids), ADS_PER_OCCURRENCE_BATCH)
+    ]
+
+
 async def run_occurrences(
     read_session, write_session, fs: s3fs.S3FileSystem, filters: Filters
 ) -> None:
-    """Screenshot the occurrences by batches of ADS_PER_OCCURRENCE_BATCH ads, the longest cumulated
-    broadcast time first, so that their checks are complete first. Within a batch, one (channel, day)
-    group at a time.
-    """
+    """Screenshot the occurrences, pass by pass (see occurrence_batches), one (channel, day) group at
+    a time within a pass."""
     total = write_session.execute(
         select(func.count()).select_from(occurrences_query(filters).subquery())
     ).scalar()
     if filters.limit is not None:
         total = min(total, filters.limit)
-    ranked_ad_ids = write_session.execute(ranked_ad_ids_query(filters)).scalars().all()
-    logger.info(
-        f"{total} occurrences to screenshot, {len(ranked_ad_ids)} ads by batches of "
-        f"{ADS_PER_OCCURRENCE_BATCH}"
-    )
+    logger.info(f"{total} occurrences to screenshot")
 
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
     progress = interactive_tqdm(total=total, desc="Screenshots of occurrences")
     all_results = []
     try:
-        for i in range(0, len(ranked_ad_ids), ADS_PER_OCCURRENCE_BATCH):
+        for batch_filters in occurrence_batches(write_session, filters):
             remaining = (
                 None if filters.limit is None else filters.limit - len(all_results)
             )
             if remaining is not None and remaining <= 0:
                 break
-            batch_filters = replace(
-                filters,
-                ad_ids=ranked_ad_ids[i : i + ADS_PER_OCCURRENCE_BATCH],
-                limit=remaining,
-            )
             groups = iter_occurrences_by_channel_day(
-                read_session, occurrences_query(batch_filters)
+                read_session, occurrences_query(replace(batch_filters, limit=remaining))
             )
             for (channel, _), group in groups:
                 results = await screenshot_occurrence_group(
@@ -741,10 +761,18 @@ def filters_from_env() -> Filters:
         prediction_statuses = tuple(s.strip() for s in statuses.split(","))
 
     limit = os.environ.get("LIMIT")
+    # CHANNEL (one channel) kept for the jobs already set up with it
+    channels = [
+        c.strip()
+        for c in f"{os.environ.get('CHANNELS', '')},{os.environ.get('CHANNEL', '')}".split(
+            ","
+        )
+        if c.strip()
+    ]
     return Filters(
         start_date=_parse_date("START_DATE"),
         end_date=_parse_date("END_DATE"),
-        channel=os.environ.get("CHANNEL") or None,
+        channels=channels,
         ad_ids=[
             a.strip() for a in os.environ.get("AD_IDS", "").split(",") if a.strip()
         ],
@@ -761,7 +789,7 @@ if __name__ == "__main__":
     getLogger()
     sentry_init()
 
-    targets = {
-        t.strip() for t in os.environ.get("TARGETS", "ads,occurrences").split(",")
-    }
+    # the ad mosaics are made by the exportation (s02_exportation) and run_ads_by_ids:
+    # TARGETS=ads,occurrences only for a catch-up of the ads
+    targets = {t.strip() for t in os.environ.get("TARGETS", "occurrences").split(",")}
     asyncio.run(run(filters_from_env(), targets))

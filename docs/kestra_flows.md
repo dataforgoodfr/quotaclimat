@@ -38,9 +38,11 @@ Each flow has its own diagram. Read it top to bottom: every horizontal lane is o
 | [`metabase-sync`](#metabase-sync) | `quotaclimat` | `main_quotaclimat_metabasesync.yaml` | `main-pipeline` step 9, or by hand |
 | [`dbt`](#dbt) | `quotaclimat` | `main_quotaclimat_dbt.yaml` | step 4 of `barometre` and `barometre-catchup`, `dbt-analytics` |
 | [`dbt-analytics`](#dbt-analytics) | `quotaclimat` | `main_quotaclimat_dbtanalytics.yaml` | by hand |
+| [`export-report-data`](#export-report-data) | `quotaclimat` | `main_quotaclimat_exportreportdata.yaml` | by hand |
 | [`barometre-catchup`](#barometre-catchup) | `quotaclimat` | `main_quotaclimat_barometrecatchup.yaml` | cron 03:00 |
 | [`barometre-i18n`](#barometre-i18n) | `quotaclimat` | `main_quotaclimat_barometrei18n.yaml` | cron 04:07 |
 | [`pulsar-themes`](#pulsar-themes) | `rrs` | `main_rrs_pulsarthemes.yml` | cron 00:30 |
+| [`pipeline`](#corlab-pipeline) | `corlab` | `main_corlab_pipeline.yaml` | by hand (no schedule) |
 
 All times are Europe/Paris. Dev flows are covered [at the end](#dev-flows).
 
@@ -131,12 +133,12 @@ The RRS subflows receive no dates: `rrs-climate` resumes from what is already in
 
 Interactive version: [`diagrams/flows/barometre.html`](diagrams/flows/barometre.html).
 
-The main OME pipeline for France (`COUNTRY=fra`): it fetches yesterday's TV/radio transcripts, finds environmental keywords, screens the matching chunks for misinformation and rebuilds the dbt models used by Metabase. Inputs: `days_back` (default 1) and `start_date` (default now).
+The main OME pipeline for France (`COUNTRY=fra`): it fetches yesterday's TV/radio transcripts, finds environmental keywords, screens the matching chunks for misinformation and rebuilds the dbt models used by Metabase. Inputs: `days_back` (default 1), `start_date` (default now), `api_data_overwrite` and `label_misinformation_overwrite` (booleans, both true by default, so the scheduled runs keep overwriting).
 
 ### 1. `ingest_data_to_s3`: Mediatree API to S3
 
 - **Runs:** `quotaclimat/data_processing/mediatree/s3/api_to_s3.py` in `quotaclimat_base`.
-- **What happens:** for each day of the window and each French channel, the job takes the program grid (`program_metadata`), calls the Mediatree subtitle API once per program slot (`type_sub=s2t`, up to 10 requests in parallel with `aiohttp`) and turns the responses into a dataframe of 2-minute transcript chunks. Each channel/day is written as gzip parquet to the `mediatree` bucket under `year=/month=/day=/channel=` (France has no `country=` prefix, for legacy reasons). `API_DATA_OVERWRITE=1` makes the job fetch again and overwrite a channel/day that already exists, because the Mediatree API is not always stable from one call to the next. A Ray runtime and a health-check server are started alongside.
+- **What happens:** for each day of the window and each French channel, the job takes the program grid (`program_metadata`), calls the Mediatree subtitle API once per program slot (`type_sub=s2t`, up to 10 requests in parallel with `aiohttp`) and turns the responses into a dataframe of 2-minute transcript chunks. Each channel/day is written as gzip parquet to the `mediatree` bucket under `year=/month=/day=/channel=` (France has no `country=` prefix, for legacy reasons). `API_DATA_OVERWRITE=1` (input `api_data_overwrite`, default true) makes the job fetch again and overwrite a channel/day that already exists, because the Mediatree API is not always stable from one call to the next; the variable is empty, not `0`, when the input is off, since the job tests `bool(env)`. A Ray runtime and a health-check server are started alongside.
 - **Technologies:** Mediatree API, `aiohttp`, Ray + Modin, pandas/pyarrow parquet, `boto3` to Scaleway S3, Sentry cron monitor `api-to-s3`. The task sets `SENTRY_DSN`, `SENTRY_LOGGING=true` and `SERVICE_NAME=api-to-s3`, so its logs and errors reach GlitchTip tagged with the service and the country.
 - **Reads:** Mediatree API (`MEDIATREE_USER`/`MEDIATREE_PASSWORD`). **Writes:** S3 `mediatree`.
 
@@ -150,7 +152,7 @@ The main OME pipeline for France (`COUNTRY=fra`): it fetches yesterday's TV/radi
 ### 3. `detect_misinformation`: LLM screening
 
 - **Runs:** `python /app/main.py` in the `label-misinformation` image, built from the [climateguard](https://github.com/dataforgoodfr/climateguard) repo (code not in this repo).
-- **What happens:** the job reads the chunks with climate keywords from `barometre.keywords` (with the read-only user) over `days_back + 1` days, and asks Mistral (`LLM_PROVIDER=mistral`, `MODEL_NAME=mistral-small-2603`) for a binary misinformation verdict with a short reasoning. The chunks of a channel are sent concurrently, at most `LLM_CONCURRENCY=10` requests at a time; a failing chunk gets score 0 and is dropped. `MIN_MISINFORMATION_SCORE` does not apply to this prompt. Chunks classified as misinformation get their audio fetched from Mediatree (`/api/export/single`) and re-transcribed with Whisper, then are saved to the `climateguard` bucket (`label-misinformation-input/`). The job then calls Label Studio's storage sync, so they appear as tasks in project 6 (S3 storage id 4) for annotators. `LABEL_MISINFORMATION_OVERWRITE=1` reprocesses the window.
+- **What happens:** the job reads the chunks with climate keywords from `barometre.keywords` (with the read-only user) over `days_back + 1` days, and asks Mistral (`LLM_PROVIDER=mistral`, `MODEL_NAME=mistral-small-2603`) for a binary misinformation verdict with a short reasoning. The chunks of a channel are sent concurrently, at most `LLM_CONCURRENCY=10` requests at a time; a failing chunk gets score 0 and is dropped. `MIN_MISINFORMATION_SCORE` does not apply to this prompt. Chunks classified as misinformation get their audio fetched from Mediatree (`/api/export/single`) and re-transcribed with Whisper, then are saved to the `climateguard` bucket (`label-misinformation-input/`). The job then calls Label Studio's storage sync, so they appear as tasks in project 6 (S3 storage id 4) for annotators. `LABEL_MISINFORMATION_OVERWRITE=1` (input `label_misinformation_overwrite`, default true) reprocesses the window.
 - **Technologies:** Mistral API (`mistral-small-2603`), OpenAI API (Whisper), Scaleway S3, Label Studio API. The task passes `SENTRY_DSN`, `SENTRY_LOGGING` and `SERVICE_NAME=detect-misinformation`, but the external image decides whether it uses them.
 - **Reads:** `barometre.keywords`, Mediatree export API. **Writes:** S3 `climateguard`, Label Studio project 6.
 
@@ -202,6 +204,20 @@ Quick rebuild, by hand, of the tables read by the Metabase questions, for instan
 
 It runs the `quotaclimat_base:latest` image, so the code must be merged and deployed first. Started during a `barometre` or `barometre-catchup` dbt run, its dbt step waits for the end of that run.
 
+## export-report-data
+
+Exports the data of a report to Google Sheets, by hand: runs the SQL queries `<tab>_sheet.sql` of the report folder `decisions/rapports/<AAAA-MM>-<sujet>/queries/` and writes each one to the tab `<tab>` of the Google Sheet named like the report (the other queries are not exported). No configuration file: naming conventions and procedure, in French, in [`decisions/rapports/export_report_data.md`](../decisions/rapports/export_report_data.md). One `io.kestra.plugin.docker.Run` task: `python -m quotaclimat.reports.export_report_data` in the `quotaclimat_base` image, so the report's queries must be merged to `main` first. Windmill copy: `f/quotaclimat/export_report_data`. (No diagram yet.)
+
+| Input | Default | Effect |
+|---|---|---|
+| `report` | (required) | Folder of the report in `decisions/rapports/`, chosen in a dropdown (`SELECT` in Kestra, `enum` in Windmill) listing the reports having `_sheet` queries: a new report is added to both copies, `test_flows_offer_every_report_in_their_dropdown` fails otherwise. Passed to the job in `REPORT_ID` (never in the command line), which checks it again |
+| `apply` | `true` | `false` (`--check`) runs the queries and checks the spreadsheets without writing anything |
+
+- **What happens:** the job finds the spreadsheet named like the report in the folder `Rapports` (`REPORTS_DRIVE_FOLDER_NAME` to change it) of the shared Drive folder `EXTERNAL_SOURCES_DRIVE_FOLDER` (the folder of the reference data, `my_dbt_project/external_sources.yml`), and refuses it when it is readable without credentials (`ensure_not_public`, `quotaclimat/utils/google_sheets.py`, shared with the dbt reference data import). Then it runs the `_sheet` queries, each in a read-only transaction through a server-side cursor (a single `SELECT` per file, checked before), and replaces all its tabs in one `spreadsheets.batchUpdate` (all or nothing): values cleared then written from row 1, headers included, only in the columns of the result (8 columns: `A:H`; a chart or notes on their right stay as they are), formats and charts kept, missing tabs created. Charts are never edited: a chart whose range is open-ended (`A1:E`) follows the number of rows. The tab `_export` gets the date of the export (Europe/Paris), the report, the pipeline version and the row count of each tab. A failing query leaves the spreadsheet untouched and fails the run. In Windmill, a successful run's result is an HTML link to the spreadsheet (opened in a new tab) with the row count of each tab (`::windmill-result::` line read by `f/shared/docker_run`, see `docs/windmill_flows.md`); Kestra only shows the logs.
+- **Logs:** only names (report, spreadsheet, tab, query file) and row counts. The results are unpublished monitoring data: no row is logged, errors are reduced to their type, SQLSTATE or HTTP status (Postgres and Google error messages can quote values), and Sentry is not initialized.
+- **Technologies:** Postgres (`psycopg2`), Google Drive and Sheets APIs with the editor service account `GOOGLE_SHEETS_EDITOR_SERVICE_ACCOUNT_JSON`, shared as editor on the folder `Rapports` only.
+- **Reads:** `barometre` (any table its queries read), as `rrs-read-prod` (secrets `RRS_BAROMETRE_READ_USER`, `RRS_BAROMETRE_READ_PASSWORD`, `readonly` privilege). **Writes:** the tabs of the report's Google Sheets.
+
 ## extended-perimeter
 
 ![extended-perimeter](images/flows/extended-perimeter.png)
@@ -217,6 +233,20 @@ The same four steps and the same code as [`barometre`](#barometre), run for the 
 | `detect_misinformation` | `misinformation-extended-perimeter-prod` bucket, Label Studio project 24 (S3 storage id 18), looks back `days_back` days (not `+1`). |
 | `dbt_run_transformations` | `EXTENDED_PERIMETER=true`: Label Studio ingestion only keeps project 24 (`configs.py`), and dbt grants `select` only to `rrs-read-prod`. No `EXTERNAL_SOURCES_DRIVE_FOLDER`, so the Google Sheets download is skipped. |
 | `curated_and_metabase_docs` | Not run: the `curated` schema is only built on `barometre`. |
+
+## corlab-pipeline
+
+(No diagram yet.)
+
+The same four steps and the same code as [`barometre`](#barometre), run for the Corlab radios: the 11 channels of `CORLAB` (`radio-kreiz-breizh`, `radio-laser`, `radio-parole-de-vie`, `radio-tregor-goelo`, `timbrefm`, `transistoch`, `euradio`, `jadefm`, `jetfm`, `fidelite`, `radio-campus-angers`, with their own program grid), with `COUNTRY=clb` and `CORLAB_PERIMETER=true`, in the Postgres database deployed by `corlab/` (database `barometre`, port 6436, redirected by the firewall to the 5432 of the server). Windmill: `f/corlab/pipeline`. No schedule: run it by hand. Inputs: `days_back` (default 1), `start_date` (default now), and `label_studio_project` (default 25) / `label_studio_project_id` (default 19), the Corlab Label Studio project and its Cloud Storage, and `api_data_overwrite` / `label_misinformation_overwrite` (both default true, as in `barometre`). A failed step posts to Mattermost (`errors:` block, `failure_module` in Windmill). Differences from `barometre`:
+
+| Step | Difference |
+|---|---|
+| `ingest_data_to_s3` | Bucket `mediatree-corlab-prod`, written with `CORLAB_SCW_ACCESS`/`CORLAB_SCW_SECRET`. Objects get a `country=corlab/` prefix. |
+| `detect_keywords` | Writes to the Corlab Postgres (`CORLAB_PG_HOST`, port 6436) with `CORLAB_PG_USER`, the owner of the database, because `alembic upgrade head` needs DDL rights. `CORLAB_PERIMETER=true` loads only the Corlab program grid into `program_metadata`. |
+| `detect_misinformation` | `misinformation-corlab-prod` bucket, Mistral (`mistral-small-2603`, `MISTRAL_API_KEY`) as in `barometre`, reads the Label Studio database with the same read user, looks back `days_back` days (not `+1`). |
+| `dbt_run_transformations` | `CORLAB_PERIMETER=true`: Label Studio ingestion reads only the Corlab project (id 25, `db_config_corlab_perimeter`; the other countries' annotations stay out), and dbt grants `select` to the prod roles (`rrs-read-dev`, `rrs-read-prod`, `climateguard-reader-user`, `metabase-analytics-prod`). No `EXTERNAL_SOURCES_DRIVE_FOLDER`, so the Google Sheets download is skipped. |
+| `curated_and_metabase_docs` | Not run. |
 
 ## rrs-climate
 

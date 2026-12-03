@@ -1,0 +1,86 @@
+summary: quotaclimat/thematic_articles_flow
+description: |-
+  Creates a light thematic table from print_media_db.public.factiva_articles and s3 in schema thematic_extracts.
+value:
+  modules:
+  - id: export_report_data
+    summary: export report data
+    value:
+      type: script
+      path: f/shared/docker_run
+      input_transforms:
+        image:
+          type: static
+          value: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
+        entrypoint:
+          type: javascript
+          expr: '["/bin/sh", "-c", `python -m quotaclimat/data_processing/thematic_extracts/thematic_articles.py`]'
+        env:
+          type: javascript
+          expr: |-
+            ({
+              "DRY_RUN": flow_input.dry_run,
+              "MODE": flow_input.mode,
+              "THEMATIC": flow_input.thematic,
+              "COUNTRY": flow_input.country,
+              "LOGLEVEL": "INFO",
+              "POSTGRES_DB": "barometre",
+              "POSTGRES_PORT": 22737
+            })
+        secret_env:
+          type: static
+          value:
+            POSTGRES_USER: f/secrets/POSTGRES_USER
+            POSTGRES_HOST: f/secrets/POSTGRES_HOST
+            POSTGRES_PASSWORD: f/secrets/POSTGRES_PASSWORD
+
+        registry:
+          type: static
+          value: rg.fr-par.scw.cloud/namespace-barometre
+        registry_password_secret:
+          type: static
+          value: f/secrets/SCW_SECRET
+        shm_size:
+          type: static
+          value: 64m
+        stdout_logs:
+          type: static
+          value: true
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  order:
+  - dry_run
+  - mode
+  - thematic
+  - country
+  properties:
+    dry_run:
+      type: string
+      description: Whether to run the flow in dry-run mode. If true, the flow will not write any data to the database or S3.
+      enum:
+      - true
+      - false
+    mode:
+      type: string
+      description: new creates a new table, resume appends new period or days if later end_date and reset clears table and starts over.
+      default: new
+      enum:
+      - new
+      - resume
+      - reset
+    thematic:
+      type: string
+      description: entry in yaml job config file.
+    country:
+      type: string
+      description: country to extract from.
+      enum:
+      - france
+      - belgiumfr
+      - belgiumnl
+  required:
+  - dry_run
+  - mode
+  - thematic
+  - country

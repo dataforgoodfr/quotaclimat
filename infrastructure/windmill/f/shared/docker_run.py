@@ -26,6 +26,9 @@ API = "/v1.41"  # Docker Engine API 1.41 (Docker 20.10+), accepted by newer daem
 # result and in the Mattermost alert, not only in the logs. Lines are cut at TAIL_LINE_CHARS characters.
 TAIL_LINES = 40
 TAIL_LINE_CHARS = 500
+# A container gives the result of the step by printing one line `::windmill-result::<JSON>` on stdout (the last
+# one wins), e.g. {"html": "..."}, rendered by Windmill. Without it, the result is {image, exit_code}.
+RESULT_MARKER = "::windmill-result::"
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -118,14 +121,21 @@ def _stream_logs(container_id, stdout_logs):
     """Prints the container's output as it comes and returns its last lines. Without a TTY, Docker multiplexes
     stdout and stderr: each frame starts with 8 bytes, the stream (1 stdout, 2 stderr) then the size of the frame.
     The returned tail holds both streams, stdout included when stdout_logs is false (the pipeline logs its errors
-    to stdout)."""
+    to stdout). Also returns the result printed on stdout after RESULT_MARKER, or None."""
     query = urllib.parse.urlencode({"follow": 1, "stdout": 1, "stderr": 1})
     resp = _request("GET", f"/containers/{container_id}/logs?{query}", stream=True)
     pending = {1: b"", 2: b""}
     tail = collections.deque(maxlen=TAIL_LINES)
+    result = None
 
     def emit(kind, raw):
+        nonlocal result
         line = raw.decode(errors="replace")
+        if kind == 1 and line.startswith(RESULT_MARKER):
+            try:
+                result = json.loads(line[len(RESULT_MARKER) :])
+            except ValueError:
+                print(f"Ignored an invalid {RESULT_MARKER} line", file=sys.stderr, flush=True)
         tail.append(line[:TAIL_LINE_CHARS])
         if kind == 2 or stdout_logs:
             print(line, flush=True)
@@ -144,7 +154,7 @@ def _stream_logs(container_id, stdout_logs):
         if rest:
             emit(kind, rest)
     resp.close()
-    return tail
+    return tail, result
 
 
 def main(
@@ -221,7 +231,7 @@ def main(
     try:
         _request("POST", f"/containers/{container_id}/start", ok=(204, 304))
         print(f"Started {image} as {name}", flush=True)
-        tail = _stream_logs(container_id, stdout_logs)
+        tail, result = _stream_logs(container_id, stdout_logs)
         status = _request("POST", f"/containers/{container_id}/wait")["StatusCode"]
     finally:
         remove()
@@ -229,4 +239,6 @@ def main(
     if status != 0:
         output = "\n".join(tail) if tail else "(no output)"
         raise RuntimeError(f"{image} exited with code {status}. Last lines of its output:\n{output}")
+    if result is not None:
+        return result
     return {"image": image, "exit_code": status}

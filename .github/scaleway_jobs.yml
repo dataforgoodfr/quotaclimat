@@ -1,0 +1,80 @@
+# Scaleway serverless jobs updated by .github/workflows/deploy-main.yml at each deployment.
+#
+# Each job is found by its name in Scaleway (the job definition must exist: it is created by hand
+# in the console, with its resources, schedule and environment variables). The deployment only sets
+# its image, tagged with the version being deployed, and its startup command; the rest of the
+# definition is left as it is.
+#
+# - name: name of the job definition in Scaleway, unique in the organization
+# - image: quotaclimat_base or quotaclimat_with_media_tools (with ffmpeg), the only two images built
+# - startup_command: the command run in the image, one list item per argument
+#
+# To deploy a new job: create it in Scaleway, then add it here. A name not found in Scaleway (or found
+# twice) fails the deployment, after the other jobs are updated.
+region: fr-par
+
+jobs:
+  # Mediatree import
+  - name: job-mediatree
+    image: quotaclimat_base
+    startup_command: [./entrypoints/mediatree_import.sh]
+  # Same entrypoint, with UPDATE=true set in the job definition
+  - name: update-keywords
+    image: quotaclimat_base
+    startup_command: [./entrypoints/mediatree_import.sh]
+  - name: api-to-s3
+    image: quotaclimat_base
+    startup_command: [python, quotaclimat/data_processing/mediatree/s3/api_to_s3.py]
+  - name: stop-words
+    image: quotaclimat_base
+    startup_command: [./entrypoints/stop_word.sh]
+
+  # Thematic extracts
+  - name: job-thematic-keywords-generate
+    image: quotaclimat_base
+    startup_command: [python, quotaclimat/data_processing/thematic_extracts/thematic_keywords.py]
+  - name: job-thematic-articles-generate
+    image: quotaclimat_base
+    startup_command: [python, quotaclimat/data_processing/thematic_extracts/thematic_articles.py]
+
+  # Advertising
+  - name: ad-s01-run-detection
+    image: quotaclimat_with_media_tools
+    startup_command: [./entrypoints/ad_s01_run_detection.sh]
+  - name: ad-s02-run-exportation
+    image: quotaclimat_with_media_tools
+    startup_command: [./entrypoints/ad_s02_run_exportation.sh]
+  # Same entrypoint, with EXPORT_MERGED_ADS=true (and its own resources) set in the job definition
+  - name: ad-s02b-export-merged-ads
+    image: quotaclimat_with_media_tools
+    startup_command: [./entrypoints/ad_s02_run_exportation.sh]
+  - name: ad-s04e01-merge-split-ads
+    image: quotaclimat_base
+    startup_command: [./entrypoints/ad_s04e01_merge_split_ads.sh]
+  - name: ad-s04e02-manual-corrections
+    image: quotaclimat_with_media_tools
+    startup_command: [./entrypoints/ad_s04e02_manual_corrections.sh]
+  # Run by hand, SPLIT_APPLY=false (report only) unless set in the run
+  - name: ad-s04e03-split-mixed-ads
+    image: quotaclimat_with_media_tools
+    startup_command: [./entrypoints/ad_s04e03_split_mixed_ads.sh]
+  - name: ad-s05e01-brand-groups-enrichment
+    image: quotaclimat_base
+    startup_command: [./entrypoints/ad_s05e01_brand_groups_enrichment.sh]
+  - name: ad-s05e02-screenshots-enrichment
+    image: quotaclimat_with_media_tools
+    startup_command: [./entrypoints/ad_s05e02_screenshots_enrichment.sh]
+
+  # Print media
+  - name: job-factiva-stats-to-s3
+    image: quotaclimat_base
+    startup_command: [python, -m, quotaclimat.data_ingestion.factiva.factiva_to_s3.factiva_stats_to_s3]
+  - name: factiva-to-s3
+    image: quotaclimat_base
+    startup_command: [python, quotaclimat/data_ingestion/factiva/factiva_to_s3/factiva_to_s3.py]
+  - name: job-s3-factiva-to-postgre
+    image: quotaclimat_base
+    startup_command: [./entrypoints/s3_factiva_to_postgre.sh]
+  - name: job-lemonde-web
+    image: quotaclimat_base
+    startup_command: [./entrypoints/lemonde_web.sh]

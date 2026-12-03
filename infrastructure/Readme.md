@@ -23,7 +23,8 @@ infrastructure/
 ├── live/
 │   ├── terragrunt.hcl         # Root config: backend, provider, terraform_binary
 │   ├── advertising/           # Label Studio + advertising detection infra
-│   ├── barometre/             # Barometre database infra + Metabase (prod imported, dev created)
+│   ├── barometre/              # Barometre database infra
+│   ├── corlab/                # Corlab project (prod only): Scaleway project, mediatree/misinformation buckets, IAM application + API key
 │   ├── misinformation/        # Label Studio + label-misinformation job per country (climate-safeguards-<env>)
 │   ├── rrs/                   # RRS database + serverless jobs + extended perimeter (Droit à l'info)
 │   │   └── template/
@@ -217,7 +218,7 @@ make tags=sso ansible        # Redeploy Keycloak + the Metabase SSO adapter + th
 
 [Windmill](https://www.windmill.dev/docs/advanced/self_host) (Kestra alternative) runs as a server plus default, native and `dbt` workers (`compose/windmill/docker-compose.yml.j2`, role `windmill`), on its own `windmill` database on the managed Postgres. Traefik routes `WINDMILL_DOMAIN` to the server (port 8000) with automatic TLS. Set `WINDMILL_DOMAIN`, `WINDMILL_DB_USER`, `WINDMILL_DB_PASSWORD`, `WINDMILL_DB_NAME` in `.env.secrets` and `TF_VAR_postgres_password_windmill` (same value as `WINDMILL_DB_PASSWORD`) for OpenTofu. First login is `admin@windmill.dev` / `changeme`: change it right away.
 
-The Windmill copy of the Kestra flows (`windmill/`), which runs production on its schedules (the Kestra triggers are disabled), is deployed by the same role, after Windmill starts: it writes every entry of `kestra_secrets`/`kestra_secrets_dev` as the secret variable `f/secrets/<NAME>` (API, only what changed), then pushes `windmill/` with `wmill sync push`, which makes the synced Windmill folders match the repository, deletions included: create and change flows in `windmill/`, never in the Windmill UI. Each folder's access comes from its `folder.meta.yaml`: `g/Admins` admin, `g/Devs` write, `g/Operators` read-only (create these groups in the workspace first). Before the first deploy, create the workspace in the UI and an API token of a superadmin (account settings → Tokens), then set in `.env.secrets`: `WINDMILL_WORKSPACE` (the workspace **id**, e.g. `quotaclimat`) and `WINDMILL_TOKEN` (superadmin: it also writes the instance SMTP settings).
+The Windmill copy of the Kestra flows (`windmill/`), which runs production on its schedules (the Kestra triggers are disabled), is deployed by the same role, after Windmill starts: it writes every entry of `kestra_secrets`/`kestra_secrets_dev` as the secret variable `f/secrets/<NAME>` (API, only what changed) and gives `g/Devs` read access to `f/secrets` (a flow started by hand reads its secrets as the person who starts it), then pushes `windmill/` with `wmill sync push`, which makes the synced Windmill folders match the repository, deletions included: create and change flows in `windmill/`, never in the Windmill UI. Each folder's access comes from its `folder.meta.yaml`: `g/Admins` admin, `g/Devs` write, `g/Operators` read-only (create these groups in the workspace first). Before the first deploy, create the workspace in the UI and an API token of a superadmin (account settings → Tokens), then set in `.env.secrets`: `WINDMILL_WORKSPACE` (the workspace **id**, e.g. `quotaclimat`) and `WINDMILL_TOKEN` (superadmin: it also writes the instance SMTP settings).
 
 Invitation emails go through the same Brevo account as GlitchTip (`BREVO_SMTP_LOGIN`, `BREVO_SMTP_KEY`, `BREVO_SMTP_HOST`): the role writes them as the `smtp_settings` instance setting (`ansible/roles/windmill/tasks/smtp.yml`, same fields as Instance settings → SMTP in the UI, port left to Windmill's default), with `WINDMILL_FROM_EMAIL` as sender (default `windmill@quotaclimat.org`, on the domain verified in Brevo). Skipped when `BREVO_SMTP_LOGIN`/`BREVO_SMTP_KEY` are empty. Windmill masks the stored password, so the setting is rewritten only when another field changes: after changing only `BREVO_SMTP_KEY`, run `WINDMILL_SMTP_FORCE=true make tags=windmill ansible` (or update it in the UI). The workers mount the Docker socket to run the flows' containers, like Kestra. Details (conversion from Kestra, container runner, dbt worker, adding a flow or a secret): [`docs/windmill_flows.md`](../docs/windmill_flows.md).
 
@@ -323,6 +324,18 @@ The `barometre-i18n` flow runs the misinformation job for every country on the V
 
 Build it once with `jq -n -c --arg ...` (so values are escaped), store it as one entry in the `Quotaclimat - Orchestrator/` collection, then `make sync-secrets` and `make tags=kestra ansible`. Check each code with `echo "$I18N_COUNTRY_SECRETS" | jq -e '.bel.bucket_access'` before deploying. Adding a country adds one key here, no playbook change. The key is already declared in `kestra_secrets` (`ansible/playbook.yml`); add `export I18N_COUNTRY_SECRETS=` to `.env.secrets.dist`.
 
+### Report export secrets (`export_report_data`)
+
+The flow `export_report_data` (`docs/kestra_flows.md`, "export-report-data") writes the data of a report to Google Sheets. It finds the spreadsheets by name in the folder `Rapports` (name hard-coded, `REPORTS_DRIVE_FOLDER_NAME` to change it) of the shared Drive folder `EXTERNAL_SOURCES_DRIVE_FOLDER`, the secret already used by the dbt reference data import: no folder id of its own. Besides secrets already provisioned (`EXTERNAL_SOURCES_DRIVE_FOLDER`, `POSTGRES_HOST`, `RRS_BAROMETRE_READ_USER`, `RRS_BAROMETRE_READ_PASSWORD`, `SCW_SECRET`), it needs one Kestra (and Windmill) secret, declared in `kestra_secrets` (`ansible/playbook.yml`):
+
+| Secret | Value |
+|---|---|
+| `GOOGLE_SHEETS_EDITOR_SERVICE_ACCOUNT_JSON` | JSON key (one line) of the Google service account that writes to Google Sheets, the one already used by the advertising jobs (`e01_brand_groups`, `e02_manual_corrections`). The folder `Rapports` is shared with it as **editor** (it must see the folder to find it, and write its spreadsheets); never the whole shared folder |
+
+Store it in the `Quotaclimat - Orchestrator/` collection, add `export GOOGLE_SHEETS_EDITOR_SERVICE_ACCOUNT_JSON=` to `.env.secrets.dist`, then `make sync-secrets`, `make tags=windmill ansible` and `make tags=kestra ansible`.
+
+The database user is `rrs-read-<env>` (`readonly` privilege, `live/barometre/template/database.tf`), shared with RRS; the job also runs every query in a read-only transaction. A dedicated readonly user (e.g. `report-export-<env>`, added to `readonly_users` in `grants.tf` and to the dbt grants) would separate the two uses if needed.
+
 ## RRS: extended perimeter (Droit à l'info)
 
 On top of the regular `rrs` database, jobs and registry, the `rrs` target provisions a second, isolated set of resources for the "Droit à l'info" extended France perimeter (see the root [README's "Extended perimeter (Droit à l'info)" section](../README.md#extended-perimeter-droit-à-linfo) for the application-level `EXTENDED_PERIMETER` behaviour):
@@ -376,6 +389,19 @@ htpasswd -nB admin | sed -e 's/\$/\$\$/g'
 ## Resource inventory
 
 Every target below is deployed once per environment (`dev`/`prod`) from its `template/`, except `orchestrator` which is a single shared instance (`prod` only — `orchestrator/dev` has no `terragrunt.hcl`). List `make env=<env> target=<target> tg-state-list` for the authoritative, live state.
+
+### `corlab` (`live/corlab/template/`)
+`prod` only (`live/corlab/prod/`, no `dev`). Deploy: `make env=prod target=corlab tg-init`, `tg-plan`, `tg-apply`. The access and secret keys are read with `make env=prod target=corlab tg-output name=access_key` and `name=secret_key`, and go into `.env.secrets` as `CORLAB_SCW_ACCESS` / `CORLAB_SCW_SECRET` (read by the `corlab/pipeline` flow, see `docs/windmill_flows.md`). The server (PostgreSQL, Metabase) is deployed by `corlab/` (Ansible), not here.
+
+| Resource | Address | Purpose |
+|---|---|---|
+| Scaleway Project | `scaleway_account_project.project` | Separate project named `corlab` |
+| Time sleep | `time_sleep.wait_for_project` | Waits for the project to propagate (Scaleway returns 403 right after its creation) |
+| Object Storage bucket | `scaleway_object_bucket.mediatree` | `mediatree-corlab-prod` (fr-par), Mediatree transcripts |
+| Object Storage bucket | `scaleway_object_bucket.misinformation` | `misinformation-corlab-prod` (fr-par), misinformation extracts |
+| IAM Application | `scaleway_iam_application.corlab` | App identity of the pipeline |
+| IAM Policy | `scaleway_iam_policy.corlab` | Object Storage read/write/delete and bucket read, scoped to the `corlab` project (which holds only these two buckets) |
+| IAM API key | `scaleway_iam_api_key.corlab` | Access/secret key pair for the two buckets (outputs `access_key`, `secret_key`) |
 
 ### `advertising` (`live/advertising/template/`)
 | Resource | Address | Purpose |

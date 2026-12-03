@@ -261,6 +261,19 @@ _STEP2_MERGE_RULES: dict[str, str] = {
 }
 _DEFAULT_STEP2_MERGE_RULES = _STEP2_MERGE_RULES["insecurity"]
 
+# purchase_power_macro shares every clustering prompt of purchase_power (micro): the split
+# between the two is made by the misinformation definition, not by the clustering prompts.
+for _prompts in (
+    _SYSTEM_PROMPTS,
+    _DOMAIN_LABELS,
+    _DOMAIN_EXAMPLES,
+    _RELEVANCE_CRITERIA,
+    _STEP1_EXTRA_RULES,
+    _STEP2_MERGE_INSTRUCTIONS,
+    _STEP2_MERGE_RULES,
+):
+    _prompts["purchase_power_macro"] = _prompts["purchase_power"]
+
 
 def _step2_prompt(label_list: list[str], subject: str = "climate") -> str:
     domain = _DOMAIN_LABELS.get(subject, subject)

@@ -7,6 +7,10 @@ step, each with its own entry point:
   (`entrypoints/ad_s04e01_merge_split_ads.sh`).
 - `e02_manual_corrections`: corrections listed by humans in a Google Sheet, for instance after a check of the
   screenshots (`entrypoints/ad_s04e02_manual_corrections.sh`).
+- `e03_split_mixed_ads`: split of the ads whose occurrences are several different spots, or whose saved video is
+  another spot, told apart by the mosaics and transcripts of representatives of each channel and week; the old ad is
+  soft deleted, each spot gets a new ad with its own video and fingerprints
+  (`entrypoints/ad_s04e03_split_mixed_ads.sh`, see [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md)).
 
 Their place among the advertising jobs is drawn in `docs/diagrams/advertising/`: `chaine_publicite.html` (run
 order), `vie_pub_fusionnee.html` (how a merged ad gets its classification) and `corrections_manuelles.html` (flows
@@ -328,6 +332,12 @@ of each piece, so a piece holding fingerprints copied by a fusion gives only one
 | `GOOGLE_SHEETS_EDITOR_SERVICE_ACCOUNT_JSON` | none | JSON key of the service account that writes to Google Sheets |
 | `POSTGRES_*` | | database |
 | `BUCKET`, `BUCKET_SECRET`, `ADVERTISING_BUCKET_NAME`, `MEDIATREE_BUCKET_NAME` | | buckets of the videos (new ads) |
+
+## e03_split_mixed_ads
+
+See [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md). The soft deletion of the old ad is the one of
+the `fusion` above (every step skips it), without a single target: `replaced_by_ad_id` is set only when the ad
+is split into one new ad, and `prediction` lists the new ads in a `split_mixed_ad` entry.
 
 ## duplicate_ads (exploration)
 

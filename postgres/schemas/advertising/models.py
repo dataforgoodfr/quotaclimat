@@ -190,5 +190,11 @@ class Ad_Screenshot(AdvertisingBase):
     nb_frames = Column(Integer, nullable=True)
     # free context: missing archives, error message...
     details = Column(JSON, nullable=True)
+    # What is said during the broadcast (occurrence only), by the speech-to-text model, written by the split of
+    # the mixed ads (s04_consolidation/e03_split_mixed_ads); "" for a silent broadcast, NULL when not transcribed.
+    # Kept when the screenshots job writes the row again.
+    transcript = Column(Text, nullable=True)
+    # {"model": ..., "at": ..., "silent": bool}
+    transcript_details = Column(JSON, nullable=True)
     created_at = Column(DateTime(), nullable=False, server_default=func.now())
     updated_at = Column(DateTime(), nullable=False, server_default=func.now())

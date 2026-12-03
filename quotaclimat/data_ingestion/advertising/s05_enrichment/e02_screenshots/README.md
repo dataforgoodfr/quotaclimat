@@ -73,6 +73,7 @@ One row per ad or occurrence in `advertising.ad_screenshot`:
 | `image_url` | public URL of the mosaic (when `done`) |
 | `frame_offsets_sec`, `nb_frames` | offsets of the frames from the start of the ad, number of frames found |
 | `details` | margin of the ad video, missing archives, error message |
+| `transcript`, `transcript_details` | what is said during the broadcast (occurrence), by the speech-to-text model, and its model and date: written by `s04_consolidation/e03_split_mixed_ads` for the occurrences it checks; kept when this job writes the row again |
 
 Readable by Metabase (`metabase-analytics-<env>`) and `rrs-read-<env>` thanks to the default privileges of the
 database admin, set by `terraform_data.readonly_default_privileges` (`infrastructure/live/barometre/template/grants.tf`):

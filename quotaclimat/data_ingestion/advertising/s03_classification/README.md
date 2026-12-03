@@ -69,36 +69,6 @@ Per-run options, to pass on the command line (e.g. `LIMIT=5 poetry run python -m
 
 The sector taxonomy and the brand dictionary are kept in the Google Sheet and snapshotted locally. How to sync them, and how to apply a dictionary change to past ads: [sector_and_brand/README.md](sector_and_brand/README.md#reference-data).
 
-## Evaluation on annotated ads
-
-To measure a change of the classification (prompt, schema, dictionary) on ads already annotated, without touching their classification: copy them into a separate database, run the stages on it, then compare with the annotations (`evaluation/`).
-
-1. `python -m quotaclimat.data_ingestion.advertising.s03_classification.evaluation.copy_annotated_ads <annotations.xlsx>` copies the ads of a review export (column `ad_id`) and their occurrences from `barometre` (`--source`) into `barometre_eval` (`--copy`, a name ending with `_eval`: its advertising tables are emptied first), on the server of `POSTGRES_*`. The copy is created from the code's models; each ad is copied as the detection writes it, not classified and not deleted, with its transcript, so that only the classification runs again. Running it again resets the copy.
-2. Run `e1_classify_ad`, `e3_dict_match` and `e4_classify_subcat` with `POSTGRES_DB=barometre_eval` and `CLASSIFICATION_START_DATE` at the first occurrence (logged by step 1), both set in the command: `.advertising.env` doesn't override a variable already set. Not `e5_canonicalise_brand`: it publishes its audits to the shared review sheet, and the brands are compared as keys anyway.
-3. `python -m quotaclimat.data_ingestion.advertising.s03_classification.evaluation.compare_annotations <annotations.xlsx>` writes `<annotations>_comparison.xlsx`: for each field, the annotator's answer (`_submitted`), the old one the annotator was shown (`_suggested`) and the new one (`_new`). Tabs: the agreement of the old and new answers with the annotators (the content type on every clip, the other fields only on the clips the annotator and that answer both call `AD`: a clip an answer calls a sponsorship counts against it on the content type only, so each answer is scored on its own number of ads), the brand and sector outcomes (made up, missed, same, close spelling, different) on these clips, the status of the new run (an ad it didn't classify is left out), and the ads one by one. Brands are compared through the brand dictionary (a name or an alias of a dictionary brand is that brand); a brand that starts or ends the other (`Fortuneo` / `Fortuneo Banque`) or differs by a few letters (`Babel` / `Babbel`) is a close spelling, counted apart from "same".
-
-To compare two settings (thinking or not, two prompts), copy the ads into one database per setting (`--copy barometre_nothink_eval`...), run the stages on each with its settings (`VLM_ENABLE_THINKING=0 VLM_TEMPERATURE=0`), and compare each one (`--copy`, `--output`). None of the runs is the answer the annotators were shown, so their comparison with each other is fair.
-
-To compare with Claude (temporary test), run `evaluation/claude_classify_ad.py` instead of `e1_classify_ad` on a copy: it sends each video as `FRAMES` frames sampled evenly (default 60, whatever the clip's length, where the vLLM endpoint gets 2 per second between 4 and 62) with the transcript, the same prompt and schema, and writes the answers like `e1_classify_ad`; then run `e3`, `e4` and the comparison as usual. It needs `anthropic` (declared in the `rrs` group) and `ANTHROPIC_API_KEY`, and refuses any database not named `*_eval`. `e4_classify_subcat` still runs on the vLLM endpoint.
-
-To build a gold set from a review export, use `evaluation/gold_annotations.py`. It checks the annotators' answers against two runs that never saw the old answers: Claude, and a vLLM run on another copy (by default `barometre_claude_eval` and `barometre_q38_new_32f_eval`). It covers the content type, brand, sector and sub-category, under the current rules of the prompt.
-
-1. `python -m quotaclimat.data_ingestion.advertising.s03_classification.evaluation.gold_annotations review <annotations.xlsx>` writes `<annotations>_gold_review.xlsx`: one row per ad.
-   - When the annotator agrees with at least one run, their answer is kept.
-   - Otherwise the field goes to review, pre-filled when the two runs agree with each other.
-   - A sub-category goes to review with its sector.
-   - A brand only spelled close to a run's goes to review, so the reviewer picks the spelling.
-   - When both runs answer that the brand is `NOT_IDENTIFIABLE`, brand, sector and sub-category are empty whatever the annotator says, and `finalize` also empties product/general and the product name.
-   - When the type isn't `AD`, sector and sub-category are empty, however they were decided on their own (an annotator sometimes gave a sector to a sponsorship, and a run calling it `AD` agreed): all of them when the type is decided without review; when the reviewer sets the type, only those decided without review (`finalize` reports a sector the reviewer kept with a type other than `AD`). `finalize` applies it to a sheet built before this rule too.
-   - An answer from another prompt than the run's (left by an earlier run on the copy) counts as no answer, and Claude gives no sub-category.
-   - The ads to review come first, with a link to their screenshot mosaic (`advertising.ad_screenshot` of `--source`, `barometre` by default), a link to their video (valid 7 days), the transcript and the on-screen text. The `instructions` tab sums up the rules.
-2. A person reviews those rows: checks or fills the gold cells, gives the reason when the gold differs from the annotator, and writes their initials in `done`. When the video links have expired, `python -m ...evaluation.gold_annotations links <review.xlsx>` writes fresh ones, valid 7 days, into a copy (`<review>_links.xlsx`), with the entries, dropdowns and formatting kept.
-3. `python -m ...evaluation.gold_annotations finalize <annotations>_gold_review.xlsx <annotations.xlsx>` checks the review: every row reviewed, known codes, a sub-category of the gold sector, no sector outside `AD`. It then writes `<annotations>_gold.xlsx` in the format of the export: the gold answer as `_submitted`, the annotator's as `_annotator`, and how it was decided as `_gold_source`. `compare_annotations` then compares a run with the gold set like with the export. The product/general answer (`ad_type`) isn't reviewed: it stays the annotator's.
-
-The gold set is partly made of the answers of the two runs: comparing one of these runs with it favours that run.
-
-The annotators corrected the old answers they were shown, so their agreement leans towards the old ones on ambiguous ads. The model samples at a temperature of 1: two runs differ, and a difference of a few points on a few hundred ads isn't meaningful.
-
 ## Model endpoints
 
 All three endpoints are OpenAI-compatible: their URL includes the `/v1` suffix (e.g. `https://endpoint.example.com/v1`), as the `openai` SDK appends `/chat/completions` or `/audio/transcriptions` to it.

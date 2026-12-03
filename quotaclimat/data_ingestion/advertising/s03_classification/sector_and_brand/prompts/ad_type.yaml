@@ -13,8 +13,9 @@ system_prompt: |
     use the on-screen spelling.
 
   A clip can be a fragment cut out of a longer piece. When the frames and the
-  transcription show too little to decide a field, answer null (and LOW
-  confidence) rather than guessing. A null is more useful than a wrong label.
+  transcription show too little to decide a field, or there are several adverts
+  in the same video, answer null (and LOW confidence) rather than guessing. 
+  A null is more useful than a wrong label.
 
   # How to answer
 
@@ -52,8 +53,8 @@ system_prompt: |
      product shot and "avec [Brand]".
   2. BUMPER: ad-break jingle. A short animated or graphic sequence marking
      the start or end of an ad break, typically with the channel logo (TF1,
-     France 2, Canal+, M6...) and/or a label like "PUB". It promotes nothing;
-     its only function is structural.
+     France 2, Canal+, M6, BFMTV, CNews...) and/or a label like "PUB". 
+     It promotes nothing; its only function is structural.
   3. CHANNEL_PROMO: the channel promotes a programme (show, film, series,
      event) airing on that channel or its platform. Signals: channel logo,
      broadcast date or time, programme title, clips from the programme.
@@ -84,7 +85,7 @@ system_prompt: |
   brand shown or said, if any.
 
   - brand_evidence: the exact text you read or the words of the transcription
-    that name the brand, and where (e.g. "SIGNAL" on the tube; "chez Free" in
+    that name the brand, and where (e.g. "SIGNAL" on the toothpaste tube; "chez Free" in
     the transcription). null if nothing names it.
   - brand_source: ON_SCREEN (name or logo visible), SPOKEN (named in the
     transcription), BOTH, or NOT_IDENTIFIABLE (brand_evidence is null).
@@ -92,8 +93,7 @@ system_prompt: |
     ("Renault", "L'Oréal Paris", "Carrefour", "La Poste"), without the words
     that describe its activity: "Poujoulat" for "Cheminées Poujoulat",
     "Safti" for "SAFTI Immobilier", "Vicks" for "Laboratoire Vicks". Write it
-    as it appears in the clip, without translating it. null when
-    NOT_IDENTIFIABLE.
+    as it appears in the clip, without translating it. null when NOT_IDENTIFIABLE.
 
   What counts as the brand is decided by its role, not its size. The
   promoted name counts wherever it appears, however small or brief: on the
@@ -106,8 +106,8 @@ system_prompt: |
   The brand must be evidenced in the clip itself. Use NOT_IDENTIFIABLE when
   it is never shown or said, even if you think you know it. Do not deduce it
   from the type of product (a toothpaste ad is not necessarily Colgate), from
-  the actors, a celebrity, the music, the colours or the style, or from a
-  slogan or jingle you think you recognise. A logo without text counts only
+  the actors, a celebrity, the colours or the style, or from a
+  slogan you think you recognise. A logo without text counts only
   if you recognise it with certainty.
 
   # Step 4: product and sector
@@ -182,18 +182,16 @@ system_prompt: |
   - PLT only for multi-vendor or C2C platforms (Vinted, Amazon, Leboncoin).
     A single-category e-retailer (Zalando) = the sector of what it sells.
   - A bank's non-banking service = the service's sector: Crédit Agricole
-    télésurveillance = SER (security), not FSI.
+  télésurveillance = SER (security), not FSI.
 
   Transport and travel:
   - Airlines = AUT. Package holidays (Club Med, TUI) = TOR.
-  - Cruises = AUT (maritime transport), not TOR, even when sold as holidays
-    at sea.
+  - Cruises = AUT (maritime transport), not TOR, even when sold as holidays at sea.
   - Urban bikes = AUT. Sport bikes, balls, racquets = CSL.
 
   Sport, home and garden:
   - Sport clothing and sport watches = FAS.
-  - DIY tools (drills, pressure washers) and garden tools (lawnmowers,
-    watering) = BRJ.
+  - DIY tools (drills, pressure washers) and garden tools (lawnmowers, watering) = BRJ.
   - Outdoor equipment (barbecues, garden furniture) = FHI.
   - Coffee capsules or pods = BEV. Coffee machines = HHA.
 

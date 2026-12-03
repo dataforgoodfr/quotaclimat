@@ -152,11 +152,15 @@ Keep the Kestra flow in sync while Kestra is kept for a rollback.
 - the files of a day older than `glacier_after_days` (default 90) are moved to the `GLACIER` storage class (copy of each file onto itself, metadata kept; a file already in `GLACIER` is skipped);
 - a day older than `delete_after_days` (default 366) is deleted, every file of its folder.
 
-"Older than" is strict and counted from the date of the folder, not from the upload of the files. Only `output/` is touched. Inputs: `channels` (mediatree's folder names, comma-separated, empty for all) and `dry_run` (logs what would change). The result of the run gives the days, files and GB moved or deleted; a failed day is logged, the others go on, and the run fails at the end.
+"Older than" is strict and counted from the date of the folder, not from the upload of the files. Only `output/` is touched. Other inputs:
+
+- `channels`: mediatree's folder names, comma-separated. Default: the TV channels (`tf1,france2,fr3-idf,france3,m6,arte,bfmtv,lci,franceinfotv,itele,france24`, `france3` holding `fr3-idf` for a while); the radios are left alone. Empty for every folder. The result lists the channels processed, those without folder and the folders left alone;
+- `keep_everything_since` (default `2026-09-01`): the days from this date on are never touched, whatever their age. Temporary: to remove in a month or two (empty the default, or drop the input);
+- `dry_run`: logs what would change. The result of the run gives the days, files and GB moved or deleted; a failed day is logged, the others go on, and the run fails at the end.
 
 The advertising jobs no longer see a day in `GLACIER`: `list_available_part_starts` (`bucket_mediatree.py`) leaves its archives out, so manual corrections look for another occurrence and screenshots mark the occurrence `missing_source`.
 
-It uses its own key (`MEDIATREE_VIDEOS_RETENTION_SCW_ACCESS`/`_SECRET`, `scaleway_iam_api_key.mediatree_videos_retention_api_key` of the `barometre` target, with the Delete permission). The schedule `mediatree_bucket_retention_daily` is deployed disabled: run the flow by hand with `dry_run`, then on one channel, before setting `enabled: true`.
+It uses the bucket's key (`MEDIATREE_VIDEOS_SCW_ACCESS`/`_SECRET`, `scaleway_iam_api_key.mediatree_videos_api_key` of the `barometre` target), given the Delete permission for it. The schedule `mediatree_bucket_retention_daily` is deployed disabled: run the flow by hand with `dry_run`, then on one channel, before setting `enabled: true`.
 
 ## Running a flow by hand
 

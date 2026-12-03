@@ -139,10 +139,24 @@ def test_dry_run_changes_nothing():
 
 def test_channels_filter():
     client = FakeS3Client([key("tf1", OLD), key("sudradio", OLD)])
-    run(client, BUCKET, TODAY, 90, 366, channels=["sudradio"])
-    assert client.copies == [key("sudradio", OLD)]
-    with pytest.raises(ValueError, match="sud-radio"):
-        run(client, BUCKET, TODAY, 90, 366, channels=["sud-radio"])
+    summary = run(client, BUCKET, TODAY, 90, 366, channels=["tf1", "france3"])
+    assert client.copies == [key("tf1", OLD)]
+    assert summary.channels_processed == ["tf1"]
+    assert summary.channels_not_found == ["france3"]
+    assert summary.channels_left_alone == ["sudradio"]
+
+
+def test_keep_everything_since():
+    keep_since = date(2025, 11, 1)
+    assert action_for_day(date(2025, 11, 1), TODAY, 90, 366, keep_since) is None
+    assert action_for_day(date(2025, 10, 31), TODAY, 90, 366, keep_since) == "delete"
+    client = FakeS3Client(
+        [key("tf1", OLD), key("tf1", VERY_OLD), key("tf1", date(2025, 10, 31))]
+    )
+    summary = run(client, BUCKET, TODAY, 90, 366, keep_everything_since=keep_since)
+    assert client.copies == []
+    assert client.deleted == [key("tf1", date(2025, 10, 31))]
+    assert summary.keep_everything_since == "2025-11-01"
 
 
 def test_a_failed_day_does_not_stop_the_others():

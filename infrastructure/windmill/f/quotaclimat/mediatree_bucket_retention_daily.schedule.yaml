@@ -1,6 +1,6 @@
 summary: Mediatree bucket retention (05:17)
 description: Moves the day folders of mediatree-videos-prod older than 90 days to GLACIER and deletes
-  those older than 366 days (flow defaults). Disabled until a first run by hand (dry run, then one
+  those older than 366 days, TV channels only, nothing from 2026-09-01 on (flow defaults). Disabled until a first run by hand (dry run, then one
   channel) has been checked. Cron with seconds first, Paris time.
 args: {}
 cron_version: v2

@@ -8,12 +8,14 @@ from the upload date of its files: days copied or delivered late age like the ot
 - a day older than DELETE_AFTER_DAYS (366 by default) is deleted, every file of its folder.
 
 "Older than N days" means strictly more than N days between the day of the folder and today (UTC). Only
-the prefix output/ is touched. The files are read again from the jobs (exportation, manual corrections,
+the prefix output/ is touched, and with --channels only the listed channel folders. With
+--keep-everything-since, the days from that date on are never touched, whatever their age. The files are read again from the jobs (exportation, manual corrections,
 screenshots): a day in GLACIER is no longer available to them, as if its archives were gone.
 
 Usage:
     poetry run python -m quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_retention \
-        [--glacier-after-days 90] [--delete-after-days 366] [--channels tf1,france2] [--dry-run]
+        [--glacier-after-days 90] [--delete-after-days 366] [--channels tf1,france2] \
+        [--keep-everything-since 2026-09-01] [--dry-run]
 
 Env vars:
     BUCKET, BUCKET_SECRET      credentials (list, copy and delete objects in the bucket)
@@ -69,6 +71,10 @@ class Summary:
     today: str
     glacier_after_days: int
     delete_after_days: int
+    keep_everything_since: str | None = None
+    channels_processed: list[str] = field(default_factory=list)
+    channels_not_found: list[str] = field(default_factory=list)  # asked, no folder
+    channels_left_alone: list[str] = field(default_factory=list)  # folder, not asked
     days_moved_to_glacier: int = 0
     files_moved_to_glacier: int = 0
     gb_moved_to_glacier: float = 0.0
@@ -139,9 +145,15 @@ def day_prefix(channel: str, day: date) -> str:
 
 
 def action_for_day(
-    day: date, today: date, glacier_after_days: int, delete_after_days: int
+    day: date,
+    today: date,
+    glacier_after_days: int,
+    delete_after_days: int,
+    keep_everything_since: date | None = None,
 ) -> str | None:
-    """'delete', 'glacier' or None (too recent) for a day folder."""
+    """'delete', 'glacier' or None (too recent, or kept) for a day folder."""
+    if keep_everything_since is not None and day >= keep_everything_since:
+        return None
     age = (today - day).days
     if age > delete_after_days:
         return "delete"
@@ -227,6 +239,7 @@ def run(
     channels: list[str] | None = None,
     dry_run: bool = False,
     max_workers: int = 16,
+    keep_everything_since: date | None = None,
 ) -> Summary:
     if not 0 < glacier_after_days < delete_after_days:
         raise ValueError(
@@ -238,22 +251,34 @@ def run(
         today=today.isoformat(),
         glacier_after_days=glacier_after_days,
         delete_after_days=delete_after_days,
+        keep_everything_since=(
+            keep_everything_since.isoformat() if keep_everything_since else None
+        ),
     )
 
     bucket_channels = list_channels(client, bucket)
     if channels:
-        unknown = sorted(set(channels) - set(bucket_channels))
-        if unknown:
-            raise ValueError(
-                f"No folder in the bucket for {', '.join(unknown)}. "
-                f"Folders: {', '.join(bucket_channels)}"
+        # a listed channel without folder (e.g. not delivered anymore) is only reported, so that the list
+        # can cover every channel of a kind
+        summary.channels_not_found = sorted(set(channels) - set(bucket_channels))
+        if summary.channels_not_found:
+            logger.warning(
+                f"No folder in the bucket for {', '.join(summary.channels_not_found)}"
             )
+        summary.channels_left_alone = [c for c in bucket_channels if c not in channels]
         bucket_channels = [c for c in bucket_channels if c in channels]
+    summary.channels_processed = bucket_channels
+    logger.info(
+        f"Channels processed: {', '.join(bucket_channels)}. Left alone: "
+        f"{', '.join(summary.channels_left_alone) or 'none'}"
+    )
 
     tasks = []
     for channel in bucket_channels:
         for day in list_days(client, bucket, channel):
-            action = action_for_day(day, today, glacier_after_days, delete_after_days)
+            action = action_for_day(
+                day, today, glacier_after_days, delete_after_days, keep_everything_since
+            )
             if action:
                 tasks.append((channel, day, action))
     logger.info(
@@ -309,6 +334,12 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="Comma-separated folder names under output/ (mediatree's names, e.g. sudradio). Default: all.",
     )
+    parser.add_argument(
+        "--keep-everything-since",
+        type=date.fromisoformat,
+        default=None,
+        help="YYYY-MM-DD: the day folders from this date on are never touched. Default: none.",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -324,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
         channels=[c for c in args.channels.split(",") if c] or None,
         dry_run=args.dry_run,
         max_workers=int(os.environ.get("MAX_WORKERS", "16")),
+        keep_everything_since=args.keep_everything_since,
     )
     result = asdict(summary)
     result["errors"] = summary.errors[:50]  # every error is in the logs

@@ -56,8 +56,8 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
 )
 from quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run import (
     BUCKET_NAME,
-    save_results,
     screenshot_public_url,
+    upsert_results,
 )
 from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree import (
     get_s3_filesystem,
@@ -335,8 +335,8 @@ async def split(
             if applied.error:
                 session.rollback()
             else:
-                session.commit()
-                save_results(
+                # the mosaics of the new ads in the same transaction: a stopped job leaves all or nothing
+                upsert_results(
                     session,
                     [
                         e.screenshot
@@ -344,6 +344,7 @@ async def split(
                         if e is not None and e.screenshot
                     ],
                 )
+                session.commit()
         except Exception as e:
             session.rollback()
             logger.exception(f"Split of the ad {ad.id} failed")
@@ -442,7 +443,6 @@ async def run(config: Config) -> Report:
     transcriber = split_features.Transcriber(config.asr) if config.transcripts else None
     fs = get_s3_filesystem()
     started = time.monotonic()
-    paths: list[str] = []
     try:
         with get_db_session() as session:
             ads = candidates(session, config.selection)
@@ -480,17 +480,30 @@ async def run(config: Config) -> Report:
                     f"[{index}/{len(ads)}] {candidate.ad_id}: "
                     f"{report.ads[-1].get('decision')} -> {report.ads[-1].get('action')}"
                 )
-                paths = report.write(report_dir)
+                # after each ad: a job killed by its timeout still leaves a report in the bucket
+                await _save_report(fs, report, report_dir, config, run_id)
     finally:
-        paths = report.write(report_dir)
-        if BUCKET_NAME:
-            folder = await upload(fs, paths, BUCKET_NAME, config.report_prefix, run_id)
+        folder = await _save_report(fs, report, report_dir, config, run_id)
+        if folder:
             logger.info(f"Report uploaded to s3://{folder}/")
         else:
             logger.warning(
                 f"ADVERTISING_BUCKET_NAME unset: report only in {report_dir}"
             )
     return report
+
+
+async def _save_report(
+    fs, report: Report, report_dir: str, config: Config, run_id: str
+) -> str | None:
+    paths = report.write(report_dir)
+    if not BUCKET_NAME:
+        return None
+    try:
+        return await upload(fs, paths, BUCKET_NAME, config.report_prefix, run_id)
+    except Exception:
+        logger.exception("Upload of the report failed")
+        return None
 
 
 if __name__ == "__main__":

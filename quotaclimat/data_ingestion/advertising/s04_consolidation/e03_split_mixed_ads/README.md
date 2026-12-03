@@ -16,9 +16,10 @@ SPLIT_APPLY=true MAX_ADS=50 poetry run python -m quotaclimat.data_ingestion.adve
 Needs ffmpeg, the buckets (`BUCKET`, `BUCKET_SECRET`, `ADVERTISING_BUCKET_NAME`, `MEDIATREE_BUCKET_NAME`), the
 database (`POSTGRES_*`) and, for the transcripts, the speech-to-text endpoint of the classification (`ASR_*`, see
 `s03_classification/README.md`), read from `.advertising.env` for a manual run. No optional Poetry group: it runs
-in the image `quotaclimat_with_media_tools` (`entrypoints/ad_s04e03_split_mixed_ads.sh`), e.g. as the startup
-command of a run of the exportation job, which has these variables except `ASR_*`. Without `ASR_*`, or with
-`TRANSCRIPTS=false`, the mosaics decide alone (warning in the logs).
+in the image `quotaclimat_with_media_tools` (`entrypoints/ad_s04e03_split_mixed_ads.sh`), as the Scaleway job
+`ad-s04e03-split-mixed-ads` (listed in `.github/scaleway_jobs.yml`, run by hand, not scheduled), whose definition has
+the variables of the exportation job plus `ASR_*`. Without `ASR_*`, or with `TRANSCRIPTS=false`, the mosaics decide
+alone (warning in the logs).
 
 ## Steps
 
@@ -93,8 +94,7 @@ apart by the mosaic. `TRANSCRIPT_SAME_MIN` (default 0.50, word sequences) is **n
 
 ## Report
 
-CSV files written to `REPORT_DIR/<run id>/` (rewritten after each ad: a stopped run leaves its report) and uploaded
-to `<ADVERTISING_BUCKET_NAME>/<REPORT_PREFIX>/<run id>/` (default prefix `split_mixed_ads`, run id
+CSV files written to `REPORT_DIR/<run id>/` and uploaded, after each ad (a stopped run leaves its report), to `<ADVERTISING_BUCKET_NAME>/<REPORT_PREFIX>/<run id>/` (default prefix `split_mixed_ads`, run id
 `<UTC date>_analyse` or `_apply`), private:
 
 | File | One row per | Columns |
@@ -125,6 +125,19 @@ to `<ADVERTISING_BUCKET_NAME>/<REPORT_PREFIX>/<run id>/` (default prefix `split_
 | `EXTRACT_CONCURRENCY` | `4` | occurrences screenshotted or transcribed at once |
 | `REPORT_DIR`, `REPORT_PREFIX` | `./split_mixed_ads_reports`, `split_mixed_ads` | local folder and bucket prefix of the report |
 | `MARGIN_ON_MEDIA_EXPORT`, `SCREENSHOT_ON_EXPORT`, `SCREENSHOT_ACL` | | as the exportation (`s02_exportation/README.md`) |
+
+## Stopped run
+
+A run stopped by its timeout or by a crash can be run again as is:
+
+- the mosaics and transcripts of the representatives are saved after each round of an ad (step 3), and reused;
+- the videos of the new ads of an ad are uploaded before its split, which is one database transaction (new ads,
+  moved occurrences, their mosaics, the old ad soft deleted): a stop leaves the ad whole, with at most videos in the
+  bucket under the ids of its new ads, overwritten by the next run;
+- a split ad is soft deleted, so the next run leaves it alone; the consistent ads are checked again, from their saved
+  mosaics and transcripts.
+
+`MAX_RUN_DURATION_MIN` stops starting new ads before the timeout of the job: keep it about an hour below it.
 
 ## Limits
 

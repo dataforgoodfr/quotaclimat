@@ -223,6 +223,15 @@ def occurrences_query(filters: Filters):
 
 
 def save_results(session, results: list[ScreenshotResult]) -> None:
+    # no commit without rows: it would close the cursor of a streamed query of the same session
+    if not results:
+        return
+    upsert_results(session, results)
+    session.commit()
+
+
+def upsert_results(session, results: list[ScreenshotResult]) -> None:
+    """Insert or update the rows, without committing (to write them in the caller's transaction)."""
     if not results:
         return
     rows = [r.__dict__ for r in results]
@@ -241,7 +250,6 @@ def save_results(session, results: list[ScreenshotResult]) -> None:
         },
     )
     session.execute(stmt)
-    session.commit()
 
 
 async def _upload_mosaic(

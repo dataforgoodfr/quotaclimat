@@ -101,13 +101,14 @@ def transcribe(client: OpenAI, samples: np.ndarray) -> llm_runner.InferenceResul
             file=("audio.wav", wav_bytes(samples), "audio/wav"),
             language=ASR_LANGUAGE or NOT_GIVEN,
             temperature=0.0,
+            response_format="json",
         )
     except APIError as e:
         return llm_runner.InferenceResult("error", error=f"{type(e).__name__}: {e}")
     return llm_runner.InferenceResult("ok", response.text.strip())
 
 
-def run(limit: int | None = None, rerun: bool = False, workers: int = 30) -> None:
+def run(limit: int | None = None, rerun: bool = False, workers: int = 15) -> None:
     client = new_asr_client()
 
     def process_one(ad_id: str) -> llm_runner.StageResult:

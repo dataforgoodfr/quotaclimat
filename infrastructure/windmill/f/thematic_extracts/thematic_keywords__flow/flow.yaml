@@ -30,11 +30,11 @@ value:
         secret_env:
           type: static
           value:
+            POSTGRES_USER: f/secrets/POSTGRES_USER
             POSTGRES_HOST: f/secrets/POSTGRES_HOST
-            POSTGRES_USER: f/secrets/RRS_BAROMETRE_READ_USER
-            POSTGRES_PASSWORD: f/secrets/RRS_BAROMETRE_READ_PASSWORD
-            S3_ACCESS_KEY: f/secrets/S3_ACCESS_KEY
-            S3_SECRET_KEY: f/secrets/S3_SECRET_KEY
+            POSTGRES_PASSWORD: f/secrets/POSTGRES_PASSWORD
+            S3_ACCESS_KEY: f/secrets/SCW_ACCESS
+            S3_SECRET_KEY: f/secrets/SCW_SECRET
 
         registry:
           type: static

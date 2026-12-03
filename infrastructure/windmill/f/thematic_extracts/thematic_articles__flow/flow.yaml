@@ -30,9 +30,9 @@ value:
         secret_env:
           type: static
           value:
+            POSTGRES_USER: f/secrets/POSTGRES_USER
             POSTGRES_HOST: f/secrets/POSTGRES_HOST
-            POSTGRES_USER: f/secrets/RRS_BAROMETRE_READ_USER
-            POSTGRES_PASSWORD: f/secrets/RRS_BAROMETRE_READ_PASSWORD
+            POSTGRES_PASSWORD: f/secrets/POSTGRES_PASSWORD
 
         registry:
           type: static

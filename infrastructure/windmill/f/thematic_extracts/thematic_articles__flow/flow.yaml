@@ -1,6 +1,7 @@
 summary: quotaclimat/thematic_articles_flow
 description: |-
   Creates a light thematic table from print_media_db.public.factiva_articles and s3 in schema thematic_extracts.
+value:
   modules:
   - id: export_report_data
     summary: export report data
@@ -64,13 +65,22 @@ schema:
       type: string
       description: new creates a new table, resume appends new period or days if later end_date and reset clears table and starts over.
       default: new
+      enum:
+      - new
+      - resume
+      - reset
     thematic:
       type: string
       description: entry in yaml job config file.
     country:
       type: string
       description: country to extract from.
+      enum:
+      - france
+      - belgiumfr
+      - belgiumnl
   required:
+  - dry_run
   - mode
   - thematic
   - country

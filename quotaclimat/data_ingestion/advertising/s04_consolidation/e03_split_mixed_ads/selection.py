@@ -5,8 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, cast, exists, func, literal_column, or_, select
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import and_, exists, func, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 from postgres.schemas.advertising.models import (
@@ -20,10 +19,7 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
     order_candidates,
 )
 from quotaclimat.data_ingestion.advertising.tools.ad_merge import MERGE_STATUS_ACTIVE
-
-SPLIT_STAGE = "split_mixed_ad"
-# the entry written on an ad split by this job (the new ads have a split_mixed_ad entry without new_ad_ids)
-_ALREADY_SPLIT = f'$[*] ? (@.stage == "{SPLIT_STAGE}" && exists(@.new_ad_ids))'
+from quotaclimat.data_ingestion.advertising.tools.ad_split import is_split_ad
 
 PARIS = ZoneInfo("Europe/Paris")
 UTC = ZoneInfo("UTC")
@@ -105,9 +101,7 @@ def excluded_ad():
     the occurrences that were not moved, a new split would make duplicates of the new ads."""
     return or_(
         Ad.deleted_at.is_not(None),
-        func.coalesce(
-            func.jsonb_path_exists(cast(Ad.prediction, JSONB), _ALREADY_SPLIT), False
-        ),
+        is_split_ad(),
         Ad.fragment_type == "no_data",
         exists(select(1).where(Ad_Merge.merged_ad_id == Ad.id)),
         exists(

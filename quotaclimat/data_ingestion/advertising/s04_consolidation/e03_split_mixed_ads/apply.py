@@ -5,9 +5,10 @@ occurrence goes where its period goes, no occurrence is checked on its own.
 The video of a new ad is cut from a representative of its group (verified by its mosaic),
 the most recent one whose archives are in the mediatree bucket, before the other occurrences of the group. Its
 fingerprints are computed from this video at once, with the margin it was cut with: the video and the
-fingerprints of the new ad come from the same broadcast. The old ad is kept, with its classification, its
-fingerprints and the occurrences that were not moved (periods without majority or not verified, out of the window,
-new ad without video); this job no longer selects it.
+fingerprints of the new ad come from the same broadcast. The old ad is kept, with its classification and the
+occurrences that were not moved (periods without majority or not verified, out of the window, new ad without
+video), but without its fingerprints (tools/ad_split.py): the detection no longer matches broadcasts to it, so the
+audio of one spot and the video of another one no longer live in the same ad. This job no longer selects it.
 """
 
 import asyncio
@@ -42,7 +43,6 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e02_manual_correct
     _has_archives,
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.selection import (
-    SPLIT_STAGE,
     Occurrence,
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.similarity import (
@@ -54,6 +54,7 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
 from quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run import (
     ScreenshotResult,
 )
+from quotaclimat.data_ingestion.advertising.tools.ad_split import SPLIT_STAGE
 from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree import (
     cleanup_day_media_parts,
     download_media_parts,
@@ -274,7 +275,7 @@ def apply_plan(
 ) -> Applied:
     """Create the new ads whose video was exported, move their occurrences to them and soft delete the occurrences
     of a group too small to be a spot (dechet_probable). The old ad is kept, with its classification and the
-    occurrences that were not moved. The caller commits."""
+    occurrences that were not moved, its fingerprints moved to its split entry. The caller commits."""
     applied = Applied(left=dict(plan.left))
     old_ad = session.get(Ad, plan.old_ad_id)
     if old_ad is None or old_ad.deleted_at is not None:
@@ -333,6 +334,8 @@ def apply_plan(
                 applied.left[occurrence_id] = TRASHED
                 applied.trashed.append(occurrence_id)
         new_ids = list(applied.moved)
+        chunks_before_split = old_ad.chunks or []
+        old_ad.chunks = []
         old_ad.prediction = [
             *(old_ad.prediction or []),
             {
@@ -341,6 +344,8 @@ def apply_plan(
                 "nb_occurrences_moved": sum(len(m) for m in applied.moved.values()),
                 "nb_occurrences_left": len(applied.left) - len(applied.trashed),
                 "nb_occurrences_trashed": len(applied.trashed),
+                # out of the detection (tools/ad_split.py), kept to undo it by hand
+                "chunks_before_split": chunks_before_split,
                 "run_id": run_id,
                 "at": now.isoformat(),
             },

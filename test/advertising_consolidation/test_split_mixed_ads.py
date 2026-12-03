@@ -451,8 +451,12 @@ def test_apply_moves_the_occurrences_to_new_ads_and_keeps_the_old_one(engine):
         assert session.get(Ad_Occurrence, "fr3-1").deleted_at is not None
 
         old = session.get(Ad, "old")
-        # kept, with its classification and the occurrences that were not moved
+        # kept, with its classification and the occurrences that were not moved, out of the detection
         assert old.deleted_at is None and old.replaced_by_ad_id is None
+        assert old.chunks == []
+        assert old.prediction[-1]["chunks_before_split"] == [
+            {"hash": "h", "fingerprints": [{"x": 1}]}
+        ]
         assert old.prediction[-1]["stage"] == "split_mixed_ad"
         assert old.prediction[-1]["nb_occurrences_moved"] == 3
         assert old.prediction[-1]["nb_occurrences_trashed"] == 1
@@ -474,6 +478,7 @@ def test_apply_without_any_video_changes_nothing(engine):
         session.commit()
         assert applied.moved == {}
         assert session.get(Ad, "old").prediction == [{"stage": "ad_type"}]
+        assert session.get(Ad, "old").chunks != []
         assert session.get(Ad_Occurrence, "fr3-1").deleted_at is None
 
 

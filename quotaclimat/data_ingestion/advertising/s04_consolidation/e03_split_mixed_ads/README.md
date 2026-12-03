@@ -72,10 +72,14 @@ the variables of the exportation job.
    - each occurrence is replaced by an occurrence of its new ad (id of the detection formula), the old one soft
      deleted, as the manual corrections do (`e02_manual_corrections`, `move_occurrences`). The mosaic of a moved
      occurrence is copied to its new occurrence (`details.copied_from_occurrence`);
-   - the old ad is **kept** (not soft deleted), with its classification, its video, its fingerprints and the
-     occurrences that were not moved (`partagee` and `non_verifiee` periods, out of the window, new ad without
-     video), which count in the analyses with its classification. A `split_mixed_ad` entry is added to its
-     `prediction` (new ads, numbers of occurrences moved, left and trashed), so this job no longer selects it;
+   - the old ad is **kept** (not soft deleted), with its classification, its video and the occurrences that were
+     not moved (`partagee` and `non_verifiee` periods, out of the window, new ad without video), which count in the
+     analyses with its classification. A `split_mixed_ad` entry is added to its `prediction` (new ads, numbers of
+     occurrences moved, left and trashed), so this job no longer selects it;
+   - its fingerprints are removed from the detection: `chunks = []` (as a reverted merge), the former ones saved in
+     `chunks_before_split` of its split entry, to undo it by hand. The detection no longer matches broadcasts to
+     it, so the audio of one spot and the video of another one no longer live in the same ad, and the recomputation
+     of the fingerprints (`s02_exportation/recompute_saved_chunks.py`) leaves it alone (`tools/ad_split.py`);
    - a new ad whose video can't be cut (no candidate with its archives) is not created, its occurrences stay on the
      old ad (`video_non_exportee`). When no new ad can be created, the old ad is left as it is;
    - the ids of the new ads are stable (old ad and group): a run again after a failure gives the same ids. An ad whose plan has more than `MAX_NEW_ADS_PER_AD` new ads (a large period without majority) is not
@@ -133,7 +137,7 @@ A run stopped by its timeout or by a crash can be run again as is:
 
 - the mosaics of the representatives are saved after each round of an ad (step 3), and reused;
 - the videos of the new ads of an ad are uploaded before its split, which is one database transaction (new ads,
-  moved occurrences, their mosaics, the junk occurrences soft deleted, the entry of the old ad): a stop leaves the ad whole, with at most videos in the
+  moved occurrences, their mosaics, the junk occurrences soft deleted, the entry and fingerprints of the old ad): a stop leaves the ad whole, with at most videos in the
   bucket under the ids of its new ads, overwritten by the next run;
 - a split ad has its `split_mixed_ad` entry, so the next run leaves it alone; the consistent ads are checked again, from their saved
   mosaics.
@@ -142,10 +146,9 @@ A run stopped by its timeout or by a crash can be run again as is:
 
 ## Limits
 
-- The old ad keeps its fingerprints: the detection still matches broadcasts to it, the next broadcasts of a spot
-  can go to the old ad as well as to its new ad (same duration), and the old ad can become mixed again, without
-  being split again. Same for a reprocessing of the detection, which deletes and recreates the occurrences of its
-  window.
+- A reprocessing of the detection deletes and recreates the occurrences of its window: the broadcasts of the old
+  ad then go to the new ads that match them (their fingerprints) or to new ads of the detection, as the old ad is
+  no longer matched.
 - The new ads are not compared with the existing ads: a spot that already had its own ad gets a second one (a
   duplicate, to merge with a `fusion` of the manual corrections if needed).
 - A period with two versions broadcast in turn (seen on one channel and week of the calibration) is `partagee`: its

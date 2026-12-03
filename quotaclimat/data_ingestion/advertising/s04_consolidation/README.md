@@ -337,7 +337,8 @@ of each piece, so a piece holding fingerprints copied by a fusion gives only one
 
 See [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md). Unlike a `fusion`, the old ad is not soft
 deleted: it keeps its classification and the occurrences that were not moved, and `prediction` lists the new ads
-in a `split_mixed_ad` entry. Only the occurrences of a group too small to be a spot are soft deleted.
+in a `split_mixed_ad` entry. Like a reverted merge, it loses its fingerprints (`chunks = []`, saved in that entry):
+the detection no longer matches broadcasts to it. Only the occurrences of a group too small to be a spot are soft deleted.
 
 ## duplicate_ads (exploration)
 

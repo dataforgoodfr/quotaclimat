@@ -75,6 +75,9 @@
     # SSO_GROUPS (comma separated) overrides it.
     sso_groups_default: "{{ lookup('file', playbook_dir ~ '/../compose/sso/groups.txt').splitlines() | select | join(',') }}"
     sso_groups: "{{ lookup('env', 'SSO_GROUPS') | default(sso_groups_default, true) }}"
+    # Metabase groups every SSO login adds the user to, whatever Keycloak says (exact names, comma separated).
+    # With SSO_GROUPS limited to the same group, this is the only group SSO can ever grant.
+    sso_default_groups: "{{ lookup('env', 'SSO_DEFAULT_GROUPS') | default(\"Droit à l'info - publique\", true) }}"
     sso_allow_any_domain: "{{ lookup('env', 'SSO_ALLOW_ANY_DOMAIN') | default('false', true) }}"
 
     # Managed Postgres

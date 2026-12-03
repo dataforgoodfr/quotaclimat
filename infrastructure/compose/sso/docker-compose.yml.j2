@@ -93,8 +93,11 @@ services:
       OIDC_CLIENT_SECRET: "{{ sso_client_secret | replace('$', '$$') }}"
       ALLOWED_EMAIL_DOMAINS: "{{ sso_allowed_email_domains }}"
       ALLOW_ANY_DOMAIN: "{{ sso_allow_any_domain }}"
-      # Metabase groups a login can add the user to (additive: nothing is created or removed)
+      # Metabase groups a login can add the user to, from the Keycloak groups of the same name
+      # (additive: nothing is created or removed)
       ALLOWED_GROUPS: "{{ sso_groups }}"
+      # Metabase groups every login adds the user to, whatever Keycloak says
+      DEFAULT_GROUPS: "{{ sso_default_groups }}"
       # No Keycloak admin API (KC_ADMIN_CLIENT_SECRET unset): the groups are managed in Keycloak only
     networks:
       - sso-adapter

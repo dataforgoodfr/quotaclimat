@@ -44,8 +44,12 @@ ORGS = {
             for d in os.environ.get("ALLOWED_EMAIL_DOMAINS", "").split(",")
             if d.strip()
         ],
-        # Metabase groups a login may add the user to (exact names, comma separated)
+        # Metabase groups a login may add the user to, from the Keycloak groups of the same name (exact names,
+        # comma separated)
         "groups": [g.strip() for g in os.environ.get("ALLOWED_GROUPS", "").split(",") if g.strip()],
+        # Metabase groups every login adds the user to, whatever Keycloak says (exact names, comma separated).
+        # They are granted even when they are not in "groups".
+        "default_groups": [g.strip() for g in os.environ.get("DEFAULT_GROUPS", "").split(",") if g.strip()],
     }
 }
 
@@ -395,7 +399,10 @@ async def callback(org: str, request: Request):
             claim_groups = claims.get("groups") or []
             if kc and claims.get("sub") and KC_MARKER_GROUP not in claim_groups:
                 await mirror_metabase_groups_to_keycloak(claims["sub"], user["id"], cfg["groups"])
-            await sync_groups(user["id"], cfg["groups"], claim_groups)
+            # The default groups go to everyone who signs in; the Keycloak groups only where they are allowed
+            await sync_groups(
+                user["id"], cfg["groups"] + cfg["default_groups"], claim_groups + cfg["default_groups"]
+            )
             r = await mb.http.post("/api/session", json={"username": email, "password": pw})
             r.raise_for_status()
             sid = r.json()["id"]

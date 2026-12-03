@@ -1,10 +1,8 @@
-"""Mosaic and transcript of the representatives of an ad, and of the ad's own video.
+"""Mosaics of the representatives of an ad, and of the ad's own video.
 
 The mosaics already made by the screenshots job (s05_enrichment/e02_screenshots) are reused. The missing ones
 are made the same way, from the 2-minutes archives of the mediatree bucket, and saved in
-advertising.ad_screenshot like the screenshots job does. The transcript of a representative is read, for the same
-channel and day, from the Mediatree transcripts saved by the main pipeline (mediatree_transcripts.py), and saved in
-ad_screenshot.transcript.
+advertising.ad_screenshot like the screenshots job does.
 """
 
 import asyncio
@@ -14,15 +12,10 @@ import shutil
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import numpy as np
-from sqlalchemy import update
-
 from postgres.schemas.advertising.models import Ad_Screenshot
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.mediatree_transcripts import (
-    MediatreeTranscripts,
-)
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.selection import (
     Occurrence,
 )
@@ -45,7 +38,6 @@ from quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run i
 from quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run import (
     ScreenshotResult,
     _screenshot_occurrence,
-    save_results,
     screenshot_s3_key,
 )
 from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree import (
@@ -115,10 +107,9 @@ async def hashes_of(fs, row: Ad_Screenshot | ScreenshotResult | None) -> list | 
 
 @dataclass
 class Extracted:
-    """What the extraction made for the occurrences (to save) and their features."""
+    """What the extraction made for the occurrences (to save)."""
 
     screenshots: list[ScreenshotResult]
-    transcripts: dict[str, tuple[str, dict]]  # occurrence id -> (transcript, details)
 
 
 def _utc(d: datetime) -> datetime:
@@ -130,26 +121,11 @@ async def extract_channel_day(
     channel: str,
     occurrences: list[Occurrence],
     need_mosaic: set[str],
-    need_transcript: set[str],
-    transcripts: MediatreeTranscripts | None,
     semaphore: asyncio.Semaphore,
 ) -> Extracted:
-    """Mosaics and transcripts of occurrences of one channel (and day). Mosaics: the archives are listed first,
-    the ones needed downloaded once; an occurrence whose archives are missing gets a missing_source mosaic.
-    Transcripts: the Mediatree transcripts of the channel and day, read once."""
-    extracted = Extracted([], {})
-    if transcripts is not None:
-        for occurrence in occurrences:
-            if occurrence.id in need_transcript:
-                start = _utc(occurrence.occurrence_date)
-                result = await transcripts.transcript(
-                    fs,
-                    channel,
-                    start,
-                    start + timedelta(seconds=occurrence.duration_sec),
-                )
-                if result is not None:
-                    extracted.transcripts[occurrence.id] = result
+    """Mosaics of occurrences of one channel (and day): the archives are listed first, the ones needed downloaded
+    once. An occurrence whose archives are missing gets a missing_source mosaic."""
+    extracted = Extracted([])
     planned = []
     available: dict = {}
     part_starts: set[datetime] = set()
@@ -208,8 +184,6 @@ async def extract(
     fs,
     occurrences: list[Occurrence],
     need_mosaic: set[str],
-    need_transcript: set[str],
-    transcripts: MediatreeTranscripts | None,
     concurrency: int,
 ) -> Extracted:
     """extract_channel_day for each channel and UTC day of the occurrences."""
@@ -221,34 +195,12 @@ async def extract(
     semaphore = asyncio.Semaphore(concurrency)
     results = await asyncio.gather(
         *(
-            extract_channel_day(
-                fs, channel, group, need_mosaic, need_transcript, transcripts, semaphore
-            )
+            extract_channel_day(fs, channel, group, need_mosaic, semaphore)
             for (channel, _), group in sorted(groups.items())
         )
     )
-    return Extracted(
-        [s for r in results for s in r.screenshots],
-        {k: v for r in results for k, v in r.transcripts.items()},
-    )
+    return Extracted([s for r in results for s in r.screenshots])
 
 
-def save_extracted(session, extracted: Extracted) -> None:
-    """Mosaics (as the screenshots job), then transcripts on their rows."""
-    save_results(session, extracted.screenshots)
-    for occurrence_id, (transcript, details) in extracted.transcripts.items():
-        session.execute(
-            update(Ad_Screenshot)
-            .where(
-                Ad_Screenshot.target_type == "occurrence",
-                Ad_Screenshot.target_id == occurrence_id,
-            )
-            .values(transcript=transcript, transcript_details=details)
-        )
-    session.commit()
-
-
-async def features_of(
-    fs, row: Ad_Screenshot | ScreenshotResult | None, transcript: str | None
-) -> Features:
-    return Features(hashes=await hashes_of(fs, row), transcript=transcript)
+async def features_of(fs, row: Ad_Screenshot | ScreenshotResult | None) -> Features:
+    return Features(hashes=await hashes_of(fs, row))

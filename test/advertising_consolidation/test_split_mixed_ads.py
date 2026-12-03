@@ -66,15 +66,17 @@ def mosaic(seeds: list[int | None], pillarbox: int = 0) -> np.ndarray:
     return image.astype(np.uint8)
 
 
-def features(seeds, pillarbox=0, transcript=None) -> S.Features:
+def features(seeds, pillarbox=0) -> S.Features:
     hashes = S.mosaic_hashes(
         mosaic(seeds, pillarbox), NB_FRAMES, COLUMNS, WIDTH, HEIGHT
     )
-    return S.Features(hashes=hashes, transcript=transcript)
+    return S.Features(hashes=hashes)
 
 
 SPOT_A = [1, 2, 3, 4, 5, 6]
 SPOT_B = [11, 12, 13, 14, 15, 16]
+# a channel ident matched by the fingerprints, broadcast once
+IDENT = [31, 32, 33, 34, 35, 36]
 
 
 def test_mosaic_size_is_the_one_of_the_screenshots():
@@ -96,7 +98,7 @@ def test_other_spot_is_another_spot():
 def test_versions_of_a_spot_need_three_other_shots_out_of_six():
     # Known limit: the mean over the tiles takes one different tile as noise (on the calibration mosaics, one
     # tile of the same spot often differs: motion, scene cut at the frame), so a version changing one or two
-    # shots of six is the same spot for the mosaic (the transcript can still tell them apart). Three shots
+    # shots of six is the same spot for the mosaic. Three shots
     # (the Lexus versions of the calibration) make another spot.
     assert S.compare(features(SPOT_A), features([1, 2, 3, 99, 5, 6]), T).same is True
     assert S.compare(features(SPOT_A), features([1, 97, 3, 99, 5, 98]), T).same is False
@@ -112,28 +114,6 @@ def test_black_tiles_are_left_out():
         is None
     )
     assert not features([None] * 6).is_usable(T)
-
-
-def test_transcripts():
-    a = "Renault Clio, à partir de 199 € par mois !"
-    assert (
-        S.transcript_similarity(a, "renault clio a partir de 199 euros par mois", 5)
-        > 0.8
-    )
-    assert (
-        S.transcript_similarity(a, "Nivea Black and White protection 72 heures", 5)
-        < 0.3
-    )
-    assert S.transcript_similarity(a, "Renault Clio", 5) is None
-    # same pictures, another voice: another spot (an offer changed)
-    same_pictures = S.compare(
-        features(SPOT_A, transcript=a),
-        features(SPOT_A, transcript="Nivea protection 72 heures anti traces"),
-        T,
-    )
-    assert same_pictures.mosaic == pytest.approx(1.0) and same_pictures.same is False
-    # no mosaic: the transcript decides alone
-    assert S.compare(S.Features(transcript=a), S.Features(transcript=a), T).same is True
 
 
 # ---------- representatives and decisions
@@ -164,10 +144,8 @@ def test_candidates_with_a_mosaic_first_spread_over_the_period():
     assert ordered[0].id == "o5" and len(ordered[:3]) == 3
 
 
-def rep(occurrence_id, period, seeds, transcript=None):
-    return S.Representative(
-        occurrence_id, period, features(seeds, transcript=transcript)
-    )
+def rep(occurrence_id, period, seeds):
+    return S.Representative(occurrence_id, period, features(seeds))
 
 
 P1, P2, P3, P4 = (
@@ -231,7 +209,7 @@ def occurrence(id, channel, days, ad_id="old", seconds=0):
 
 def periods_and_representatives():
     """tf1 week 1: spot A (2 representatives); lci week 1: spot B; tf1 week 2: A against B (split);
-    m6 week 2: nothing readable."""
+    m6 week 2: nothing readable; fr3-idf week 1: a single broadcast of another spot (an ident)."""
     occurrences = [
         occurrence("tf1-1", "tf1", 0),
         occurrence("tf1-2", "tf1", 1),
@@ -241,6 +219,7 @@ def periods_and_representatives():
         occurrence("tf1-4", "tf1", 7),
         occurrence("tf1-5", "tf1", 8),
         occurrence("m6-1", "m6", 7),
+        occurrence("fr3-1", "fr3-idf", 0),
     ]
     periods = selection.by_period(occurrences)
     representatives = [
@@ -250,6 +229,7 @@ def periods_and_representatives():
         S.Representative("tf1-4", occurrences[5].period, features(SPOT_A)),
         S.Representative("tf1-5", occurrences[5].period, features(SPOT_B)),
         S.Representative("m6-1", occurrences[7].period, S.Features()),
+        S.Representative("fr3-1", occurrences[8].period, features(IDENT)),
     ]
     counts = {p: len(o) for p, o in periods.items()}
     decision = S.decide_ad(list(periods), counts, representatives, None, T, True)
@@ -266,11 +246,17 @@ def test_plan_of_a_mixed_ad():
     assert [o.id for o in group_b.occurrences] == ["lci-1", "lci-2"]
     # the video of a group is cut from its representatives first, the most recent one first
     assert [o.id for o in group_a.video_candidates][:3] == ["tf1-4", "tf1-3", "tf1-1"]
-    # a period without majority: one ad per occurrence
-    assert by_key["occurrence:tf1-4"].occurrences[0].id == "tf1-4"
-    assert by_key["occurrence:tf1-5"].occurrences[0].id == "tf1-5"
-    assert plan.left == {"m6-1": split_apply.LEFT_UNVERIFIED}
-    assert len(plan.new_ads) == 4
+    # no ad per occurrence: a period without majority stays on the old ad, as a group of a single broadcast
+    assert plan.left == {
+        "tf1-4": split_apply.LEFT_SPLIT,
+        "tf1-5": split_apply.LEFT_SPLIT,
+        "m6-1": split_apply.LEFT_UNVERIFIED,
+        "fr3-1": split_apply.LEFT_TOO_SMALL,
+    }
+    assert len(plan.new_ads) == 2
+    # MIN_GROUP_OCCURRENCES=1: the single broadcast gets its own ad
+    plan = split_apply.build_plan("old", periods, decision, representatives, 1)
+    assert len(plan.new_ads) == 3 and "fr3-1" not in plan.left
     # stable ids
     assert group_a.id == split_apply.new_ad_id("old", "groupe:tf1-1") != group_b.id
 
@@ -319,6 +305,20 @@ def test_candidates_on_several_periods_the_most_broadcast_first(engine):
                 make_ad("merged"),
                 make_ad("source"),
                 make_ad("old_only"),
+                # already split: keeps what was not moved, left alone
+                make_ad(
+                    "split",
+                    prediction=[{"stage": "split_mixed_ad", "new_ad_ids": ["n"]}],
+                ),
+                # a new ad of a split, classified since: checked as any ad
+                make_ad(
+                    "new_of_split",
+                    duration_sec=1.0,
+                    prediction=[
+                        {"stage": "split_mixed_ad", "split_from": "split"},
+                        {"stage": "classification"},
+                    ],
+                ),
             ]
         )
         session.flush()
@@ -331,7 +331,15 @@ def test_candidates_on_several_periods_the_most_broadcast_first(engine):
             )
         )
         rows = []
-        for ad_id in ("long", "short", "deleted", "merged", "source"):
+        for ad_id in (
+            "long",
+            "short",
+            "deleted",
+            "merged",
+            "source",
+            "split",
+            "new_of_split",
+        ):
             rows += [
                 make_occ(f"{ad_id}-1", ad_id, T0),
                 make_occ(f"{ad_id}-2", ad_id, T0, "lci"),
@@ -357,6 +365,7 @@ def test_candidates_on_several_periods_the_most_broadcast_first(engine):
         assert [(c.ad_id, c.nb_occurrences, c.nb_periods) for c in found] == [
             ("long", 2, 2),
             ("short", 7, 3),
+            ("new_of_split", 2, 2),
         ]
         assert found[0].impact_sec == 60.0
         query.ad_ids = ["short"]
@@ -391,27 +400,32 @@ def add_old_ad(session, occurrences):
             image_url="https://bucket/tf1-1.jpg",
             frame_offsets_sec=[1.0] * 6,
             nb_frames=6,
-            transcript="bonjour",
         )
     )
     session.commit()
 
 
-def test_apply_moves_the_occurrences_to_new_ads_and_soft_deletes_the_old_one(engine):
+def test_apply_moves_the_occurrences_to_new_ads_and_keeps_the_old_one(engine):
     occurrences, periods, representatives, decision = periods_and_representatives()
     plan = split_apply.build_plan("old", periods, decision, representatives)
     by_key = {n.key: n for n in plan.new_ads}
     exports = {n.id: export_for(n.video_candidates[0].id) for n in plan.new_ads}
-    # no video for the second occurrence of the split period
-    exports[by_key["occurrence:tf1-5"].id] = None
+    # no video for spot B
+    exports[by_key["groupe:lci-1"].id] = None
     with Session(engine) as session:
         add_old_ad(session, occurrences)
         applied = split_apply.apply_plan(session, plan, exports, "run1")
         session.commit()
-        assert applied.error is None and applied.old_ad_deleted
+        assert applied.error is None and list(applied.moved) == [
+            by_key["groupe:tf1-1"].id
+        ]
         assert applied.left == {
+            "tf1-4": "periode_partagee",
+            "tf1-5": "periode_partagee",
             "m6-1": "periode_non_verifiee",
-            "tf1-5": "video_non_exportee",
+            "fr3-1": "dechet_supprime",
+            "lci-1": "video_non_exportee",
+            "lci-2": "video_non_exportee",
         }
 
         group_a = session.get(Ad, by_key["groupe:tf1-1"].id)
@@ -428,21 +442,30 @@ def test_apply_moves_the_occurrences_to_new_ads_and_soft_deletes_the_old_one(eng
         for o in live:
             by_ad.setdefault(o.ad_id, []).append(o)
         assert len(by_ad[group_a.id]) == 3
-        assert len(by_ad[by_key["groupe:lci-1"].id]) == 2
-        assert len(by_ad[by_key["occurrence:tf1-4"].id]) == 1
-        # left on the old ad: the unverified period, the occurrence without video, the one out of the window
-        assert sorted(o.id for o in by_ad["old"]) == ["m6-1", "out-of-window", "tf1-5"]
+        assert by_key["groupe:lci-1"].id not in by_ad
+        # left live on the old ad: see applied.left, but the trashed ident, and the one out of the window
+        assert applied.trashed == ["fr3-1"]
+        assert sorted(o.id for o in by_ad["old"]) == sorted(
+            [*(o for o in applied.left if o != "fr3-1"), "out-of-window"]
+        )
+        assert session.get(Ad_Occurrence, "fr3-1").deleted_at is not None
 
         old = session.get(Ad, "old")
-        assert old.deleted_at is not None and old.replaced_by_ad_id is None
+        # kept, with its classification and the occurrences that were not moved, out of the detection
+        assert old.deleted_at is None and old.replaced_by_ad_id is None
+        assert old.chunks == []
+        assert old.prediction[-1]["chunks_before_split"] == [
+            {"hash": "h", "fingerprints": [{"x": 1}]}
+        ]
         assert old.prediction[-1]["stage"] == "split_mixed_ad"
-        assert old.prediction[-1]["nb_occurrences_moved"] == 6
-        assert len(old.prediction[-1]["new_ad_ids"]) == 3
+        assert old.prediction[-1]["nb_occurrences_moved"] == 3
+        assert old.prediction[-1]["nb_occurrences_trashed"] == 1
+        assert old.prediction[-1]["new_ad_ids"] == [group_a.id]
 
-        # the mosaic and transcript of a moved occurrence follow it
+        # the mosaic of a moved occurrence follows it
         new_tf1_1 = applied.moved[group_a.id]["tf1-1"]
         copy = session.get(Ad_Screenshot, ("occurrence", new_tf1_1))
-        assert copy.ad_id == group_a.id and copy.transcript == "bonjour"
+        assert copy.ad_id == group_a.id
         assert copy.details["copied_from_occurrence"] == "tf1-1"
 
 
@@ -453,8 +476,10 @@ def test_apply_without_any_video_changes_nothing(engine):
         add_old_ad(session, occurrences)
         applied = split_apply.apply_plan(session, plan, {}, "run1")
         session.commit()
-        assert not applied.old_ad_deleted and applied.moved == {}
-        assert session.get(Ad, "old").deleted_at is None
+        assert applied.moved == {}
+        assert session.get(Ad, "old").prediction == [{"stage": "ad_type"}]
+        assert session.get(Ad, "old").chunks != []
+        assert session.get(Ad_Occurrence, "fr3-1").deleted_at is None
 
 
 # ---------- a whole run, the buckets replaced
@@ -476,6 +501,7 @@ def test_run_applies_the_split_and_writes_the_report(engine, monkeypatch, tmp_pa
         "tf1-4": SPOT_A,
         "tf1-5": SPOT_B,
         "m6-1": None,
+        "fr3-1": IDENT,
     }
     with Session(engine) as session:
         add_old_ad(session, occurrences)
@@ -492,12 +518,10 @@ def test_run_applies_the_split_and_writes_the_report(engine, monkeypatch, tmp_pa
         )
         session.commit()
 
-    async def no_extraction(
-        fs, batch, need_mosaic, need_transcript, transcripts, concurrency
-    ):
-        return split_run.split_features.Extracted([], {})
+    async def no_extraction(fs, batch, need_mosaic, concurrency):
+        return split_run.split_features.Extracted([])
 
-    async def fake_features(fs, row, transcript):
+    async def fake_features(fs, row):
         if row is None:
             return S.Features()
         if row.target_type == "ad":
@@ -533,7 +557,6 @@ def test_run_applies_the_split_and_writes_the_report(engine, monkeypatch, tmp_pa
         "SPLIT_APPLY": "true",
         "AD_IDS": "old",
         "REPORT_DIR": str(tmp_path),
-        "TRANSCRIPTS": "false",
         "REPRESENTATIVE_SHARE": "1",
         "SPLIT_START_DATE": "2026-01-01",
     }.items():
@@ -543,14 +566,16 @@ def test_run_applies_the_split_and_writes_the_report(engine, monkeypatch, tmp_pa
 
     [ad_row] = report.ads
     assert ad_row["decision"] == S.DECISION_MIXED and ad_row["action"] == "appliquee"
-    assert ad_row["nb_occurrences_deplacees"] == 7
-    # m6-1 (unverified) and the occurrence out of the window stay on the old ad
-    assert ad_row["nb_occurrences_restees"] == 2
+    assert ad_row["nb_occurrences_deplacees"] == 5
+    # the split period, the unverified one and the occurrence out of the window stay on the old ad
+    assert ad_row["nb_occurrences_restees"] == 4
+    # the ident, alone in its group
+    assert ad_row["nb_occurrences_supprimees"] == 1
     assert ad_row["video_pub_meme_spot"] is False
     assert {r["statut"] for r in report.new_ads} == {"creee"}
-    assert len(report.new_ads) == 4
+    assert len(report.new_ads) == 2
     with Session(engine) as session:
-        assert session.get(Ad, "old").deleted_at is not None
+        assert session.get(Ad, "old").deleted_at is None
 
     folder = tmp_path / report.run_id
     with open(folder / "pubs.csv", encoding="utf-8") as f:
@@ -560,6 +585,8 @@ def test_run_applies_the_split_and_writes_the_report(engine, monkeypatch, tmp_pa
     assert (
         statuses["m6-1"] == "periode_non_verifiee" and statuses["tf1-1"] == "deplacee"
     )
+    assert statuses["fr3-1"] == "dechet_supprime"
+    assert statuses["tf1-5"] == "periode_partagee"
     assert sorted(os.listdir(folder)) == [
         "nouvelles_pubs.csv",
         "occurrences.csv",

@@ -4,11 +4,10 @@ or whose saved video is another spot than its broadcasts.
 For each ad broadcast in the window on at least MIN_PERIODS periods (channel x week), the most broadcast first:
 1. representatives of each period (REPRESENTATIVE_SHARE of its occurrences, at most MAX_REPRESENTATIVES, the ones
    that already have a mosaic first);
-2. their mosaic (made from the mediatree archives when missing) and transcript (read from the Mediatree transcripts of
-   the main pipeline), saved in advertising.ad_screenshot;
+2. their mosaic (made from the mediatree archives when missing, saved in advertising.ad_screenshot);
 3. groups of representatives showing the same spot (similarity.py), group of each period;
-4. with SPLIT_APPLY=true, the occurrences of the ad go to new ads (one per group, one per occurrence of a period
-   without majority), each with its video and fingerprints, and the old ad is soft deleted (apply.py).
+4. with SPLIT_APPLY=true, the occurrences of the ad go to new ads (one per group of periods), each with its video and
+   fingerprints, without classification; the old ad keeps the occurrences that were not moved (apply.py).
 A CSV report is uploaded to the advertising bucket. See README.md.
 
 Run: poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.run
@@ -29,10 +28,6 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads import (
     features as split_features,
-)
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.mediatree_transcripts import (
-    MediatreeTranscripts,
-    sources_from_env,
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.report import (
     Report,
@@ -62,6 +57,7 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
 from quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run import (
     BUCKET_NAME,
     screenshot_public_url,
+    save_results,
     upsert_results,
 )
 from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree import (
@@ -112,15 +108,12 @@ class Config:
         self.max_representatives = _env_int("MAX_REPRESENTATIVES", 5)
         self.thresholds = Thresholds(
             mosaic_same_min=_env_float("MOSAIC_SAME_MIN", Thresholds.mosaic_same_min),
-            transcript_same_min=_env_float(
-                "TRANSCRIPT_SAME_MIN", Thresholds.transcript_same_min
-            ),
             majority_min_share=_env_float(
                 "MAJORITY_MIN_SHARE", Thresholds.majority_min_share
             ),
         )
-        self.transcripts = _env_bool("TRANSCRIPTS", True)
-        self.transcript_sources = sources_from_env()
+        # a group of fewer occurrences is not made a new ad (a broadcast alone in its period: likely not an ad)
+        self.min_group_occurrences = _env_int("MIN_GROUP_OCCURRENCES", 2)
         self.check_ad_video = _env_bool("CHECK_AD_VIDEO", True)
         self.apply = _env_bool("SPLIT_APPLY", False)
         # 0: no limit
@@ -141,10 +134,7 @@ class Config:
             "REPRESENTATIVE_SHARE": self.share,
             "MAX_REPRESENTATIVES": self.max_representatives,
             **{k.upper(): v for k, v in self.thresholds.as_dict().items()},
-            "TRANSCRIPTS": self.transcripts,
-            "TRANSCRIPT_BUCKETS": ",".join(
-                f"{t.bucket}/{t.prefix}".rstrip("/") for t in self.transcript_sources
-            ),
+            "MIN_GROUP_OCCURRENCES": self.min_group_occurrences,
             "CHECK_AD_VIDEO": self.check_ad_video,
             "MAX_NEW_ADS_PER_AD": self.max_new_ads_per_ad,
         }
@@ -165,10 +155,10 @@ class Analysis:
 
 
 async def choose_and_read_representatives(
-    session: Session, fs, analysis: Analysis, config: Config, transcripts_reader
+    session: Session, fs, analysis: Analysis, config: Config
 ) -> None:
-    """Representatives of each period, with their mosaic and transcript. A representative that can't be read
-    (archives gone, black mosaic and no transcript) is replaced by the next candidate of its period (one round)."""
+    """Representatives of each period, with their mosaic. A representative that can't be read (archives gone,
+    black mosaic) is replaced by the next candidate of its period (one round)."""
     all_ids = [o.id for occurrences in analysis.periods.values() for o in occurrences]
     rows = screenshots_of(session, "occurrence", all_ids)
     has_mosaic = {i for i, r in rows.items() if r.status == "done"}
@@ -185,7 +175,6 @@ async def choose_and_read_representatives(
     )
     next_index = {period: 0 for period in plan}
     usable = {period: 0 for period in plan}
-    transcripts = {i: r.transcript for i, r in rows.items() if r.transcript is not None}
 
     for _ in range(ROUNDS):
         batch: list[Occurrence] = []
@@ -197,22 +186,11 @@ async def choose_and_read_representatives(
         if not batch:
             break
         need_mosaic = {o.id for o in batch if o.id not in has_mosaic}
-        need_transcript = (
-            {o.id for o in batch if o.id not in transcripts}
-            if config.transcripts
-            else set()
-        )
         extracted = await split_features.extract(
-            fs,
-            batch,
-            need_mosaic,
-            need_transcript,
-            transcripts_reader,
-            config.concurrency,
+            fs, batch, need_mosaic, config.concurrency
         )
-        split_features.save_extracted(session, extracted)
+        save_results(session, extracted.screenshots)
         new_rows = {s.target_id: s for s in extracted.screenshots}
-        transcripts.update({i: t for i, (t, _) in extracted.transcripts.items()})
         for occurrence in batch:
             row = new_rows.get(occurrence.id) or rows.get(occurrence.id)
             if row is not None and row.status == "done":
@@ -222,9 +200,7 @@ async def choose_and_read_representatives(
             representative = Representative(
                 occurrence.id,
                 occurrence.period,
-                await split_features.features_of(
-                    fs, row, transcripts.get(occurrence.id)
-                ),
+                await split_features.features_of(fs, row),
             )
             analysis.representatives.append(representative)
             analysis.taken[occurrence.id] = occurrence
@@ -233,19 +209,17 @@ async def choose_and_read_representatives(
 
 
 async def analyse(
-    session: Session, fs, candidate: Candidate, config: Config, transcripts_reader
+    session: Session, fs, candidate: Candidate, config: Config
 ) -> Analysis:
     ad = session.get(Ad, candidate.ad_id)
     analysis = Analysis(
         ad, candidate, occurrences_of(session, ad, config.selection.window)
     )
-    await choose_and_read_representatives(
-        session, fs, analysis, config, transcripts_reader
-    )
+    await choose_and_read_representatives(session, fs, analysis, config)
     ad_row = screenshots_of(session, "ad", [ad.id]).get(ad.id)
     if ad_row is not None and ad_row.status == "done":
         analysis.ad_mosaic_url = ad_row.image_url
-    ad_features = await split_features.features_of(fs, ad_row, ad.transcript)
+    ad_features = await split_features.features_of(fs, ad_row)
     analysis.decision = decide_ad(
         list(analysis.periods),
         {p: len(o) for p, o in analysis.periods.items()},
@@ -276,7 +250,6 @@ def report_analysis(report: Report, analysis: Analysis, config: Config) -> dict:
                 "occurrence_id": occurrence.id,
                 "date_utc": _iso(occurrence.occurrence_date),
                 "mosaique": analysis.mosaic_urls.get(occurrence.id),
-                "transcript": representative.features.transcript,
                 "lisible": representative.features.is_usable(config.thresholds),
                 "groupe": representative.group,
                 "decision_periode": period_decision.kind,
@@ -285,7 +258,6 @@ def report_analysis(report: Report, analysis: Analysis, config: Config) -> dict:
                     f"{g}:{n}" for g, n in sorted(period_decision.counts.items())
                 ),
                 "sim_mosaique_reference": reference.mosaic if reference else None,
-                "sim_transcript_reference": reference.transcript if reference else None,
             }
         )
     row = {
@@ -308,9 +280,6 @@ def report_analysis(report: Report, analysis: Analysis, config: Config) -> dict:
         "nb_periodes_non_verifiees": kinds.count(PERIOD_UNVERIFIED),
         "video_pub_meme_spot": decision.video.same if decision.video else None,
         "sim_mosaique_video_pub": decision.video.mosaic if decision.video else None,
-        "sim_transcript_video_pub": decision.video.transcript
-        if decision.video
-        else None,
         "decision": decision.decision,
         "action": "aucune",
         "mosaique_pub": analysis.ad_mosaic_url,
@@ -325,7 +294,11 @@ async def split(
     """Plan of the split of a mixed ad; with SPLIT_APPLY, exports the new ads and applies it."""
     ad = analysis.ad
     plan = split_apply.build_plan(
-        ad.id, analysis.periods, analysis.decision, analysis.representatives
+        ad.id,
+        analysis.periods,
+        analysis.decision,
+        analysis.representatives,
+        config.min_group_occurrences,
     )
     row["nb_nouvelles_pubs"] = len(plan.new_ads)
     if config.max_new_ads_per_ad and len(plan.new_ads) > config.max_new_ads_per_ad:
@@ -435,8 +408,9 @@ async def split(
         row["action"] = "erreur"
         row["message"] = applied.error
     else:
-        row["action"] = "appliquee" if applied.old_ad_deleted else "aucune_video"
+        row["action"] = "appliquee" if applied.moved else "aucune_video"
         row["nb_occurrences_deplacees"] = sum(len(m) for m in applied.moved.values())
+        row["nb_occurrences_supprimees"] = len(applied.trashed)
         # every live occurrence left on the old ad: the window's ones, and the ones out of the window
         row["nb_occurrences_restees"] = nb_live_occurrences(session, ad.id)
 
@@ -450,11 +424,6 @@ async def run(config: Config) -> Report:
     if config.selection.ad_ids:
         # the given ads, even with fewer periods
         config.selection.min_periods = 1
-    if not config.transcripts:
-        logger.warning("No transcript (TRANSCRIPTS=false): mosaics only")
-    transcripts_reader = (
-        MediatreeTranscripts(config.transcript_sources) if config.transcripts else None
-    )
     fs = get_s3_filesystem()
     started = time.monotonic()
     try:
@@ -462,7 +431,7 @@ async def run(config: Config) -> Report:
             ads = candidates(session, config.selection)
             logger.info(
                 f"Split of the mixed ads, run {run_id}: {len(ads)} ad(s) to check, "
-                f"apply={config.apply}, transcripts={config.transcripts}"
+                f"apply={config.apply}"
             )
             for index, candidate in enumerate(ads, 1):
                 if (
@@ -474,9 +443,7 @@ async def run(config: Config) -> Report:
                     )
                     break
                 try:
-                    analysis = await analyse(
-                        session, fs, candidate, config, transcripts_reader
-                    )
+                    analysis = await analyse(session, fs, candidate, config)
                     row = report_analysis(report, analysis, config)
                     if analysis.decision.to_split:
                         await split(session, fs, analysis, config, report, row)

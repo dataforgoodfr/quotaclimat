@@ -19,6 +19,7 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
     order_candidates,
 )
 from quotaclimat.data_ingestion.advertising.tools.ad_merge import MERGE_STATUS_ACTIVE
+from quotaclimat.data_ingestion.advertising.tools.ad_split import is_split_ad
 
 PARIS = ZoneInfo("Europe/Paris")
 UTC = ZoneInfo("UTC")
@@ -94,11 +95,13 @@ def _live_in_window(window: Window):
 
 
 def excluded_ad():
-    """SQL condition: an ad this job leaves alone. Soft deleted, without media, or part of a merge of split
+    """SQL condition: an ad this job leaves alone. Soft deleted, without media, part of a merge of split
     pieces (merged ad, or source of an active merge): its occurrences come from the merge
-    (s04_consolidation/README.md), splitting it would break the merge."""
+    (s04_consolidation/README.md), splitting it would break the merge. Or already split by this job: it keeps
+    the occurrences that were not moved, a new split would make duplicates of the new ads."""
     return or_(
         Ad.deleted_at.is_not(None),
+        is_split_ad(),
         Ad.fragment_type == "no_data",
         exists(select(1).where(Ad_Merge.merged_ad_id == Ad.id)),
         exists(

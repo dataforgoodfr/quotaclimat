@@ -405,6 +405,9 @@ Resources marked *per country* are `for_each` over the `countries` input (addres
 | IAM Application | `scaleway_iam_application.mediatree_videos_application` | App identity scoped to the `mediatree-videos` bucket (project-wide in practice) |
 | IAM Policy | `scaleway_iam_policy.mediatree_videos_policy` | Object storage read/write for `mediatree_videos_application` |
 | IAM API key | `scaleway_iam_api_key.mediatree_videos_api_key` | Credentials for `mediatree_videos_application` |
+| IAM Application | `scaleway_iam_application.mediatree_videos_retention_application` | App identity of the Windmill flow `f/quotaclimat/mediatree_bucket_retention` (moves old day folders to GLACIER, deletes the oldest) |
+| IAM Policy | `scaleway_iam_policy.mediatree_videos_retention_policy` | Object storage read/write/delete for `mediatree_videos_retention_application` (project-wide in practice) |
+| IAM API key | `scaleway_iam_api_key.mediatree_videos_retention_api_key` | Credentials for `mediatree_videos_retention_application`, in `.env.secrets` as `MEDIATREE_VIDEOS_RETENTION_SCW_ACCESS`/`_SECRET` |
 
 ### `rrs` (`live/rrs/template/`)
 | Resource | Address | Purpose |

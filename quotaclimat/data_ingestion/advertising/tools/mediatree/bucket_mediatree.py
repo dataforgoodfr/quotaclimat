@@ -23,6 +23,8 @@ BUCKET_NAME = os.environ.get("MEDIATREE_BUCKET_NAME", "mediatree-videos-prod")
 REGION = "fr-par"
 ENDPOINT_URL = f"https://s3.{REGION}.scw.cloud"
 AD_S3_PREFIX = "ads"
+# Storage class of the archives moved to cold storage by bucket_retention: not downloadable
+GLACIER_STORAGE_CLASS = "GLACIER"
 
 # libx264 settings of the videos cut or rebuilt for the ads. The default preset (medium) took most of the
 # CPU of the exportation; veryfast encodes ~40% faster for a file of about the same size. Each ffmpeg is
@@ -100,18 +102,36 @@ def _get_s3_archive_keys_for_part(
 
 
 async def _ls_day_archives(
-    fs: s3fs.S3FileSystem, channel: str, day: date, refresh: bool = False
+    fs: s3fs.S3FileSystem,
+    channel: str,
+    day: date,
+    refresh: bool = False,
+    readable_only: bool = False,
 ) -> list[str]:
     """Keys of the 2-minutes archives of `channel` on `day` (UTC calendar date). When the
     usual folder has none, the fallback folders are tried (see MEDIATREE_CHANNEL_FALLBACKS).
     Raises FileNotFoundError when no folder exists for that day.
+
+    With `readable_only`, archives in the GLACIER storage class (moved there by
+    `bucket_retention` after a few months) are left out: they cannot be downloaded
+    without being restored first.
     """
     usual_channel, *fallbacks = _mediatree_channels(channel)
     folder_found = False
     for mediatree_channel in [usual_channel, *fallbacks]:
         try:
             folder = _get_s3_folder(mediatree_channel, day)
-            keys = await (fs._ls(folder, refresh=True) if refresh else fs._ls(folder))
+            if readable_only:
+                entries = await fs._ls(folder, detail=True, refresh=refresh)
+                keys = [
+                    entry["name"]
+                    for entry in entries
+                    if entry.get("StorageClass") != GLACIER_STORAGE_CLASS
+                ]
+            else:
+                keys = await (
+                    fs._ls(folder, refresh=True) if refresh else fs._ls(folder)
+                )
         except FileNotFoundError:
             continue
         folder_found = True
@@ -630,9 +650,12 @@ async def list_available_part_starts(
 ) -> set[datetime]:
     """UTC start datetimes of the 2-minutes archives in the bucket for `channel` on `day`
     (UTC calendar date), without downloading them. Empty when the day folder doesn't exist.
+    Archives in GLACIER are not available (see `_ls_day_archives`).
     """
     try:
-        keys = await _ls_day_archives(fs, channel, day, refresh=True)
+        keys = await _ls_day_archives(
+            fs, channel, day, refresh=True, readable_only=True
+        )
     except FileNotFoundError:
         return set()
 

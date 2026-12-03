@@ -1,0 +1,166 @@
+from datetime import date
+
+import pytest
+
+from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_retention import (
+    action_for_day,
+    list_days,
+    run,
+)
+
+BUCKET = "mediatree-videos-prod"
+TODAY = date(2026, 12, 3)
+
+
+class FakePaginator:
+    def __init__(self, client):
+        self.client = client
+
+    def paginate(self, Bucket, Prefix, Delimiter=None):
+        keys = sorted(k for k in self.client.objects if k.startswith(Prefix))
+        if Delimiter is None:
+            yield {"Contents": [{"Key": k, **self.client.objects[k]} for k in keys]}
+            return
+        prefixes = sorted(
+            {
+                Prefix + k[len(Prefix) :].split(Delimiter)[0] + Delimiter
+                for k in keys
+                if Delimiter in k[len(Prefix) :]
+            }
+        )
+        yield {"CommonPrefixes": [{"Prefix": p} for p in prefixes]}
+
+
+class FakeS3Client:
+    """The part of boto3's S3 client used by bucket_retention."""
+
+    def __init__(self, keys, glacier=()):
+        self.objects = {
+            k: {"Size": 10, "StorageClass": "GLACIER" if k in glacier else "STANDARD"}
+            for k in keys
+        }
+        self.copies = []
+        self.deleted = []
+
+    def get_paginator(self, name):
+        assert name == "list_objects_v2"
+        return FakePaginator(self)
+
+    def copy_object(self, Bucket, Key, CopySource, StorageClass, MetadataDirective):
+        assert CopySource == {"Bucket": Bucket, "Key": Key}
+        assert MetadataDirective == "COPY"
+        self.objects[Key]["StorageClass"] = StorageClass
+        self.copies.append(Key)
+
+    def delete_objects(self, Bucket, Delete):
+        for obj in Delete["Objects"]:
+            del self.objects[obj["Key"]]
+            self.deleted.append(obj["Key"])
+        return {}
+
+
+def key(channel, day, name="a.tar"):
+    return f"output/{channel}/{day:%Y/%m/%d}/{name}"
+
+
+RECENT = date(2026, 11, 1)  # 32 days
+OLD = date(2026, 8, 1)  # 124 days
+VERY_OLD = date(2025, 11, 1)  # 397 days
+
+
+@pytest.mark.parametrize(
+    "day,expected",
+    [
+        (date(2026, 9, 4), None),  # exactly 90 days: kept
+        (date(2026, 9, 3), "glacier"),  # 91 days
+        (date(2025, 12, 2), "glacier"),  # exactly 366 days: not deleted yet
+        (date(2025, 12, 1), "delete"),  # 367 days
+    ],
+)
+def test_action_for_day(day, expected):
+    assert action_for_day(day, TODAY, 90, 366) == expected
+
+
+def test_list_days_ignores_unexpected_folders():
+    client = FakeS3Client(
+        [
+            key("tf1", OLD),
+            "output/tf1/2026/08/xx/a.tar",
+            "output/tf1/tmp/a.tar",
+            "output/tf1/2026/13/01/a.tar",
+        ]
+    )
+    assert list_days(client, BUCKET, "tf1") == [OLD]
+
+
+def test_run_moves_old_days_and_deletes_very_old_ones():
+    client = FakeS3Client(
+        [
+            key("tf1", RECENT),
+            key("tf1", OLD, "a.tar"),
+            key("tf1", OLD, "b.tar"),
+            key("sudradio", OLD),
+            key("tf1", VERY_OLD, "a.tar"),
+            key("tf1", VERY_OLD, "b.tar"),
+            "ads/tf1/2025/01/01/a.mp4",  # outside output/: never touched
+        ],
+        glacier=[key("tf1", OLD, "b.tar")],
+    )
+    summary = run(client, BUCKET, TODAY, 90, 366)
+
+    assert sorted(client.copies) == [key("sudradio", OLD), key("tf1", OLD, "a.tar")]
+    assert sorted(client.deleted) == [
+        key("tf1", VERY_OLD, "a.tar"),
+        key("tf1", VERY_OLD, "b.tar"),
+    ]
+    assert client.objects[key("tf1", RECENT)]["StorageClass"] == "STANDARD"
+    assert "ads/tf1/2025/01/01/a.mp4" in client.objects
+    assert summary.days_moved_to_glacier == 2
+    assert summary.files_moved_to_glacier == 2
+    assert summary.days_deleted == 1
+    assert summary.files_deleted == 2
+    assert summary.errors == []
+
+    # a second run has nothing left to do
+    client.copies.clear()
+    again = run(client, BUCKET, TODAY, 90, 366)
+    assert client.copies == []
+    assert again.files_moved_to_glacier == 0
+    assert again.files_deleted == 0
+
+
+def test_dry_run_changes_nothing():
+    client = FakeS3Client([key("tf1", OLD), key("tf1", VERY_OLD)])
+    summary = run(client, BUCKET, TODAY, 90, 366, dry_run=True)
+    assert client.copies == [] and client.deleted == []
+    assert summary.files_moved_to_glacier == 1
+    assert summary.files_deleted == 1
+
+
+def test_channels_filter():
+    client = FakeS3Client([key("tf1", OLD), key("sudradio", OLD)])
+    run(client, BUCKET, TODAY, 90, 366, channels=["sudradio"])
+    assert client.copies == [key("sudradio", OLD)]
+    with pytest.raises(ValueError, match="sud-radio"):
+        run(client, BUCKET, TODAY, 90, 366, channels=["sud-radio"])
+
+
+def test_a_failed_day_does_not_stop_the_others():
+    client = FakeS3Client([key("tf1", OLD), key("france2", OLD)])
+    copy = client.copy_object
+
+    def failing_copy(**kwargs):
+        if "/tf1/" in kwargs["Key"]:
+            raise RuntimeError("boom")
+        copy(**kwargs)
+
+    client.copy_object = failing_copy
+    summary = run(client, BUCKET, TODAY, 90, 366)
+    assert client.copies == [key("france2", OLD)]
+    assert len(summary.errors) == 1 and "tf1" in summary.errors[0]
+
+
+@pytest.mark.parametrize("glacier,delete", [(0, 366), (366, 366), (400, 366)])
+def test_invalid_thresholds(glacier, delete):
+    with pytest.raises(ValueError):
+        run(FakeS3Client([]), BUCKET, TODAY, glacier, delete)

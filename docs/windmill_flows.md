@@ -10,7 +10,7 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 
 | Folder | Kestra namespace | Contents |
 |---|---|---|
-| `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data` |
+| `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)) |
 | `f/corlab` | `corlab` | `pipeline` |
 | `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test` |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `pulsar_themes` |
@@ -74,6 +74,7 @@ A schedule is a file `<name>.schedule.yaml` in the folder of its flow, pushed wi
 | `f/quotaclimat/barometre_catchup_daily` | `f/quotaclimat/barometre_catchup` | 03:00 | `quotaclimat/barometre-catchup` `daily_schedule` |
 | `f/quotaclimat/barometre_i18n_morning` | `f/quotaclimat/barometre_i18n` | 04:07 | `quotaclimat/barometre-i18n` `morning_schedule` |
 | `f/quotaclimat/main_pipeline_afternoon` | `f/quotaclimat/main_pipeline` | 12:30 | `quotaclimat/main-pipeline` `afternoon_schedule` |
+| `f/quotaclimat/mediatree_bucket_retention_daily` | `f/quotaclimat/mediatree_bucket_retention` | 05:17 | none (`enabled: false` until a first run by hand is checked) |
 
 The files hold every field the server stores (`cron_version`, `no_flow_overlap`, `ws_error_handler_muted`): with one missing, each deploy would rewrite the schedule. As with Kestra, a run starts even if the previous one of the same schedule is still running (`no_flow_overlap: false`). Schedules run as the owner of `WINDMILL_TOKEN`.
 
@@ -143,6 +144,19 @@ The task only adds the groups of `windmill_secrets_folder_perms` and keeps the o
 4. `make tags=windmill ansible`.
 
 Keep the Kestra flow in sync while Kestra is kept for a rollback.
+
+## Mediatree bucket retention
+
+`f/quotaclimat/mediatree_bucket_retention` has no Kestra copy. It runs `quotaclimat/data_ingestion/advertising/tools/mediatree/bucket_retention.py` (image `quotaclimat_base`) on the bucket `mediatree-videos-prod`, day folder by day folder (`output/<channel>/YYYY/MM/DD/`, UTC days):
+
+- the files of a day older than `glacier_after_days` (default 90) are moved to the `GLACIER` storage class (copy of each file onto itself, metadata kept; a file already in `GLACIER` is skipped);
+- a day older than `delete_after_days` (default 366) is deleted, every file of its folder.
+
+"Older than" is strict and counted from the date of the folder, not from the upload of the files. Only `output/` is touched. Inputs: `channels` (mediatree's folder names, comma-separated, empty for all) and `dry_run` (logs what would change). The result of the run gives the days, files and GB moved or deleted; a failed day is logged, the others go on, and the run fails at the end.
+
+The advertising jobs no longer see a day in `GLACIER`: `list_available_part_starts` (`bucket_mediatree.py`) leaves its archives out, so manual corrections look for another occurrence and screenshots mark the occurrence `missing_source`.
+
+It uses its own key (`MEDIATREE_VIDEOS_RETENTION_SCW_ACCESS`/`_SECRET`, `scaleway_iam_api_key.mediatree_videos_retention_api_key` of the `barometre` target, with the Delete permission). The schedule `mediatree_bucket_retention_daily` is deployed disabled: run the flow by hand with `dry_run`, then on one channel, before setting `enabled: true`.
 
 ## Running a flow by hand
 

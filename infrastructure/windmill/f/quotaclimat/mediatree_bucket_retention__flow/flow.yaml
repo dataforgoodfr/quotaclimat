@@ -28,7 +28,7 @@ value:
               "cd /app && python -m quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_retention",
               `--glacier-after-days ${Number(flow_input.glacier_after_days ?? 90)}`,
               `--delete-after-days ${Number(flow_input.delete_after_days ?? 366)}`,
-              (flow_input.channels ?? "tf1,france2,fr3-idf,france3,m6,arte,bfmtv,lci,franceinfotv,itele,france24") ? `--channels '${(flow_input.channels ?? "tf1,france2,fr3-idf,france3,m6,arte,bfmtv,lci,franceinfotv,itele,france24").replace(/[^a-zA-Z0-9_,-]/g, "")}'` : "",
+              (flow_input.channels ?? "arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc") ? `--channels '${(flow_input.channels ?? "arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc").replace(/[^a-zA-Z0-9_,-]/g, "")}'` : "",
               (flow_input.keep_everything_since ?? "2026-09-01") ? `--keep-everything-since '${(flow_input.keep_everything_since ?? "2026-09-01").replace(/[^0-9-]/g, "")}'` : "",
               (flow_input.dry_run ?? false) ? "--dry-run" : ""
             ].join(" ")]
@@ -79,7 +79,7 @@ schema:
       description: Comma-separated folder names under output/ (mediatree's names). Default, the TV
         channels (france3 holds fr3-idf for a while); the other folders (radios) are left alone. Empty
         for every folder, radios included. A listed channel without folder is only reported.
-      default: tf1,france2,fr3-idf,france3,m6,arte,bfmtv,lci,franceinfotv,itele,france24
+      default: arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc
     keep_everything_since:
       type: string
       description: YYYY-MM-DD. The day folders from this date on are never touched, whatever their

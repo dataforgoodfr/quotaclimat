@@ -154,7 +154,7 @@ Keep the Kestra flow in sync while Kestra is kept for a rollback.
 
 "Older than" is strict and counted from the date of the folder, not from the upload of the files. Only `output/` is touched. Other inputs:
 
-- `channels`: mediatree's folder names, comma-separated. Default: the TV channels (`tf1,france2,fr3-idf,france3,m6,arte,bfmtv,lci,franceinfotv,itele,france24`, `france3` holding `fr3-idf` for a while); the radios are left alone. Empty for every folder. The result lists the channels processed, those without folder and the folders left alone;
+- `channels`: mediatree's folder names, comma-separated. Default: the TV channels (`arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc`, `france3` holding `fr3-idf` for a while); the radios (`europe1`, `france-culture`, `france-info`, `france-inter`, `rfi`, `rmc`, `rtl`, `sudradio`) are left alone. A new TV folder in the bucket is not processed until it is added to this default. Empty for every folder. The result lists the channels processed, those without folder and the folders left alone;
 - `keep_everything_since` (default `2026-09-01`): the days from this date on are never touched, whatever their age. Temporary: to remove in a month or two (empty the default, or drop the input);
 - `dry_run`: logs what would change. The result of the run gives the days, files and GB moved or deleted; a failed day is logged, the others go on, and the run fails at the end.
 

@@ -68,11 +68,7 @@
     sso_metabase_admin_email: "{{ lookup('env', 'SSO_METABASE_ADMIN_EMAIL') }}"
     sso_metabase_admin_password: "{{ lookup('env', 'SSO_METABASE_ADMIN_PASSWORD') }}"
     sso_client_secret: "{{ lookup('env', 'SSO_CLIENT_SECRET') }}"
-    # Secret of the Keycloak client metabase-sso-admin (service account of the adapter)
-    sso_admin_client_secret: "{{ lookup('env', 'SSO_ADMIN_CLIENT_SECRET') }}"
     sso_session_secret: "{{ lookup('env', 'SSO_SESSION_SECRET') }}"
-    sso_google_client_id: "{{ lookup('env', 'SSO_GOOGLE_CLIENT_ID') }}"
-    sso_google_client_secret: "{{ lookup('env', 'SSO_GOOGLE_CLIENT_SECRET') }}"
     sso_allowed_email_domains: "{{ lookup('env', 'SSO_ALLOWED_EMAIL_DOMAINS') | default('dataforgood.fr,quotaclimat.org', true) }}"
     # Metabase groups (exact names) an SSO login may add the user to, from the Keycloak groups of the same name.
     # Default: the lines of compose/sso/groups.txt (also read by bin/keycloak_create_groups.sh);

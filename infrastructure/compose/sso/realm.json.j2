@@ -19,28 +19,7 @@
     "ssl": "false"
   },
 {% endif %}
-  "users": [
-    {
-      "username": "service-account-metabase-sso-admin",
-      "enabled": true,
-      "serviceAccountClientId": "metabase-sso-admin",
-      "clientRoles": {
-        "realm-management": ["manage-users", "view-users", "query-groups"]
-      }
-    }
-  ],
   "clients": [
-    {
-      "clientId": "metabase-sso-admin",
-      "name": "Metabase SSO adapter (admin API, first-login group mirroring)",
-      "enabled": true,
-      "protocol": "openid-connect",
-      "publicClient": false,
-      "secret": "{{ sso_admin_client_secret }}",
-      "serviceAccountsEnabled": true,
-      "standardFlowEnabled": false,
-      "directAccessGrantsEnabled": false
-    },
     {
       "clientId": "metabase-sso",
       "name": "Metabase SSO adapter",
@@ -72,23 +51,6 @@
           }
         }
       ]
-    }
-  ],
-  "identityProviders": [
-    {
-      "alias": "google",
-      "displayName": "Google",
-      "providerId": "google",
-      "enabled": true,
-      "trustEmail": true,
-      "firstBrokerLoginFlowAlias": "first broker login",
-      "config": {
-        "clientId": "{{ sso_google_client_id }}",
-        "clientSecret": "{{ sso_google_client_secret }}",
-        "hostedDomain": "*",
-        "syncMode": "IMPORT",
-        "defaultScope": "openid profile email"
-      }
     }
   ]
 }

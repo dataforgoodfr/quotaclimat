@@ -32,7 +32,7 @@ SESSION_MAX_AGE = int(os.environ.get("SESSION_MAX_AGE", 14 * 24 * 3600))
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "change-me")
 ALLOW_ANY_DOMAIN = os.environ.get("ALLOW_ANY_DOMAIN", "false").lower() == "true"
 
-# One org (Keycloak, which brokers Google). Same dict shape as the multi-IdP version.
+# One org (a Keycloak realm, reached on its public URL). Same dict shape as the multi-IdP version.
 ORGS = {
     "keycloak": {
         "label": "Keycloak",
@@ -277,7 +277,7 @@ async def mirror_metabase_groups_to_keycloak(sub: str, uid: int, allowed: list[s
 
 
 # --------------------------------------------------------------------------
-# Logout: Metabase's "Sign out" only ends the Metabase session. The Keycloak (and Google) session would sign the
+# Logout: Metabase's "Sign out" only ends the Metabase session. The Keycloak session would sign the
 # user straight back in, so the adapter also ends the Keycloak session (see metabase_logout).
 # State is in memory, which is why the adapter runs as a single replica: after a restart the ID token of a
 # running session is unknown, and Keycloak asks the user to confirm the logout instead.

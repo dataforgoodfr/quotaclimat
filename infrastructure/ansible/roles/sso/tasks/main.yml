@@ -20,12 +20,9 @@
       KEYCLOAK_ADMIN_USER: "{{ keycloak_admin_user }}"
       KEYCLOAK_ADMIN_PASSWORD: "{{ keycloak_admin_password }}"
       SSO_CLIENT_SECRET: "{{ sso_client_secret }}"
-      SSO_ADMIN_CLIENT_SECRET: "{{ sso_admin_client_secret }}"
       SSO_SESSION_SECRET: "{{ sso_session_secret }}"
       SSO_METABASE_ADMIN_EMAIL: "{{ sso_metabase_admin_email }}"
       SSO_METABASE_ADMIN_PASSWORD: "{{ sso_metabase_admin_password }}"
-      SSO_GOOGLE_CLIENT_ID: "{{ sso_google_client_id }}"
-      SSO_GOOGLE_CLIENT_SECRET: "{{ sso_google_client_secret }}"
 
 - name: Create sso directory
   file:
@@ -75,10 +72,10 @@
   until: keycloak_health.stdout == 'healthy'
   changed_when: false
 
-# The realm is imported on Keycloak's first start only: bring the Google client and the two client secrets in line
-# with .env.secrets at every deploy (compose/sso/sync_keycloak.sh runs inside the container, on localhost). The values
-# go through the environment, never the command line.
-- name: Sync the Google and client secrets into Keycloak
+# The realm is imported on Keycloak's first start only: bring the client secret in line with .env.secrets at every
+# deploy (compose/sso/sync_keycloak.sh runs inside the container, on localhost). The values go through the
+# environment, never the command line.
+- name: Sync the client secret into Keycloak
   command:
     argv:
       - docker
@@ -91,13 +88,7 @@
       - -e
       - KC_REALM
       - -e
-      - GOOGLE_CLIENT_ID
-      - -e
-      - GOOGLE_CLIENT_SECRET
-      - -e
       - SSO_CLIENT_SECRET
-      - -e
-      - SSO_ADMIN_CLIENT_SECRET
       - keycloak
       - bash
       - -s
@@ -106,10 +97,7 @@
     KC_ADMIN_USER: "{{ keycloak_admin_user }}"
     KC_ADMIN_PASSWORD: "{{ keycloak_admin_password }}"
     KC_REALM: "{{ keycloak_realm }}"
-    GOOGLE_CLIENT_ID: "{{ sso_google_client_id }}"
-    GOOGLE_CLIENT_SECRET: "{{ sso_google_client_secret }}"
     SSO_CLIENT_SECRET: "{{ sso_client_secret }}"
-    SSO_ADMIN_CLIENT_SECRET: "{{ sso_admin_client_secret }}"
   register: keycloak_sync
   changed_when: "'set' in keycloak_sync.stdout"
 

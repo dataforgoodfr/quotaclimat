@@ -54,17 +54,21 @@ def is_past_period(first_detection_date: datetime, occurrence_date: datetime) ->
 
 
 def chain_segments(
-    first_detection_date: datetime, occurrence_dates: Sequence[datetime]
+    first_detection_date: datetime,
+    occurrence_dates: Sequence[datetime],
+    since: datetime | None = None,
 ) -> list[int]:
     """Position in the chain (0: the ad itself, 1: its child, 2: the child of its child...) of each occurrence,
     in the order of occurrence_dates (sorted). A child starts at its first occurrence past the period of the
-    previous ad of the chain."""
+    previous ad of the chain. The occurrences before `since` stay on the ad (0), even past its period: an ad
+    first detected in January has its first child at its first occurrence from `since` on."""
     segments = []
     segment, start = 0, first_detection_date
     for occurrence_date in occurrence_dates:
-        while is_past_period(start, occurrence_date):
-            segment += 1
-            start = occurrence_date
+        if since is None or occurrence_date >= since:
+            while is_past_period(start, occurrence_date):
+                segment += 1
+                start = occurrence_date
         segments.append(segment)
     return segments
 

@@ -3,8 +3,9 @@ go to its child, a new ad without video nor classification (tools/ad_period.py).
 broadcasts (s01_detection/e06_export_classification.py); this job does it for the occurrences already in the
 database. A child that has occurrences past its own period has a child in turn (a chain).
 
-For each ad not deleted nor merged, with live occurrences past its period:
-1. its live occurrences, in date order, are cut in segments: the ad, its child, the child of its child...;
+For each ad not deleted nor merged, with live occurrences past its period (from OCCURRENCE_START on, when set):
+1. its live occurrences, in date order, are cut in segments: the ad, its child, the child of its child...; the
+   occurrences before OCCURRENCE_START stay on the ad, even past its period;
 2. with SPLIT_APPLY=true, the children are created (fingerprints of the ad handed over to the last one), the
    occurrences moved (former ones soft deleted, mosaics copied). Committed every BATCH_SIZE ads.
 Without SPLIT_APPLY, the job only counts. The children are then exported (s02_exportation), classified
@@ -68,6 +69,9 @@ class Config:
     # window on the first detection of the ads (UTC, end excluded)
     start: datetime | None = None
     end: datetime | None = None
+    # the occurrences before it are never moved (UTC): the first child of an ad starts at its first occurrence
+    # past its period from this date on, whatever its first detection
+    occurrence_start: datetime | None = None
     ad_ids: list[str] = field(default_factory=list)
     max_ads: int | None = None  # 0 or unset: no limit
     batch_size: int = 200
@@ -80,6 +84,7 @@ class Config:
             apply=_env_bool("SPLIT_APPLY", False),
             start=_env_date("FIRST_DETECTION_START"),
             end=_env_date("FIRST_DETECTION_END"),
+            occurrence_start=_env_date("OCCURRENCE_START"),
             ad_ids=[
                 a.strip() for a in os.environ.get("AD_IDS", "").split(",") if a.strip()
             ],
@@ -125,6 +130,8 @@ def candidates_query(config: Config):
         query = query.where(Ad.first_detection_date >= config.start)
     if config.end:
         query = query.where(Ad.first_detection_date < config.end)
+    if config.occurrence_start:
+        query = query.where(Ad_Occurrence.occurrence_date >= config.occurrence_start)
     if config.ad_ids:
         query = query.where(Ad.id.in_(config.ad_ids))
     query = query.order_by(Ad.id)
@@ -142,14 +149,21 @@ def _is_mixed_split(ad: Ad) -> bool:
 
 
 def split_ad(
-    session: Session, ad: Ad, occurrences: list[Ad_Occurrence], apply: bool
+    session: Session,
+    ad: Ad,
+    occurrences: list[Ad_Occurrence],
+    apply: bool,
+    occurrence_start: datetime | None = None,
 ) -> tuple[int, int] | str:
-    """Split the live occurrences (in date order) of the ad in its chain. Returns (number of children, number of
-    occurrences moved), or the reason why the ad is skipped. With apply, writes; the caller commits."""
+    """Split the live occurrences (in date order) of the ad in its chain, those before occurrence_start left on
+    the ad. Returns (number of children, number of occurrences moved), or the reason why the ad is skipped. With
+    apply, writes; the caller commits."""
     if _is_mixed_split(ad):
         return "split_mixed_ad"
     segments = chain_segments(
-        ad.first_detection_date, [o.occurrence_date for o in occurrences]
+        ad.first_detection_date,
+        [o.occurrence_date for o in occurrences],
+        since=occurrence_start,
     )
     last = max(segments, default=0)
     if last == 0:
@@ -239,7 +253,13 @@ def run_pass(config: Config, totals: Totals, limit: int | None) -> int:
             ):
                 occurrences[occurrence.ad_id].append(occurrence)
             for ad_id in ad_ids:
-                result = split_ad(session, ads[ad_id], occurrences[ad_id], config.apply)
+                result = split_ad(
+                    session,
+                    ads[ad_id],
+                    occurrences[ad_id],
+                    config.apply,
+                    config.occurrence_start,
+                )
                 if isinstance(result, str):
                     totals.skipped[result].add(ad_id)
                     continue

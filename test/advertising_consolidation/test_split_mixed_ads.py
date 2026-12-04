@@ -22,6 +22,9 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
     apply as split_apply,
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads import (
+    report as split_report,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads import (
     run as split_run,
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads import (
@@ -649,9 +652,27 @@ def test_run_applies_the_split_and_writes_the_report(engine, monkeypatch, tmp_pa
     with Session(engine) as session:
         assert session.get(Ad, "old").deleted_at is None
 
+    # every value of the rows is a column of its file (the writer drops the others silently)
+    for rows, columns in (
+        (report.ads, split_report.ADS_COLUMNS),
+        (report.representatives, split_report.REPRESENTATIVES_COLUMNS),
+        (report.new_ads, split_report.NEW_ADS_COLUMNS),
+        (report.occurrences, split_report.OCCURRENCES_COLUMNS),
+    ):
+        assert {key for row in rows for key in row} <= set(columns)
+
     folder = tmp_path / report.run_id
     with open(folder / "pubs.csv", encoding="utf-8") as f:
-        assert next(csv.DictReader(f))["action"] == "appliquee"
+        row = next(csv.DictReader(f))
+        assert row["action"] == "appliquee"
+        assert row["nb_groupes_confirmes"] == "2"
+        assert row["nb_periodes_isolees"] == "1"
+    with open(folder / "representants.csv", encoding="utf-8") as f:
+        assert {r["groupe_confirme"] for r in csv.DictReader(f)} == {
+            "True",
+            "False",
+            "",
+        }
     with open(folder / "occurrences.csv", encoding="utf-8") as f:
         statuses = {r["occurrence_id"]: r["statut"] for r in csv.DictReader(f)}
     assert (

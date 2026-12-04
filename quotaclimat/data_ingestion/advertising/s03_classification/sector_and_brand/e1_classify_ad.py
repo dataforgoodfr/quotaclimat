@@ -22,6 +22,9 @@ from quotaclimat.data_ingestion.advertising.s03_classification.utils import (
     s3,
     stage_version_stamp,
 )
+from quotaclimat.data_ingestion.advertising.tools.ad_split import (
+    prediction_restarted_with,
+)
 from quotaclimat.utils.logger import getLogger
 
 STAGE = "ad_type"
@@ -93,7 +96,12 @@ def to_update(
     else:
         return None
     entry = {**stamp, "raw_response": parsed, "error": error}
-    return update(Ad).where(Ad.id == ad_id).values(prediction=[entry], **values)
+    # starts the prediction over, but keeps the entries of the splits (link of an ad to its child)
+    return (
+        update(Ad)
+        .where(Ad.id == ad_id)
+        .values(prediction=prediction_restarted_with(entry), **values)
+    )
 
 
 def run(

@@ -19,15 +19,17 @@ SPLIT_APPLY=true MAX_ADS=50 poetry run python -m quotaclimat.data_ingestion.adve
 
 Needs ffmpeg, the buckets (`BUCKET`, `BUCKET_SECRET`, `ADVERTISING_BUCKET_NAME`, `MEDIATREE_BUCKET_NAME`) and the
 database (`POSTGRES_*`), read from `.advertising.env` for a manual run. No optional Poetry group: it runs
-in the image `quotaclimat_with_media_tools` (`entrypoints/ad_s04e03_split_mixed_ads.sh`), as the Scaleway job
-`ad-s04e03-split-mixed-ads` (listed in `.github/scaleway_jobs.yml`, run by hand, not scheduled), whose definition has
-the variables of the exportation job.
+in the image `quotaclimat_with_media_tools` (`entrypoints/ad_s04e03_e04_split.sh`), as the Scaleway job
+`ad-s04e03-e04` (listed in `.github/scaleway_jobs.yml`, run by hand, not scheduled), whose definition has
+the variables of the exportation job. The job also runs `e04_split_by_period` with `SPLIT_STEP=e04`; `SPLIT_STEP=e03`
+(the default) runs this one.
 
 ## Steps
 
 1. **Ads**: not soft deleted, not `no_data`, not part of a merge of split pieces (merged ad, or source of an active
    merge, see `s04_consolidation/README.md`: splitting them would break the merge), not already split by this job
-   (`split_mixed_ad` entry with `new_ad_ids` in `prediction`: a new split would make duplicates of its new ads), with live occurrences on at least
+   (`split_mixed_ad` entry with `new_ad_ids` in `prediction`: a new split would make duplicates of its new ads), nor
+   past its period (`ad_period` entry with `child_ad_id`, see `e04_split_by_period/README.md`), with live occurrences on at least
    `MIN_PERIODS` periods in the window. A period is a channel and a week (Monday to Sunday, Paris time). The most
    broadcast first: duration x occurrences of the window. `AD_IDS` takes the given ads, whatever their number of
    periods.

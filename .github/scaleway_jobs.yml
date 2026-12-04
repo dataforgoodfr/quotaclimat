@@ -54,10 +54,11 @@ jobs:
   - name: ad-s04e02-manual-corrections
     image: quotaclimat_with_media_tools
     startup_command: [./entrypoints/ad_s04e02_manual_corrections.sh]
-  # Run by hand, SPLIT_APPLY=false (report only) unless set in the run
-  - name: ad-s04e03-split-mixed-ads
+  # Run by hand, SPLIT_APPLY=false (report only) unless set in the run. SPLIT_STEP=e03 (default): split of the
+  # mixed ads, e04: split of the ads by period
+  - name: ad-s04e03-e04
     image: quotaclimat_with_media_tools
-    startup_command: [./entrypoints/ad_s04e03_split_mixed_ads.sh]
+    startup_command: [./entrypoints/ad_s04e03_e04_split.sh]
   - name: ad-s05e01-brand-groups-enrichment
     image: quotaclimat_base
     startup_command: [./entrypoints/ad_s05e01_brand_groups_enrichment.sh]

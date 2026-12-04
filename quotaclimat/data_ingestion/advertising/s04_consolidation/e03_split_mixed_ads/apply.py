@@ -243,7 +243,9 @@ class Applied:
     error: str | None = None
 
 
-def _copy_screenshots(session: Session, ad_id: str, moved: dict[str, str]) -> None:
+def copy_occurrence_screenshots(
+    session: Session, ad_id: str, moved: dict[str, str]
+) -> None:
     """The mosaic of a moved occurrence also describes its new occurrence: same broadcast."""
     rows = session.scalars(
         select(Ad_Screenshot).where(
@@ -322,7 +324,7 @@ def apply_plan(
             )
             session.flush()
         moved = move_occurrences(session, new_ad.id, occurrences)
-        _copy_screenshots(session, new_ad.id, moved)
+        copy_occurrence_screenshots(session, new_ad.id, moved)
         applied.moved[new_ad.id] = moved
 
     if applied.moved:

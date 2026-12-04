@@ -23,7 +23,7 @@ BUCKET_NAME = os.environ.get("MEDIATREE_BUCKET_NAME", "mediatree-videos-prod")
 REGION = "fr-par"
 ENDPOINT_URL = f"https://s3.{REGION}.scw.cloud"
 AD_S3_PREFIX = "ads"
-# Storage class of the archives moved to cold storage by bucket_retention: not downloadable
+# Storage class of the archives moved to cold storage by mediatree/bucket_videos/bucket_retention: not downloadable
 GLACIER_STORAGE_CLASS = "GLACIER"
 
 # libx264 settings of the videos cut or rebuilt for the ads. The default preset (medium) took most of the
@@ -113,7 +113,7 @@ async def _ls_day_archives(
     Raises FileNotFoundError when no folder exists for that day.
 
     With `readable_only`, archives in the GLACIER storage class (moved there by
-    `bucket_retention` after a few months) are left out: they cannot be downloaded
+    `mediatree.bucket_videos.bucket_retention` after a few months) are left out: they cannot be downloaded
     without being restored first.
     """
     usual_channel, *fallbacks = _mediatree_channels(channel)

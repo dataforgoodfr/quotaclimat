@@ -147,7 +147,7 @@ Keep the Kestra flow in sync while Kestra is kept for a rollback.
 
 ## Mediatree bucket retention
 
-`f/quotaclimat/mediatree_bucket_retention` has no Kestra copy. It runs `quotaclimat/data_ingestion/advertising/tools/mediatree/bucket_retention.py` (image `quotaclimat_base`) on the bucket `mediatree-videos-prod`, day folder by day folder (`output/<channel>/YYYY/MM/DD/`, UTC days):
+`f/quotaclimat/mediatree_bucket_retention` has no Kestra copy. It runs `quotaclimat/data_ingestion/mediatree/bucket_videos/bucket_retention.py` (image `quotaclimat_base`) on the bucket `mediatree-videos-prod`, day folder by day folder (`output/<channel>/YYYY/MM/DD/`, UTC days):
 
 - the files of a day older than `glacier_after_days` (default 90) are moved to the `GLACIER` storage class (copy of each file onto itself, metadata kept; a file already in `GLACIER` is skipped);
 - a day older than `delete_after_days` (default 366) is deleted, every file of its folder.

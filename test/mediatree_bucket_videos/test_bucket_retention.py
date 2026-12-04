@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_retention import (
+from quotaclimat.data_ingestion.mediatree.bucket_videos.bucket_retention import (
     action_for_day,
     list_days,
     run,

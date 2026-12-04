@@ -13,7 +13,7 @@ the prefix output/ is touched, and with --channels only the listed channel folde
 screenshots): a day in GLACIER is no longer available to them, as if its archives were gone.
 
 Usage:
-    poetry run python -m quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_retention \
+    poetry run python -m quotaclimat.data_ingestion.mediatree.bucket_videos.bucket_retention \
         [--glacier-after-days 90] [--delete-after-days 366] [--channels tf1,france2] \
         [--keep-everything-since 2026-09-01] [--dry-run]
 

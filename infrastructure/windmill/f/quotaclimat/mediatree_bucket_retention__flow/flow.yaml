@@ -8,7 +8,7 @@ description: |-
   advertising jobs (exportation, manual corrections, screenshots).
   Only the channels of the `channels` input are touched (the TV channels by
   default, radios left alone), and never the days from keep_everything_since on.
-  Code: quotaclimat/data_ingestion/advertising/tools/mediatree/bucket_retention.py.
+  Code: quotaclimat/data_ingestion/mediatree/bucket_videos/bucket_retention.py.
   No Kestra copy (flow created after the move to Windmill).
 value:
   modules:
@@ -25,7 +25,7 @@ value:
           type: javascript
           expr: |-
             ["/bin/sh", "-c", [
-              "cd /app && python -m quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_retention",
+              "cd /app && python -m quotaclimat.data_ingestion.mediatree.bucket_videos.bucket_retention",
               `--glacier-after-days ${Number(flow_input.glacier_after_days ?? 90)}`,
               `--delete-after-days ${Number(flow_input.delete_after_days ?? 366)}`,
               (flow_input.channels ?? "arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc") ? `--channels '${(flow_input.channels ?? "arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc").replace(/[^a-zA-Z0-9_,-]/g, "")}'` : "",

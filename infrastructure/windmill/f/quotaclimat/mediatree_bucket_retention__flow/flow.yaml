@@ -1,0 +1,92 @@
+summary: quotaclimat/mediatree_bucket_retention
+description: |-
+  Retention of mediatree's video bucket (mediatree-videos-prod), by day folder
+  output/<channel>/YYYY/MM/DD/ (UTC days): the files of a day older than
+  glacier_after_days are moved to the GLACIER storage class, a day older than
+  delete_after_days is deleted. The age is counted from the date of the folder,
+  not from the upload of the files. A day in GLACIER is no longer read by the
+  advertising jobs (exportation, manual corrections, screenshots).
+  Only the channels of the `channels` input are touched (the TV channels by
+  default, radios left alone), and never the days from keep_everything_since on.
+  Code: quotaclimat/data_ingestion/mediatree/bucket_videos/bucket_retention.py.
+  No Kestra copy (flow created after the move to Windmill).
+value:
+  modules:
+  - id: bucket_retention
+    summary: move old days to GLACIER, delete the oldest
+    value:
+      type: script
+      path: f/shared/docker_run
+      input_transforms:
+        image:
+          type: static
+          value: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
+        entrypoint:
+          type: javascript
+          expr: |-
+            ["/bin/sh", "-c", [
+              "cd /app && python -m quotaclimat.data_ingestion.mediatree.bucket_videos.bucket_retention",
+              `--glacier-after-days ${Number(flow_input.glacier_after_days ?? 90)}`,
+              `--delete-after-days ${Number(flow_input.delete_after_days ?? 366)}`,
+              (flow_input.channels ?? "arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc") ? `--channels '${(flow_input.channels ?? "arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc").replace(/[^a-zA-Z0-9_,-]/g, "")}'` : "",
+              (flow_input.keep_everything_since ?? "2026-09-01") ? `--keep-everything-since '${(flow_input.keep_everything_since ?? "2026-09-01").replace(/[^0-9-]/g, "")}'` : "",
+              (flow_input.dry_run ?? false) ? "--dry-run" : ""
+            ].join(" ")]
+        env:
+          type: static
+          value:
+            LOGLEVEL: INFO
+            MEDIATREE_BUCKET_NAME: mediatree-videos-prod
+            MAX_WORKERS: 16
+        secret_env:
+          type: static
+          value:
+            BUCKET: f/secrets/SCW_ACCESS
+            BUCKET_SECRET: f/secrets/SCW_SECRET
+        registry:
+          type: static
+          value: rg.fr-par.scw.cloud/namespace-barometre
+        registry_password_secret:
+          type: static
+          value: f/secrets/SCW_SECRET
+        shm_size:
+          type: static
+          value: 64m
+        stdout_logs:
+          type: static
+          value: true
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  order:
+  - glacier_after_days
+  - delete_after_days
+  - channels
+  - keep_everything_since
+  - dry_run
+  properties:
+    glacier_after_days:
+      type: integer
+      description: A day folder older than this many days (strictly) is moved to GLACIER.
+      default: 90
+    delete_after_days:
+      type: integer
+      description: A day folder older than this many days (strictly) is deleted. Must be greater than
+        glacier_after_days.
+      default: 366
+    channels:
+      type: string
+      description: Comma-separated folder names under output/ (mediatree's names). Default, the TV
+        channels (france3 holds fr3-idf for a while); the other folders (radios) are left alone. Empty
+        for every folder, radios included. A listed channel without folder is only reported.
+      default: arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc
+    keep_everything_since:
+      type: string
+      description: YYYY-MM-DD. The day folders from this date on are never touched, whatever their
+        age. Empty to remove the limit.
+      default: '2026-09-01'
+    dry_run:
+      type: boolean
+      description: Lists what would be moved or deleted (logs and result) without changing anything.
+      default: false
+  required: []

@@ -46,7 +46,8 @@ START_DATE=2026-04-01 END_DATE=2026-04-08 CHANNELS=tf1,m6 poetry run python -m q
 - **Occurrences**: the 2-minutes archives of the mediatree bucket (`output/<channel>/<yyyy>/<mm>/<dd>/`),
   the ones the exportation cuts the ads from. The occurrences are streamed from Postgres one channel and
   UTC day at a time. The day folders are listed first: an occurrence with a frame in an archive missing
-  from the bucket is marked `missing_source` (with the missing archives in `details`), without
+  from the bucket, or moved to `GLACIER` by the retention flow (`docs/windmill_flows.md`, "Mediatree bucket
+  retention"), is marked `missing_source` (with the missing archives in `details`), without
   downloading anything; these are left for the Mediatree link. The archives of the other occurrences of
   the group are downloaded once (mp4 only) and deleted after the group. The frames are taken at the
   nominal times of the archives (start of the archive in its name): a shift of the archive (overlap, see

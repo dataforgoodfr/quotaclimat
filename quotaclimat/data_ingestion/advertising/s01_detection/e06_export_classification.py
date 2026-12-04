@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from postgres.database_connection import get_db_session
 from postgres.schemas.advertising.models import Ad, Ad_Occurrence
+from quotaclimat.data_ingestion.advertising.tools.ad_period import prepare_children
 
 from .e04_group_chunks import canonical
 from .e05_classify_fragments import Fragment
@@ -111,8 +112,21 @@ def database_storage_save(fragments: list[Fragment], fingerprint_hash: str):
         ads: list[Ad] = []
         occurrences: list[Ad_Occurrence] = []
 
+        # A known ad is matched only for AD_PERIOD after its first detection: the broadcasts after its period go
+        # to its child, created here with its fingerprints (tools/ad_period.py)
+        known_dates = {
+            group_id: [datetime.fromtimestamp(f.start_sec) for f in group_fragments]
+            for group_id, group_fragments in groups.items()
+            if any(f.classification == "already_known_ad" for f in group_fragments)
+        }
+        routes = (
+            prepare_children(session, known_dates, origin="detection")
+            if known_dates
+            else {}
+        )
+
         for group_id, group_fragments in groups.items():
-            if any(f.classification == "already_known_ad" for f in group_fragments):
+            if group_id in known_dates:
                 # We reuse the group_id because it should be the ad id. We jump to the occurence creation.
                 ad_id = group_id
             else:
@@ -152,14 +166,22 @@ def database_storage_save(fragments: list[Fragment], fingerprint_hash: str):
                 )
 
             for fragment in group_fragments:
-                fragment.group_id = ad_id
-                occ_id = _occurrence_id(ad_id, fragment.start_sec, fragment.channel)
+                occurrence_date = datetime.fromtimestamp(fragment.start_sec)
+                fragment_ad_id = ad_id
+                if ad_id in routes:
+                    period_end, child_id = routes[ad_id]
+                    if occurrence_date >= period_end:
+                        fragment_ad_id = child_id
+                fragment.group_id = fragment_ad_id
+                occ_id = _occurrence_id(
+                    fragment_ad_id, fragment.start_sec, fragment.channel
+                )
                 occurrences.append(
                     Ad_Occurrence(
                         id=occ_id,
-                        occurrence_date=datetime.fromtimestamp(fragment.start_sec),
+                        occurrence_date=occurrence_date,
                         channel_name=fragment.channel,
-                        ad_id=ad_id,
+                        ad_id=fragment_ad_id,
                     )
                 )
 

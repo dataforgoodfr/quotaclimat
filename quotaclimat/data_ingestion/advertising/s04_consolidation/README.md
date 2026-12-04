@@ -11,6 +11,10 @@ step, each with its own entry point:
   another spot, told apart by the mosaics of representatives of each channel and week; each spot gets a new ad,
   not classified yet, with its own video and fingerprints, the old ad keeps what was not moved
   (`entrypoints/ad_s04e03_split_mixed_ads.sh`, see [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md)).
+- `e04_split_by_period`: the occurrences of an ad more than about 2 months (`AD_PERIOD`) after its first detection
+  go to a new ad, its child, not classified yet, which gets the fingerprints; the detection applies the same rule
+  to the new broadcasts (`entrypoints/ad_s04e04_split_by_period.sh`, see
+  [e04_split_by_period/README.md](e04_split_by_period/README.md)).
 
 Their place among the advertising jobs is drawn in `docs/diagrams/advertising/`: `chaine_publicite.html` (run
 order), `vie_pub_fusionnee.html` (how a merged ad gets its classification) and `corrections_manuelles.html` (flows

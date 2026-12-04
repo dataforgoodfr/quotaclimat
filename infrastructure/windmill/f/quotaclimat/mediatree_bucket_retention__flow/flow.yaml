@@ -41,8 +41,8 @@ value:
         secret_env:
           type: static
           value:
-            BUCKET: f/secrets/MEDIATREE_VIDEOS_SCW_ACCESS
-            BUCKET_SECRET: f/secrets/MEDIATREE_VIDEOS_SCW_SECRET
+            BUCKET: f/secrets/SCW_ACCESS
+            BUCKET_SECRET: f/secrets/SCW_SECRET
         registry:
           type: static
           value: rg.fr-par.scw.cloud/namespace-barometre

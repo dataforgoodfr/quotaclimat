@@ -403,8 +403,8 @@ Resources marked *per country* are `for_each` over the `countries` input (addres
 | Instance server | `scaleway_instance_server.gpu` | GPU instance (Whisper transcription / ML workloads) |
 | Object bucket | `scaleway_object_bucket.mediatree_videos` | Stores Mediatree video files |
 | IAM Application | `scaleway_iam_application.mediatree_videos_application` | App identity scoped to the `mediatree-videos` bucket (project-wide in practice) |
-| IAM Policy | `scaleway_iam_policy.mediatree_videos_policy` | Object storage read/write/delete for `mediatree_videos_application` (delete: Windmill flow `f/quotaclimat/mediatree_bucket_retention`) |
-| IAM API key | `scaleway_iam_api_key.mediatree_videos_api_key` | Credentials for `mediatree_videos_application`, also in `.env.secrets` as `MEDIATREE_VIDEOS_SCW_ACCESS`/`_SECRET` for Windmill |
+| IAM Policy | `scaleway_iam_policy.mediatree_videos_policy` | Object storage read/write for `mediatree_videos_application` |
+| IAM API key | `scaleway_iam_api_key.mediatree_videos_api_key` | Credentials for `mediatree_videos_application` |
 
 ### `rrs` (`live/rrs/template/`)
 | Resource | Address | Purpose |

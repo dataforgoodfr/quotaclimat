@@ -25,8 +25,6 @@ resource "scaleway_iam_policy" "mediatree_videos_policy" {
     permission_set_names = [
       "ObjectStorageObjectsRead",
       "ObjectStorageObjectsWrite",
-      # mediatree_bucket_retention (Windmill) deletes the oldest day folders
-      "ObjectStorageObjectsDelete",
       "ObjectStorageBucketsRead",
       "ObjectStorageBucketsWrite",
     ]

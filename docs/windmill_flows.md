@@ -160,7 +160,7 @@ Keep the Kestra flow in sync while Kestra is kept for a rollback.
 
 The advertising jobs no longer see a day in `GLACIER`: `list_available_part_starts` (`bucket_mediatree.py`) leaves its archives out, so manual corrections look for another occurrence and screenshots mark the occurrence `missing_source`.
 
-It uses the bucket's key (`MEDIATREE_VIDEOS_SCW_ACCESS`/`_SECRET`, `scaleway_iam_api_key.mediatree_videos_api_key` of the `barometre` target), given the Delete permission for it. The schedule `mediatree_bucket_retention_daily` is deployed disabled: run the flow by hand with `dry_run`, then on one channel, before setting `enabled: true`.
+It uses the same key as the `barometre` flows (`f/secrets/SCW_ACCESS`/`SCW_SECRET`), which must be allowed to delete objects in the bucket. The schedule `mediatree_bucket_retention_daily` is deployed disabled: run the flow by hand with `dry_run`, then on one channel, before setting `enabled: true`.
 
 ## Running a flow by hand
 

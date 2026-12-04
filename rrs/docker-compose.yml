@@ -270,7 +270,7 @@ services:
       DAYS_PRIOR: ${DAYS_PRIOR:-1}
       MISTRAL_MODEL: ${MISTRAL_MODEL:-mistral-small-2603}
       CONCURRENCY: ${CONCURRENCY:-10}
-      GRID_RUNS: ${GRID_RUNS:-5} # purchase_power subjects: passes per on-theme segment
+      GRID_RUNS: ${GRID_RUNS:-3} # purchase_power subjects: passes per on-theme segment
       OUTPUT_PATH: ${OUTPUT_PATH:-}
     # depends_on:
     #   analyse_keywords:

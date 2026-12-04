@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from re import findall
+from statistics import median
 from typing import Literal
 from unicodedata import normalize
 
@@ -20,7 +21,7 @@ from mistralai.client.types import BaseModel
 from rrs.misinformation_detection.classifier import RANDOM_SEED, classify_one
 
 GRID_SUBJECTS = ("purchase_power", "purchase_power_macro")
-DEFAULT_GRID_RUNS = 5
+DEFAULT_GRID_RUNS = 3  # maximum number of passes: two, and a third to arbitrate
 
 # Points of the grid (total 100)
 POINTS_QUOTED = 15
@@ -144,7 +145,7 @@ def label_for(score: float) -> str:
 @dataclass
 class GridOutcome:
     label: str
-    score: int  # mean of the runs, 0 to 100
+    score: int  # median of the runs (mean of two), 0 to 100
     run_scores: list[int]
     on_theme: bool  # majority of the runs
     justification: str  # what to check, when the segment is flagged
@@ -153,12 +154,12 @@ class GridOutcome:
 
 def aggregate(results: list[GridResult], text: str) -> GridOutcome:
     runs = [score_run(r, text) for r in results]
-    mean = round(sum(run.score for run in runs) / len(runs))
-    label = label_for(mean)
-    # Explain the segment with the run closest to the mean; a flagged segment is
+    score = round(median(run.score for run in runs))
+    label = label_for(score)
+    # Explain the segment with the run closest to its score; a flagged segment is
     # explained by a run that flagged it
     candidates = [i for i, run in enumerate(runs) if label == LABEL_NO or run.score > 0]
-    shown = results[min(candidates, key=lambda i: abs(runs[i].score - mean))]
+    shown = results[min(candidates, key=lambda i: abs(runs[i].score - score))]
     justification = shown.justification
     if label != LABEL_NO:
         justification = (
@@ -176,12 +177,18 @@ def aggregate(results: list[GridResult], text: str) -> GridOutcome:
     )
     return GridOutcome(
         label,
-        mean,
+        score,
         [run.score for run in runs],
         sum(r.on_theme for r in results) * 2 > len(results),
         justification,
         analysis,
     )
+
+
+def two_agree(results: list[GridResult], text: str) -> bool:
+    """True once two passes give the same label."""
+    labels = [label_for(score_run(r, text).score) for r in results]
+    return len(set(labels)) < len(labels)
 
 
 async def classify_with_grid(
@@ -194,8 +201,9 @@ async def classify_with_grid(
     model: str,
     runs: int = DEFAULT_GRID_RUNS,
 ) -> tuple[GridOutcome, int, int]:
-    """Grade one segment. Off-theme segments and adverts (first pass) are graded once,
-    the others `runs` times. Returns (outcome, input_tokens_est, output_tokens_est)."""
+    """Grade one segment. Off-theme segments and adverts (first pass) are graded once.
+    The others are graded until two passes give the same label, in at most `runs`
+    passes. Returns (outcome, input_tokens_est, output_tokens_est)."""
 
     async def one(run: int):
         return await classify_one(
@@ -212,15 +220,14 @@ async def classify_with_grid(
 
     first = await one(0)
     answers = [first]
-    if runs > 1 and first[0].on_theme and not first[0].is_advert:
-        others = await asyncio.gather(
-            *[one(i) for i in range(1, runs)], return_exceptions=True
-        )
-        for other in others:
-            if isinstance(other, Exception):
-                logging.warning(f"  Segment {index + 1}: one grid pass failed: {other}")
-            else:
-                answers.append(other)
+    if first[0].on_theme and not first[0].is_advert:
+        for run in range(1, runs):
+            if two_agree([a[0] for a in answers], text):
+                break
+            try:
+                answers.append(await one(run))
+            except Exception as e:
+                logging.warning(f"  Segment {index + 1}: one grid pass failed: {e}")
 
     outcome = aggregate([a[0] for a in answers], text)
     return outcome, sum(a[1] for a in answers), sum(a[2] for a in answers)

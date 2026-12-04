@@ -1,6 +1,12 @@
+import asyncio
+
+import pytest
+
+from rrs.misinformation_detection import grid
 from rrs.misinformation_detection.grid import (
     GridResult,
     aggregate,
+    classify_with_grid,
     label_for,
     quote_found,
     score_run,
@@ -72,19 +78,39 @@ def test_label_thresholds():
     ]
 
 
-def test_aggregate_averages_and_explains_what_to_check():
+def test_aggregate_takes_the_median_and_explains_what_to_check():
     outcome = aggregate(
         [
             answer(),
-            answer(),
             answer(corrected_in_extract=True),
-            answer(doubt="faible"),
-            answer(),
+            answer(doubt="moyenne"),
         ],
         TEXT,
     )
-    assert outcome.run_scores == [100, 100, 0, 60, 100]
-    assert outcome.score == 72
+    assert outcome.run_scores == [100, 0, 80]
+    assert outcome.score == 80
     assert outcome.label == "prioritaire"
     assert outcome.on_theme
     assert outcome.justification.startswith("À vérifier : montant du RSA ?")
+
+
+@pytest.mark.parametrize(
+    "passes, scores",
+    [
+        ([{"on_theme": False}], [0]),
+        ([{}, {"doubt": "moyenne"}], [100, 80]),  # same label: no third pass
+        ([{}, {"doubt": "faible"}, {}], [100, 60, 100]),  # a third pass arbitrates
+    ],
+)
+def test_third_pass_only_when_the_first_two_disagree(monkeypatch, passes, scores):
+    calls = []
+
+    async def fake_classify_one(*args, **kwargs):
+        calls.append(kwargs["seed"])
+        return answer(**passes[len(calls) - 1]), 1, 1
+
+    monkeypatch.setattr(grid, "classify_one", fake_classify_one)
+    outcome, _, _ = asyncio.run(classify_with_grid(None, None, "p", 0, 1, TEXT, "m"))
+
+    assert outcome.run_scores == scores
+    assert len(set(calls)) == len(scores)

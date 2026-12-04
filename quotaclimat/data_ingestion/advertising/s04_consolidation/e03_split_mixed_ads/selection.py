@@ -18,7 +18,7 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
     nb_representatives,
     order_candidates,
 )
-from quotaclimat.data_ingestion.advertising.tools.ad_merge import MERGE_STATUS_ACTIVE
+from quotaclimat.data_ingestion.advertising.tools.ad_merge import active_merge_sources
 from quotaclimat.data_ingestion.advertising.tools.ad_split import is_split_ad
 
 PARIS = ZoneInfo("Europe/Paris")
@@ -104,23 +104,6 @@ def excluded_ad():
         is_split_ad(),
         Ad.fragment_type == "no_data",
         exists(select(1).where(Ad_Merge.merged_ad_id == Ad.id)),
-    )
-
-
-def active_merge_sources():
-    """The sources of the active merges, listed once: an anti join on them. Searching each ad in the arrays
-    (`ad.id = ANY(source_ad_ids)`) read the whole ad_merge table for each ad, for hours on the ads of a year."""
-    unnested = (
-        select(func.unnest(Ad_Merge.source_ad_ids).label("ad_id"))
-        .where(Ad_Merge.status == MERGE_STATUS_ACTIVE)
-        .subquery()
-    )
-    return (
-        select(unnested.c.ad_id)
-        .where(unnested.c.ad_id.is_not(None))
-        .distinct()
-        .cte("active_merge_sources")
-        .prefix_with("MATERIALIZED")
     )
 
 

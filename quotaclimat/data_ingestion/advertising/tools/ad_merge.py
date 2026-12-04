@@ -90,6 +90,24 @@ class MergeRevertedError(ValueError):
     """The merge was reverted (judged wrong): it is reactivated only on explicit request."""
 
 
+def active_merge_sources():
+    """The sources of the active merges, listed once, to join the ads on. Searching each ad in the arrays
+    (`ad.id = ANY(source_ad_ids)`, or `ad.id IN (SELECT unnest(...))`) reads the whole ad_merge table for each
+    ad: hours on the ads of a year (e03_split_mixed_ads), minutes on the soft deleted ads (recompute_saved_chunks)."""
+    unnested = (
+        select(func.unnest(Ad_Merge.source_ad_ids).label("ad_id"))
+        .where(Ad_Merge.status == MERGE_STATUS_ACTIVE)
+        .subquery()
+    )
+    return (
+        select(unnested.c.ad_id)
+        .where(unnested.c.ad_id.is_not(None))
+        .distinct()
+        .cte("active_merge_sources")
+        .prefix_with("MATERIALIZED")
+    )
+
+
 def _utcnow() -> datetime:
     # occurrence dates are stored as naive UTC timestamps
     return datetime.now(UTC).replace(tzinfo=None)

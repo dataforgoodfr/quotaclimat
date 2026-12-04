@@ -47,6 +47,7 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.similarity import (
     PERIOD_GROUP,
+    PERIOD_ISOLATED,
     PERIOD_SPLIT,
     AdDecision,
     Representative,
@@ -71,6 +72,8 @@ KIND_GROUP = "groupe"
 LEFT_UNVERIFIED = "periode_non_verifiee"
 LEFT_SPLIT = "periode_partagee"
 LEFT_TOO_SMALL = "dechet_probable"
+# a period whose representatives are only in unconfirmed groups, with at least MIN_GROUP_OCCURRENCES occurrences
+LEFT_ISOLATED = "periode_isolee"
 # a dechet_probable occurrence once the split is applied: soft deleted, it leaves the analyses
 TRASHED = "dechet_supprime"
 LEFT_NO_VIDEO = "video_non_exportee"
@@ -118,7 +121,9 @@ def build_plan(
     """Where each occurrence of the window goes: the occurrences of the periods of a group to the new ad of this
     group. Stay on the old ad: the occurrences of the periods without majority or without usable representative,
     and the ones of a group of fewer than `min_group_occurrences` occurrences (a broadcast alone in its period
-    showing another spot: most often not an ad, a channel ident or a programme matched by the fingerprints)."""
+    showing another spot: most often not an ad, a channel ident or a programme matched by the fingerprints). The
+    periods whose representatives are only in unconfirmed groups stay too, or are such probable junk when they
+    have fewer than `min_group_occurrences` occurrences."""
     by_id = {o.id: o for occurrences in periods.values() for o in occurrences}
     group_occurrences: dict[int, list[Occurrence]] = {}
     left = {}
@@ -128,6 +133,13 @@ def build_plan(
             group_occurrences.setdefault(period_decision.group, []).extend(occurrences)
         elif period_decision.kind == PERIOD_SPLIT:
             left.update({o.id: LEFT_SPLIT for o in occurrences})
+        elif period_decision.kind == PERIOD_ISOLATED:
+            reason = (
+                LEFT_TOO_SMALL
+                if len(occurrences) < min_group_occurrences
+                else LEFT_ISOLATED
+            )
+            left.update({o.id: reason for o in occurrences})
         else:
             left.update({o.id: LEFT_UNVERIFIED for o in occurrences})
 

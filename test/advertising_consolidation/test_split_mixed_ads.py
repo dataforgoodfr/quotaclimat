@@ -95,13 +95,44 @@ def test_other_spot_is_another_spot():
     assert comparison.same is False
 
 
-def test_versions_of_a_spot_need_three_other_shots_out_of_six():
-    # Known limit: the mean over the tiles takes one different tile as noise (on the calibration mosaics, one
-    # tile of the same spot often differs: motion, scene cut at the frame), so a version changing one or two
-    # shots of six is the same spot for the mosaic. Three shots
-    # (the Lexus versions of the calibration) make another spot.
+def test_versions_of_a_spot_need_four_other_shots_out_of_six():
+    # Known limit, chosen to split less: the worst tile is left out and the mean of the others takes a different
+    # tile as noise (one tile of the same spot often differs: motion, scene cut at the frame), so a version
+    # changing up to three shots of six (the Lexus versions of the calibration) is the same spot for the mosaic.
+    # Four shots make another spot.
     assert S.compare(features(SPOT_A), features([1, 2, 3, 99, 5, 6]), T).same is True
-    assert S.compare(features(SPOT_A), features([1, 97, 3, 99, 5, 98]), T).same is False
+    assert S.compare(features(SPOT_A), features([1, 97, 3, 99, 5, 98]), T).same is True
+    assert (
+        S.compare(features(SPOT_A), features([96, 97, 3, 99, 5, 98]), T).same is False
+    )
+    # the former thresholds (all the tiles, 0.80): three shots make another spot
+    strict = S.Thresholds(mosaic_same_min=0.80, drop_worst_tiles=0)
+    assert (
+        S.compare(features(SPOT_A), features([1, 97, 3, 99, 5, 98]), strict).same
+        is False
+    )
+
+
+def test_the_worst_tile_is_left_out_while_enough_tiles_remain():
+    a = [np.array([True] * 4), np.array([True] * 4), np.array([True] * 4)]
+    b = [np.array([True] * 4), np.array([True] * 4), np.array([False] * 4)]
+    # 3 common tiles, min_common_tiles=3: nothing is left out
+    assert S.mosaic_similarity(a, b, 3, 1) == pytest.approx(2 / 3)
+    assert S.mosaic_similarity(a + a[:1], b + b[:1], 3, 1) == pytest.approx(1.0)
+    assert S.mosaic_similarity(a + a[:1], b + b[:1], 3, 0) == pytest.approx(3 / 4)
+
+
+def test_average_linkage_keeps_a_large_group_together():
+    # a member a bit further from the newcomer (one more different shot) does not keep it out of the group
+    members = [rep("a0", P1, SPOT_A), rep("a1", P1, SPOT_A)]
+    members.append(rep("a2", P1, [91, 2, 3, 4, 95, 94]))
+    newcomer = rep("a3", P2, [1, 2, 93, 4, 5, 92])
+    # under the threshold with a2 only
+    assert S.compare(members[2].features, newcomer.features, T).same is False
+    groups = S.cluster_representatives(members + [newcomer], T)
+    assert len(groups) == 1
+    complete = S.Thresholds(linkage="complete")
+    assert len(S.cluster_representatives(members + [newcomer], complete)) == 2
 
 
 def test_black_tiles_are_left_out():
@@ -173,6 +204,24 @@ def test_period_majority_four_against_one_and_split_otherwise():
     assert decisions[P4].kind == S.PERIOD_UNVERIFIED
 
 
+def test_unconfirmed_groups_do_not_count_in_the_periods():
+    # P1: 2 representatives of A and one picture seen once; P2: only this kind of picture
+    representatives = [
+        rep("a0", P1, SPOT_A),
+        rep("a1", P1, SPOT_A),
+        rep("x0", P1, IDENT),
+    ]
+    representatives += [rep("a2", P3, SPOT_A), rep("y0", P2, SPOT_B)]
+    groups = S.cluster_representatives(representatives, T)
+    confirmed = S.confirmed_groups(groups, T)
+    assert confirmed == {0}
+    decisions = S.decide_periods([P1, P2, P3, P4], representatives, T, confirmed)
+    # 2 against 1 would be split; the picture seen once is left out
+    assert (decisions[P1].kind, decisions[P1].group) == (S.PERIOD_GROUP, 0)
+    assert decisions[P2].kind == S.PERIOD_ISOLATED
+    assert decisions[P4].kind == S.PERIOD_UNVERIFIED
+
+
 def test_decisions_of_an_ad():
     counts = {P1: 10, P2: 10}
     consistent = [rep("a1", P1, SPOT_A), rep("a2", P2, SPOT_A)]
@@ -187,10 +236,24 @@ def test_decisions_of_an_ad():
         [P1, P2], counts, consistent, features(SPOT_B), T, False
     ).decision == (S.DECISION_CONSISTENT)
 
-    mixed = [rep("a1", P1, SPOT_A), rep("b1", P2, SPOT_B)]
+    mixed = [rep(f"a{i}", P1, SPOT_A) for i in range(3)]
+    mixed += [rep(f"b{i}", P2, SPOT_B) for i in range(3)]
     decision = S.decide_ad([P1, P2], counts, mixed, None, T, True)
     assert decision.decision == S.DECISION_MIXED
     assert {d.group for d in decision.periods.values()} == {0, 1}
+    # the other spot seen twice only: not confirmed, nothing to split
+    decision = S.decide_ad([P1, P2], counts, mixed[:5], None, T, True)
+    assert decision.decision == S.DECISION_CONSISTENT
+    assert decision.periods[P2].kind == S.PERIOD_ISOLATED
+
+    # every broadcast another picture: heterogeneous, not split
+    pictures = [
+        rep(f"x{i}", P1 if i % 2 else P2, [10 * i + k for k in range(6)])
+        for i in range(1, 7)
+    ]
+    decision = S.decide_ad([P1, P2], counts, pictures, None, T, True)
+    assert decision.decision == S.DECISION_HETEROGENEOUS and not decision.to_split
+    assert decision.confirmed_share == 0
 
     unreadable = [S.Representative("x", P1, S.Features())]
     assert S.decide_ad([P1, P2], counts, unreadable, None, T, True).decision == (
@@ -226,6 +289,7 @@ def periods_and_representatives():
         S.Representative("tf1-1", occurrences[0].period, features(SPOT_A)),
         S.Representative("tf1-3", occurrences[0].period, features(SPOT_A)),
         S.Representative("lci-1", occurrences[3].period, features(SPOT_B)),
+        S.Representative("lci-2", occurrences[4].period, features(SPOT_B)),
         S.Representative("tf1-4", occurrences[5].period, features(SPOT_A)),
         S.Representative("tf1-5", occurrences[5].period, features(SPOT_B)),
         S.Representative("m6-1", occurrences[7].period, S.Features()),
@@ -254,9 +318,10 @@ def test_plan_of_a_mixed_ad():
         "fr3-1": split_apply.LEFT_TOO_SMALL,
     }
     assert len(plan.new_ads) == 2
-    # MIN_GROUP_OCCURRENCES=1: the single broadcast gets its own ad
+    # MIN_GROUP_OCCURRENCES=1: the single broadcast is not junk, but a picture seen once makes no ad
     plan = split_apply.build_plan("old", periods, decision, representatives, 1)
-    assert len(plan.new_ads) == 3 and "fr3-1" not in plan.left
+    assert len(plan.new_ads) == 2
+    assert plan.left["fr3-1"] == split_apply.LEFT_ISOLATED
     # stable ids
     assert group_a.id == split_apply.new_ad_id("old", "groupe:tf1-1") != group_b.id
 
@@ -360,7 +425,9 @@ def test_candidates_on_several_periods_the_most_broadcast_first(engine):
         session.add_all(rows)
         session.commit()
 
-        query = selection.Selection(window=selection.Window(start=datetime(2026, 1, 1)))
+        query = selection.Selection(
+            window=selection.Window(start=datetime(2026, 1, 1)), min_duration_sec=None
+        )
         found = selection.candidates(session, query)
         assert [(c.ad_id, c.nb_occurrences, c.nb_periods) for c in found] == [
             ("long", 2, 2),
@@ -370,6 +437,11 @@ def test_candidates_on_several_periods_the_most_broadcast_first(engine):
         assert found[0].impact_sec == 60.0
         query.ad_ids = ["short"]
         assert [c.ad_id for c in selection.candidates(session, query)] == ["short"]
+        # MIN_DURATION_SEC
+        query = selection.Selection(
+            window=selection.Window(start=datetime(2026, 1, 1)), min_duration_sec=8
+        )
+        assert [c.ad_id for c in selection.candidates(session, query)] == ["long"]
 
 
 def export_for(occurrence_id):

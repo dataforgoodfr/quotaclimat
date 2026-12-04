@@ -7,7 +7,7 @@ matches broadcasts to it, and the recomputation of the fingerprints (s02_exporta
 does not give them back. An ad past its period also has empty chunks, its fingerprints are its child's.
 """
 
-from sqlalchemy import Text, case, cast, func
+from sqlalchemy import Text, bindparam, case, cast, func, literal_column
 from sqlalchemy.dialects.postgresql import JSONB
 
 from postgres.schemas.advertising.models import Ad
@@ -38,4 +38,28 @@ def is_split_ad():
             ),
         ),
         else_=False,
+    )
+
+
+# Stages of the entries of the splits, kept by a stage that starts the prediction over
+# (s03_classification/sector_and_brand/e1_classify_ad.py)
+SPLIT_STAGES = (SPLIT_STAGE, PERIOD_STAGE)
+_SPLIT_ENTRIES = literal_column(
+    "COALESCE((SELECT jsonb_agg(entry) FROM jsonb_array_elements("
+    "CASE WHEN json_typeof(prediction) = 'array' THEN prediction::jsonb ELSE '[]'::jsonb END"
+    ") AS entry WHERE entry->>'stage' IN ("
+    + ", ".join(f"'{stage}'" for stage in SPLIT_STAGES)
+    + ")), '[]'::jsonb)",
+    type_=JSONB,
+)
+
+
+def prediction_restarted_with(entry: dict):
+    """SQL value of `prediction` (in an UPDATE of advertising.ad) for a stage that starts the prediction over:
+    the entries of the splits of the ad, then `entry`. An ad whose child was created before its classification
+    keeps its link to the child (child_ad_id), which leaves it out of the detection and of the fingerprint
+    recomputation."""
+    return cast(
+        _SPLIT_ENTRIES.op("||")(bindparam("restarted_entry", [entry], type_=JSONB)),
+        Ad.prediction.type,
     )

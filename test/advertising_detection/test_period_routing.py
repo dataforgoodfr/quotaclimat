@@ -4,7 +4,7 @@ the child with the fingerprints of the ad (s01_detection/e06_export_classificati
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from postgres.database_connection import connect_to_db
@@ -24,6 +24,10 @@ from quotaclimat.data_ingestion.advertising.tools.ad_period import (
     AD_PERIOD,
     child_ad_id,
     child_of,
+)
+from quotaclimat.data_ingestion.advertising.tools.ad_split import (
+    is_split_ad,
+    prediction_restarted_with,
 )
 
 T0 = datetime(2026, 4, 6, 20, 0, 0)
@@ -132,3 +136,41 @@ def test_merged_ad_is_not_split(engine):
     assert occurrences(engine) == {("merged", past)}
     with Session(engine) as session:
         assert session.get(Ad, "merged").chunks == CHUNKS
+
+
+def test_classification_keeps_the_link_to_the_child(engine):
+    """An ad gets its child before its classification: the classification (e1_classify_ad, through
+    prediction_restarted_with) starts the prediction over but keeps the ad_period entries, otherwise the ad
+    would come back in the detection."""
+    add_ad(engine, "ad")
+    with Session(engine) as session:
+        ad = session.get(Ad, "ad")
+        ad.prediction_status = None
+        ad.prediction = [{"stage": "ad_type", "raw_response": {"old": True}}]
+        session.commit()
+    database_storage_save([known("ad", T0 + AD_PERIOD + timedelta(days=3))], "h")
+
+    child = child_ad_id("ad")
+    entry = {"stage": "ad_type", "run_id": "r", "raw_response": {"sector_code": "food"}}
+    with engine.begin() as conn:
+        for ad_id in ("ad", child):
+            conn.execute(
+                update(Ad)
+                .where(Ad.id == ad_id)
+                .values(prediction=prediction_restarted_with(entry))
+            )
+        # a prediction that is not a list is replaced
+        conn.execute(
+            update(Ad).where(Ad.id == child).values(prediction={"legacy": True})
+        )
+        conn.execute(
+            update(Ad)
+            .where(Ad.id == child)
+            .values(prediction=prediction_restarted_with(entry))
+        )
+    with Session(engine) as session:
+        ad = session.get(Ad, "ad")
+        assert [e["stage"] for e in ad.prediction] == ["ad_period", "ad_type"]
+        assert child_of(ad) == child and ad.prediction[1] == entry
+        assert session.get(Ad, child).prediction == [entry]
+        assert set(session.scalars(select(Ad.id).where(is_split_ad())).all()) == {"ad"}

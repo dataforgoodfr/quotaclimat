@@ -31,6 +31,10 @@ and so on.
   detection formula), the former one soft deleted; the mosaics of the occurrences (`advertising.ad_screenshot`)
   are copied to the new ones.
 - The ad keeps its classification and its first period.
+- The classification of a child, or of an ad whose child was created before its classification, starts its
+  `prediction` over but keeps the `ad_period` and `split_mixed_ad` entries (`tools/ad_split.prediction_restarted_with`,
+  used by `e1_classify_ad`): without its `child_ad_id` entry, an ad would come back in the fingerprint recomputation
+  and in the detection.
 
 Left out: soft deleted ads, merged ads (`advertising.ad_merge`, whatever the status: their fingerprints are
 rebuilt from their source ads), ads split by `e03_split_mixed_ads` (reason `split_mixed_ad` in the logs). The

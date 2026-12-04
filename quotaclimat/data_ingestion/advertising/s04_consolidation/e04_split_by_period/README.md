@@ -53,7 +53,11 @@ Until they are classified, the occurrences moved to the children are not in the 
 poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e04_split_by_period.run
 ```
 
-Entry point `entrypoints/ad_s04e04_split_by_period.sh` (image `quotaclimat_base`, no media tool needed).
+Scaleway job `ad-s04e03-e04` (`.github/scaleway_jobs.yml`, run by hand), shared with `e03_split_mixed_ads` for
+its variables (buckets, database): entry point `entrypoints/ad_s04e03_e04_split.sh` with **`SPLIT_STEP=e04`**
+(`e03`, the default, runs the split of the mixed ads). The two jobs read some variables of the same name
+(`SPLIT_APPLY`, `AD_IDS`, `MAX_ADS`): a value set in the job definition for one of them applies to the other,
+so set them in each run.
 
 | Variable | Default | |
 |---|---|---|

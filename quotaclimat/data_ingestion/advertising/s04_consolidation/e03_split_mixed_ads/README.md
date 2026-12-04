@@ -19,9 +19,10 @@ SPLIT_APPLY=true MAX_ADS=50 poetry run python -m quotaclimat.data_ingestion.adve
 
 Needs ffmpeg, the buckets (`BUCKET`, `BUCKET_SECRET`, `ADVERTISING_BUCKET_NAME`, `MEDIATREE_BUCKET_NAME`) and the
 database (`POSTGRES_*`), read from `.advertising.env` for a manual run. No optional Poetry group: it runs
-in the image `quotaclimat_with_media_tools` (`entrypoints/ad_s04e03_split_mixed_ads.sh`), as the Scaleway job
-`ad-s04e03-split-mixed-ads` (listed in `.github/scaleway_jobs.yml`, run by hand, not scheduled), whose definition has
-the variables of the exportation job.
+in the image `quotaclimat_with_media_tools` (`entrypoints/ad_s04e03_e04_split.sh`), as the Scaleway job
+`ad-s04e03-e04` (listed in `.github/scaleway_jobs.yml`, run by hand, not scheduled), whose definition has
+the variables of the exportation job. The job also runs `e04_split_by_period` with `SPLIT_STEP=e04`; `SPLIT_STEP=e03`
+(the default) runs this one.
 
 ## Steps
 

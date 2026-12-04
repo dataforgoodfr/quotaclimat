@@ -41,6 +41,9 @@ def test_chain_segments():
     assert chain_segments(T0, dates) == [0, 0, 0, 1, 1, 1, 2, 3]
     assert chain_segments(T0, []) == []
     assert chain_segments(T0, [day(1)]) == [0]
+    # from day 75 on: day 70 stays on the ad although past its period, the child starts at day 80
+    since = [day(0), day(70), day(80), day(100), day(150)]
+    assert chain_segments(T0, since, since=day(75)) == [0, 0, 1, 1, 2]
 
 
 @pytest.fixture
@@ -188,3 +191,28 @@ def test_left_out_ads(engine):
     # the window on the first detection
     assert run(Config(apply=True, start=T0 + AD_PERIOD)).ads == 0
     assert run(Config(apply=True, start=T0)).ads == 1
+
+
+def test_occurrence_start(engine):
+    """OCCURRENCE_START: the occurrences before it stay on the ad, the first child starts at the first occurrence
+    past the period of the ad from that date on (an ad of January gets a child starting in April)."""
+    with Session(engine) as session:
+        add_ad(session, "ad", [0, 70, 80, 100, 150])
+        # its occurrence past its period is before OCCURRENCE_START: left as it is
+        add_ad(session, "old", [0, 70])
+    totals = run(Config(apply=True, occurrence_start=day(75)))
+    assert (totals.ads, totals.children, totals.occurrences_moved) == (1, 2, 3)
+
+    child = child_ad_id("ad")
+    with Session(engine) as session:
+        assert [o.occurrence_date for o in live(session, "ad")] == [
+            day(0),
+            day(70, hour=1),
+        ]
+        assert session.get(Ad, child).first_detection_date == day(80, hour=2)
+        assert len(live(session, child)) == 2
+        assert len(live(session, child_ad_id(child))) == 1
+        assert len(live(session, "old")) == 2
+        assert session.get(Ad, "old").chunks == CHUNKS
+
+    assert run(Config(apply=True, occurrence_start=day(75))).ads == 0

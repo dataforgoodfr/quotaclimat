@@ -19,6 +19,11 @@ For an ad with live occurrences past its period, its live occurrences, in date o
 ad keeps the first `AD_PERIOD`, its child starts at the first occurrence past it and keeps its own `AD_PERIOD`,
 and so on.
 
+With `OCCURRENCE_START`, the occurrences before it stay on the ad, even past its period, and only the ads with an
+occurrence past their period from that date on are split. An ad first detected in January, with occurrences from
+January to November, keeps those before `OCCURRENCE_START` (April 1st, say): its child starts at its first
+occurrence from April 1st on, the child of its child at the first one past the period of its child, and so on.
+
 - **Children**: id `sha256("ad_period|<parent id>")[:32]` (an ad has at most one child, the detection and the job
   give the same one), `first_detection_date` of their first occurrence, the duration of the ad, `fragment_type`
   `advertising` (`jingle` for a jingle), no classification (`prediction_status` NULL), no video
@@ -66,7 +71,8 @@ so set them in each run.
 | Variable | Default | |
 |---|---|---|
 | `SPLIT_APPLY` | `false` | `false`: counts only, nothing written. `true`: writes, committed every `BATCH_SIZE` ads. |
-| `FIRST_DETECTION_START`, `FIRST_DETECTION_END` | unset | Window on the first detection of the ads (UTC, end excluded), e.g. `2026-04-01`. |
+| `OCCURRENCE_START` | unset | The occurrences before it (UTC, e.g. `2026-04-01`) are never moved, whatever the first detection of their ad: see above. |
+| `FIRST_DETECTION_START`, `FIRST_DETECTION_END` | unset | Window on the first detection of the ads (UTC, end excluded): the ads first detected before `FIRST_DETECTION_START` are left out altogether, all their occurrences stay on them. |
 | `AD_IDS` | unset | Comma separated ids: only these ads. |
 | `MAX_ADS` | unset | At most this number of ads. |
 | `BATCH_SIZE` | `200` | Ads per transaction. |

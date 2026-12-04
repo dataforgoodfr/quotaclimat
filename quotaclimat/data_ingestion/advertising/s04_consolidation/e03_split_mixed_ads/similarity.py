@@ -5,7 +5,8 @@ Mosaic: the screenshots of s05_enrichment/e02_screenshots, `SCREENSHOT_NB_FRAMES
 positions of the ad, so tile i of a broadcast compares with tile i of another one. Each tile is cropped to its
 non-black part (a channel that broadcasts the spot with black bands, as LCI does, must match the channel that
 broadcasts it full screen), reduced to a difference hash (dHash, 16 x 16 bits), and the similarity of two
-mosaics is the mean share of equal bits over the tiles that are not black in both.
+mosaics is the mean share of equal bits over the tiles that are not black in both, the worst tile(s) left out
+(`drop_worst_tiles`: one tile of the same spot often differs, motion or scene cut at the frame).
 
 Two broadcasts are different spots when this score is under its threshold, unknown when it can't be computed
 (black mosaics). No transcript: the Mediatree transcripts, cut on the time of the broadcast, split broadcasts of
@@ -33,12 +34,24 @@ HASH_SIZE = 16
 
 @dataclass(frozen=True)
 class Thresholds:
-    """Thresholds of the decisions. Mosaic: calibrated on the mosaics of 6 mixed ads (same spot >= 0.85,
-    other spot <= 0.77, see the README)."""
+    """Thresholds of the decisions. Mosaic: first calibrated on the mosaics of 6 mixed ads (same spot >= 0.80,
+    other spot <= 0.77), then loosened after a first run on 100 ads that split too much (see the README): versions
+    of a spot changing three shots of six are now the same spot."""
 
-    mosaic_same_min: float = 0.80
+    mosaic_same_min: float = 0.75
     # fewer common non-black tiles: the score is unknown
     min_common_tiles: int = 3
+    # worst tiles left out of the score, as long as min_common_tiles remain
+    drop_worst_tiles: int = 1
+    # "average": a representative joins a group when its mean score with the members reaches mosaic_same_min;
+    # "complete": when no member is under it (stricter, splits more as the group grows)
+    linkage: str = "average"
+    # a group of fewer representatives is not confirmed: it makes no new ad, and its representatives don't count
+    # in the decisions of their periods (a broadcast seen once: most often not an ad)
+    min_group_representatives: int = 3
+    # under this share of the readable representatives in confirmed groups, the ad is `heterogene`: its broadcasts
+    # show different pictures (fingerprints of a sound shared by several visuals), it is not split
+    min_confirmed_share: float = 0.5
     # share of the representatives of a period in one group for the period to go to this group (4 against 1)
     majority_min_share: float = 0.8
 
@@ -112,8 +125,10 @@ def mosaic_similarity(
     a: Sequence[np.ndarray | None] | None,
     b: Sequence[np.ndarray | None] | None,
     min_common_tiles: int,
+    drop_worst_tiles: int = 0,
 ) -> float | None:
-    """Mean share of equal bits of the tiles not black in both mosaics, None with too few of them."""
+    """Mean share of equal bits of the tiles not black in both mosaics, without the `drop_worst_tiles` worst ones
+    (as long as min_common_tiles remain), None with too few of them."""
     if not a or not b or len(a) != len(b):
         return None
     scores = [
@@ -121,7 +136,8 @@ def mosaic_similarity(
     ]
     if len(scores) < min_common_tiles:
         return None
-    return float(np.mean(scores))
+    dropped = max(0, min(drop_worst_tiles, len(scores) - min_common_tiles))
+    return float(np.mean(sorted(scores)[dropped:]))
 
 
 @dataclass
@@ -145,7 +161,9 @@ class Comparison:
 
 
 def compare(a: Features, b: Features, thresholds: Thresholds) -> Comparison:
-    mosaic = mosaic_similarity(a.hashes, b.hashes, thresholds.min_common_tiles)
+    mosaic = mosaic_similarity(
+        a.hashes, b.hashes, thresholds.min_common_tiles, thresholds.drop_worst_tiles
+    )
     if mosaic is None:
         return Comparison(None, None)
     return Comparison(mosaic, mosaic >= thresholds.mosaic_same_min)
@@ -167,12 +185,21 @@ def _mean_score(comparisons: list[Comparison]) -> float:
     return float(np.mean(scores)) if scores else 0.0
 
 
+def _can_join(comparisons: list[Comparison], thresholds: Thresholds) -> bool:
+    if thresholds.linkage == "complete":
+        return not any(c.same is False for c in comparisons)
+    if not any(c.mosaic is not None for c in comparisons):
+        # nothing to compare with: as the complete linkage, not another spot
+        return True
+    return _mean_score(comparisons) >= thresholds.mosaic_same_min
+
+
 def cluster_representatives(
     representatives: list[Representative], thresholds: Thresholds
 ) -> list[list[Representative]]:
-    """Groups of representatives showing the same spot (complete linkage, greedy): a representative joins the
-    group none of whose members is another spot, the one it looks the most like; otherwise it starts a group.
-    Sets `group` and `to_reference` of each representative."""
+    """Groups of representatives showing the same spot (greedy): a representative joins the group it looks the
+    most like among the ones it can join (`linkage`: mean score with the members over the threshold, or no member
+    under it), otherwise it starts a group. Sets `group` and `to_reference` of each representative."""
     groups: list[list[Representative]] = []
     for representative in representatives:
         best, best_score = None, -1.0
@@ -181,7 +208,7 @@ def cluster_representatives(
                 compare(representative.features, m.features, thresholds)
                 for m in members
             ]
-            if any(c.same is False for c in comparisons):
+            if not _can_join(comparisons, thresholds):
                 continue
             score = _mean_score(comparisons)
             if score > best_score:
@@ -201,6 +228,19 @@ def cluster_representatives(
 PERIOD_GROUP = "groupe"  # every representative, or the majority, in one group
 PERIOD_SPLIT = "partagee"  # no majority: its occurrences stay on the old ad
 PERIOD_UNVERIFIED = "non_verifiee"  # no usable representative
+# its representatives are only in unconfirmed groups (fewer than min_group_representatives): its occurrences stay on
+# the old ad, or are probable junk when the period has fewer than MIN_GROUP_OCCURRENCES of them
+PERIOD_ISOLATED = "isolee"
+
+
+def confirmed_groups(
+    groups: list[list[Representative]], thresholds: Thresholds
+) -> set[int]:
+    return {
+        index
+        for index, members in enumerate(groups)
+        if len(members) >= thresholds.min_group_representatives
+    }
 
 
 @dataclass
@@ -215,17 +255,24 @@ def decide_periods(
     periods: Sequence[tuple[str, str]],
     representatives: list[Representative],
     thresholds: Thresholds,
+    confirmed: set[int] | None = None,
 ) -> dict[tuple[str, str], PeriodDecision]:
-    """Group of each period, from its (clustered) representatives."""
+    """Group of each period, from the representatives of its confirmed groups (every group when `confirmed` is
+    None)."""
     by_period: dict[tuple[str, str], Counter] = {p: Counter() for p in periods}
+    clustered: set[tuple[str, str]] = set()
     for representative in representatives:
-        if representative.group is not None:
+        if representative.group is None:
+            continue
+        clustered.add(representative.period)
+        if confirmed is None or representative.group in confirmed:
             by_period[representative.period][representative.group] += 1
     decisions = {}
     for period, counts in by_period.items():
         total = sum(counts.values())
         if total == 0:
-            decisions[period] = PeriodDecision(period, PERIOD_UNVERIFIED)
+            kind = PERIOD_ISOLATED if period in clustered else PERIOD_UNVERIFIED
+            decisions[period] = PeriodDecision(period, kind)
             continue
         group, count = max(sorted(counts.items()), key=lambda item: item[1])
         if count / total >= thresholds.majority_min_share - 1e-9:
@@ -241,6 +288,7 @@ DECISION_CONSISTENT = "coherente"
 DECISION_MIXED = "melangee"
 DECISION_VIDEO_MISMATCH = "video_incoherente"
 DECISION_UNVERIFIABLE = "non_verifiable"
+DECISION_HETEROGENEOUS = "heterogene"
 
 
 @dataclass
@@ -250,6 +298,10 @@ class AdDecision:
     periods: dict[tuple[str, str], PeriodDecision]
     # comparison of the ad's own video with the first representative of its main group (None: unknown)
     video: Comparison | None = None
+    # groups of at least min_group_representatives representatives
+    confirmed: set[int] = field(default_factory=set)
+    # share of the readable representatives in a confirmed group
+    confirmed_share: float | None = None
 
     @property
     def to_split(self) -> bool:
@@ -279,25 +331,34 @@ def decide_ad(
 ) -> AdDecision:
     """Decision for an ad, from the representatives of its periods:
     - non_verifiable: no usable representative;
-    - melangee: the representatives are not all the same spot;
-    - video_incoherente: they are, but the ad's own video (its mosaic) is another spot;
+    - heterogene: under min_confirmed_share of the representatives in confirmed groups (most broadcasts show a
+      picture seen once): not split, the ad is probably not a spot;
+    - melangee: several confirmed groups (the representatives of unconfirmed groups are left out);
+    - video_incoherente: one, but the ad's own video (its mosaic) is another spot;
     - coherente: nothing to do."""
     usable = [r for r in representatives if r.features.is_usable(thresholds)]
     groups = cluster_representatives(usable, thresholds)
-    decisions = decide_periods(periods, usable, thresholds)
+    confirmed = confirmed_groups(groups, thresholds)
+    if len(usable) < thresholds.min_group_representatives:
+        # too few representatives to confirm anything (an ad given by AD_IDS): every group counts
+        confirmed = set(range(len(groups)))
+    decisions = decide_periods(periods, usable, thresholds, confirmed)
     if not groups:
         return AdDecision(DECISION_UNVERIFIABLE, groups, decisions)
+    share = sum(len(groups[g]) for g in confirmed) / len(usable)
     video = None
     reference = main_group(decisions, nb_occurrences)
     if ad_features is not None and reference is not None:
         video = compare(ad_features, groups[reference][0].features, thresholds)
-    if len(groups) > 1:
+    if share < thresholds.min_confirmed_share - 1e-9:
+        decision = DECISION_HETEROGENEOUS
+    elif len(confirmed) > 1:
         decision = DECISION_MIXED
     elif check_ad_video and video is not None and video.same is False:
         decision = DECISION_VIDEO_MISMATCH
     else:
         decision = DECISION_CONSISTENT
-    return AdDecision(decision, groups, decisions, video)
+    return AdDecision(decision, groups, decisions, video, confirmed, share)
 
 
 def nb_representatives(nb_occurrences: int, share: float, maximum: int) -> int:

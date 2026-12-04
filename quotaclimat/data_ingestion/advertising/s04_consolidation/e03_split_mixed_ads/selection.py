@@ -50,6 +50,8 @@ class Selection:
     ad_ids: list[str] = field(default_factory=list)
     min_periods: int = 2
     max_ads: int | None = None
+    # shorter ads are left out (channel idents, jingles, bumpers); 0 or None: no minimum
+    min_duration_sec: float | None = 8.0
 
 
 @dataclass
@@ -108,9 +110,9 @@ def excluded_ad():
 
 
 def candidates_query(selection: Selection):
-    """Ads with at least min_periods periods (channel x week) in the window, the most broadcast first (duration
-    x occurrences of the window). The occurrences are counted per ad first, the exclusions are checked only on
-    the ads with enough periods."""
+    """Ads of at least min_duration_sec, with at least min_periods periods (channel x week) in the window, the most
+    broadcast first (duration x occurrences of the window). The occurrences are counted per ad first, the
+    exclusions are checked only on the ads with enough periods."""
     week = func.date_trunc(
         "week",
         func.timezone(
@@ -153,6 +155,8 @@ def candidates_query(selection: Selection):
             Ad.id,
         )
     )
+    if selection.min_duration_sec:
+        query = query.where(Ad.duration_sec >= selection.min_duration_sec)
     if selection.max_ads:
         query = query.limit(selection.max_ads)
     return query

@@ -1,11 +1,13 @@
 """Split of the mixed ads: ads whose occurrences are several different spots (detection matching another spot),
 or whose saved video is another spot than its broadcasts.
 
-For each ad broadcast in the window on at least MIN_PERIODS periods (channel x week), the most broadcast first:
+For each ad of at least MIN_DURATION_SEC broadcast in the window on at least MIN_PERIODS periods (channel x week),
+the most broadcast first:
 1. representatives of each period (REPRESENTATIVE_SHARE of its occurrences, at most MAX_REPRESENTATIVES, the ones
    that already have a mosaic first);
 2. their mosaic (made from the mediatree archives when missing, saved in advertising.ad_screenshot);
-3. groups of representatives showing the same spot (similarity.py), group of each period;
+3. groups of representatives showing the same spot (similarity.py), confirmed when seen MIN_GROUP_REPRESENTATIVES
+   times, group of each period;
 4. with SPLIT_APPLY=true, the occurrences of the ad go to new ads (one per group of periods), each with its video and
    fingerprints, without classification; the old ad keeps the occurrences that were not moved (apply.py).
 A CSV report is uploaded to the advertising bucket. See README.md.
@@ -47,6 +49,7 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
 )
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.similarity import (
     PERIOD_GROUP,
+    PERIOD_ISOLATED,
     PERIOD_SPLIT,
     PERIOD_UNVERIFIED,
     AdDecision,
@@ -56,8 +59,8 @@ from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ad
 )
 from quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run import (
     BUCKET_NAME,
-    screenshot_public_url,
     save_results,
+    screenshot_public_url,
     upsert_results,
 )
 from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree import (
@@ -103,6 +106,7 @@ class Config:
             ],
             min_periods=_env_int("MIN_PERIODS", 2),
             max_ads=_env_int("MAX_ADS", 100) or None,
+            min_duration_sec=_env_float("MIN_DURATION_SEC", 8.0),
         )
         self.share = _env_float("REPRESENTATIVE_SHARE", 0.10)
         self.max_representatives = _env_int("MAX_REPRESENTATIVES", 5)
@@ -111,7 +115,19 @@ class Config:
             majority_min_share=_env_float(
                 "MAJORITY_MIN_SHARE", Thresholds.majority_min_share
             ),
+            drop_worst_tiles=_env_int("DROP_WORST_TILES", Thresholds.drop_worst_tiles),
+            linkage=os.environ.get("GROUP_LINKAGE") or Thresholds.linkage,
+            min_group_representatives=_env_int(
+                "MIN_GROUP_REPRESENTATIVES", Thresholds.min_group_representatives
+            ),
+            min_confirmed_share=_env_float(
+                "MIN_CONFIRMED_SHARE", Thresholds.min_confirmed_share
+            ),
         )
+        if self.thresholds.linkage not in ("average", "complete"):
+            raise ValueError(
+                f"GROUP_LINKAGE={self.thresholds.linkage}: average or complete expected"
+            )
         # a group of fewer occurrences is not made a new ad (a broadcast alone in its period: likely not an ad)
         self.min_group_occurrences = _env_int("MIN_GROUP_OCCURRENCES", 2)
         self.check_ad_video = _env_bool("CHECK_AD_VIDEO", True)
@@ -130,6 +146,7 @@ class Config:
             "SPLIT_END_DATE": self.selection.window.end,
             "AD_IDS": ",".join(self.selection.ad_ids),
             "MIN_PERIODS": self.selection.min_periods,
+            "MIN_DURATION_SEC": self.selection.min_duration_sec,
             "MAX_ADS": self.selection.max_ads,
             "REPRESENTATIVE_SHARE": self.share,
             "MAX_REPRESENTATIVES": self.max_representatives,
@@ -252,6 +269,9 @@ def report_analysis(report: Report, analysis: Analysis, config: Config) -> dict:
                 "mosaique": analysis.mosaic_urls.get(occurrence.id),
                 "lisible": representative.features.is_usable(config.thresholds),
                 "groupe": representative.group,
+                "groupe_confirme": representative.group in decision.confirmed
+                if representative.group is not None
+                else None,
                 "decision_periode": period_decision.kind,
                 "groupe_periode": period_decision.group,
                 "repartition_periode": " ".join(
@@ -275,8 +295,13 @@ def report_analysis(report: Report, analysis: Analysis, config: Config) -> dict:
             r.group is not None for r in analysis.representatives
         ),
         "nb_groupes": len(decision.groups),
+        "nb_groupes_confirmes": len(decision.confirmed),
+        "part_representants_confirmes": round(decision.confirmed_share, 3)
+        if decision.confirmed_share is not None
+        else None,
         "nb_periodes_groupe": kinds.count(PERIOD_GROUP),
         "nb_periodes_partagees": kinds.count(PERIOD_SPLIT),
+        "nb_periodes_isolees": kinds.count(PERIOD_ISOLATED),
         "nb_periodes_non_verifiees": kinds.count(PERIOD_UNVERIFIED),
         "video_pub_meme_spot": decision.video.same if decision.video else None,
         "sim_mosaique_video_pub": decision.video.mosaic if decision.video else None,
@@ -422,8 +447,9 @@ async def run(config: Config) -> Report:
     report = Report(run_id, parameters=config.as_dict())
     report_dir = os.path.join(config.report_dir, run_id)
     if config.selection.ad_ids:
-        # the given ads, even with fewer periods
+        # the given ads, even with fewer periods or shorter
         config.selection.min_periods = 1
+        config.selection.min_duration_sec = None
     fs = get_s3_filesystem()
     started = time.monotonic()
     try:

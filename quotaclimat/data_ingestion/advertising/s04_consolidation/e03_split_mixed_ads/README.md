@@ -26,13 +26,14 @@ the variables of the exportation job. The job also runs `e04_split_by_period` wi
 
 ## Steps
 
-1. **Ads**: not soft deleted, not `no_data`, not part of a merge of split pieces (merged ad, or source of an active
+1. **Ads**: of at least `MIN_DURATION_SEC` (8 s: the shorter ones are mostly channel idents, jingles and bumpers,
+   whose fingerprints match a sound shared by many pictures), not soft deleted, not `no_data`, not part of a merge of split pieces (merged ad, or source of an active
    merge, see `s04_consolidation/README.md`: splitting them would break the merge), not already split by this job
    (`split_mixed_ad` entry with `new_ad_ids` in `prediction`: a new split would make duplicates of its new ads), nor
    past its period (`ad_period` entry with `child_ad_id`, see `e04_split_by_period/README.md`), with live occurrences on at least
    `MIN_PERIODS` periods in the window. A period is a channel and a week (Monday to Sunday, Paris time). The most
    broadcast first: duration x occurrences of the window. `AD_IDS` takes the given ads, whatever their number of
-   periods.
+   periods and their duration.
 2. **Representatives** of each period: `REPRESENTATIVE_SHARE` of its occurrences (rounded up), at least 1, at most
    `MAX_REPRESENTATIVES`, spread over the period, the ones that already have a mosaic (`advertising.ad_screenshot`)
    first. An occurrence whose archives are known to be gone (`missing_source` mosaic) is not taken. A representative
@@ -41,26 +42,36 @@ the variables of the exportation job. The job also runs `e04_split_by_period` wi
    (`s05_enrichment/e02_screenshots`), from the 2-minutes archives of the mediatree bucket, and saved in
    `advertising.ad_screenshot`, kept for the next runs.
 4. **Groups** (`similarity.py`): two representatives are another spot when their mosaics are under
-   `MOSAIC_SAME_MIN`. The groups are built greedily: a representative joins the group none of whose members is
-   another spot, the one it looks the most like. Each period then goes to:
-   - `groupe`: the group of its representatives, when at least `MAJORITY_MIN_SHARE` of them are in it (4 against
-     1 goes to the 4, a single representative decides alone);
+   `MOSAIC_SAME_MIN`, the worst tile left out of the score (`DROP_WORST_TILES`). The groups are built greedily: a
+   representative joins the group whose mean score with its members reaches `MOSAIC_SAME_MIN`, the one it looks
+   the most like (`GROUP_LINKAGE=average`; `complete`, the former rule, asks that no member be under the threshold,
+   and splits more as the group grows). A group is **confirmed** when it has at least `MIN_GROUP_REPRESENTATIVES`
+   representatives: a picture seen once or twice makes no new ad, and its representatives don't count in the
+   decisions of their periods. Each period then goes to:
+   - `groupe`: the confirmed group of its representatives, when at least `MAJORITY_MIN_SHARE` of them are in it (4
+     against 1 goes to the 4, a single representative decides alone);
    - `partagee`: no majority (1 against 1, 2 against 1, 3 against 1). Its occurrences stay on the old ad: telling
      them apart would mean checking each one;
+   - `isolee`: its readable representatives are only in unconfirmed groups. Its occurrences stay on the old ad,
+     or are probable junk when it has fewer than `MIN_GROUP_OCCURRENCES` of them (step 6);
    - `non_verifiee`: no representative could be read.
 5. **Decision** of the ad:
    - `coherente`: one group, and the ad's own video (its mosaic, `ad_screenshot` of the ad) shows the same spot as
      the group of the most occurrences, or is unknown. Nothing to do;
-   - `melangee`: several groups;
-   - `video_incoherente`: one group, but the ad's own video is another spot (`CHECK_AD_VIDEO=false` turns this
+   - `heterogene`: under `MIN_CONFIRMED_SHARE` of the readable representatives are in confirmed groups: most
+     broadcasts show a picture seen nowhere else (fingerprints of a sound shared by several visuals: a programme
+     jingle, a channel promo). Not split: to check by hand, probably not an ad (tab `dechets` of the manual
+     corrections);
+   - `melangee`: several confirmed groups;
+   - `video_incoherente`: one confirmed group, but the ad's own video is another spot (`CHECK_AD_VIDEO=false` turns this
      check off). Split into one new ad, so that the video, the fingerprints and the classification come from the
      broadcasts;
    - `non_verifiable`: no representative could be read. Nothing to do.
 6. **Split** (`apply.py`, `SPLIT_APPLY=true`) of the `melangee` and `video_incoherente` ads:
    - one new ad per group, with every occurrence of its periods. The occurrences of the `partagee` and
      `non_verifiee` periods, and the ones out of the window, stay on the old ad;
-   - a group of fewer than `MIN_GROUP_OCCURRENCES` occurrences (default 2: an occurrence alone in its period, and
-     whose spot is seen in no other period) is not an ad of its own: on the first run, they were channel idents,
+   - a group, or an `isolee` period, of fewer than `MIN_GROUP_OCCURRENCES` occurrences (default 2: an occurrence
+     alone in its period, and whose spot is seen in no other period) is not an ad of its own: on the first run, they were channel idents,
      jingles, webcam shots. `dechet_probable` in the plan; once the split is applied, these occurrences are soft
      deleted (`deleted_at`, as the `dechets` of the manual corrections) and leave the analyses (`dechet_supprime`);
    - the video of a new ad is cut from a representative of its group (the most recent one whose archives are in the
@@ -92,7 +103,19 @@ cut from (`action = simulation`).
 
 ## Thresholds
 
-`MOSAIC_SAME_MIN` (default 0.80) was calibrated on the existing mosaics of 6 ads reported as mixed (311
+The defaults were loosened after a first analysis of the 100 most broadcast ads (December 2026), which split far
+too much: 83 ads `melangee`, 374 new ads planned, up to 28 for one ad. Most of these splits came from noise, not
+from other spots: a large group lost a representative as soon as one of its members scored a bit under 0.80
+(complete linkage), single pictures each made their own group, and ads under 8 s (idents, jingles) showed a new
+picture at each broadcast. Replayed offline on the mosaics of this run, the current defaults (8 s,
+`MOSAIC_SAME_MIN` 0.75 without the worst tile, average linkage, groups of 3 representatives, `heterogene` under
+50 %) leave 78 ads, of which 22 `melangee`, 10 `video_incoherente` and 17 `heterogene`, and plan 55 new ads, at
+most 3 for one ad. The cost: versions of a spot changing up to three shots of six are now the same spot (they
+were another spot at 0.80 with every tile), and another spot seen on fewer than 3 representatives stays on the old
+ad. The former behaviour: `MOSAIC_SAME_MIN=0.80 DROP_WORST_TILES=0 GROUP_LINKAGE=complete
+MIN_GROUP_REPRESENTATIVES=1 MIN_CONFIRMED_SHARE=0 MIN_DURATION_SEC=0`.
+
+`MOSAIC_SAME_MIN` (formerly 0.80) was first calibrated on the existing mosaics of 6 ads reported as mixed (311
 mosaics, 9 000 pairs): pairs of the same spot score 0.8 to 1 (the same spot broadcast with black bands on one
 channel and full screen on another one included, thanks to the crop of the bands), pairs of other spots 0.77 and
 less (other spots of the same brand, versions of a spot changing three shots of six, regional variants of a
@@ -107,10 +130,10 @@ CSV files written to `REPORT_DIR/<run id>/` and uploaded, after each ad (a stopp
 
 | File | One row per | Columns |
 |---|---|---|
-| `pubs.csv` | ad checked | brand, sector, classification status, duration, occurrences, periods, `impact_sec`, representatives (read), groups, periods per kind, `video_pub_meme_spot` and its scores, `decision`, `action` (`aucune`, `simulation`, `appliquee`, `aucune_video`, `ignoree`, `erreur`), new ads, occurrences moved, trashed (`nb_occurrences_supprimees`) and left, mosaic of the ad, `message` |
-| `representants.csv` | representative | ad, channel, week, occurrence, date, mosaic URL, `lisible`, group, decision of its period (`groupe_periode`, `repartition_periode` `group:count`), scores with the first representative of its group |
+| `pubs.csv` | ad checked | brand, sector, classification status, duration, occurrences, periods, `impact_sec`, representatives (read), groups, confirmed groups (`nb_groupes_confirmes`) and the share of the representatives in them (`part_representants_confirmes`), periods per kind (`nb_periodes_isolees` included), `video_pub_meme_spot` and its scores, `decision`, `action` (`aucune`, `simulation`, `appliquee`, `aucune_video`, `ignoree`, `erreur`), new ads, occurrences moved, trashed (`nb_occurrences_supprimees`) and left, mosaic of the ad, `message` |
+| `representants.csv` | representative | ad, channel, week, occurrence, date, mosaic URL, `lisible`, group, `groupe_confirme`, decision of its period (`groupe_periode`, `repartition_periode` `group:count`), scores with the first representative of its group |
 | `nouvelles_pubs.csv` | new ad (planned or created) | old and new ad, kind (`groupe`), group, occurrences, occurrence (channel, date) the video is cut from, fingerprints, mosaic, `statut` (`creee`, `simulation`, `pas_de_video`, `erreur`) |
-| `occurrences.csv` | occurrence of the window of a split ad | old ad, occurrence, channel, week, date, new ad and occurrence, `statut` (`deplacee`, `simulation`, `periode_partagee`, `periode_non_verifiee`, `dechet_probable`, `dechet_supprime`, `video_non_exportee`, `erreur`) |
+| `occurrences.csv` | occurrence of the window of a split ad | old ad, occurrence, channel, week, date, new ad and occurrence, `statut` (`deplacee`, `simulation`, `periode_partagee`, `periode_isolee`, `periode_non_verifiee`, `dechet_probable`, `dechet_supprime`, `video_non_exportee`, `erreur`) |
 | `parametres.csv` | parameter | the parameters of the run |
 
 ## Environment variables
@@ -121,10 +144,15 @@ CSV files written to `REPORT_DIR/<run id>/` and uploaded, after each ad (a stopp
 | `SPLIT_START_DATE`, `SPLIT_END_DATE` | `2026-01-01`, none | window of the broadcasts, Paris time, end excluded |
 | `AD_IDS` | all | comma separated ads, whatever their number of periods |
 | `MIN_PERIODS` | `2` | periods (channel x week) needed for an ad to be checked |
+| `MIN_DURATION_SEC` | `8` | shorter ads are not checked (`0`: all) |
 | `MAX_ADS` | `100` | ads checked in the run (`0`: all) |
 | `MAX_RUN_DURATION_MIN` | `300` | after this time, no new ad is started |
 | `REPRESENTATIVE_SHARE`, `MAX_REPRESENTATIVES` | `0.10`, `5` | representatives of a period |
-| `MOSAIC_SAME_MIN` | `0.80` | threshold of the same spot |
+| `MOSAIC_SAME_MIN` | `0.75` | threshold of the same spot |
+| `DROP_WORST_TILES` | `1` | worst tiles left out of the score of two mosaics (at least 3 tiles are kept) |
+| `GROUP_LINKAGE` | `average` | `average`: a representative joins a group when its mean score with the members reaches the threshold; `complete`: when no member is under it |
+| `MIN_GROUP_REPRESENTATIVES` | `3` | representatives for a group to be confirmed (to make a new ad and count in its periods) |
+| `MIN_CONFIRMED_SHARE` | `0.5` | under this share of the readable representatives in confirmed groups, the ad is `heterogene` and not split |
 | `MAJORITY_MIN_SHARE` | `0.8` | share of the representatives of a period in one group for the period to go to it |
 | `MIN_GROUP_OCCURRENCES` | `2` | a group with fewer occurrences is a probable junk, soft deleted when the split is applied |
 | `CHECK_AD_VIDEO` | `true` | split a consistent ad whose own video is another spot |

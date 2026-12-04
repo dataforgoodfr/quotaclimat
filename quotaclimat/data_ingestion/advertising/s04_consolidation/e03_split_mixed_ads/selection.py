@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, exists, func, literal_column, or_, select
+from sqlalchemy import BigInteger, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from postgres.schemas.advertising.models import (
@@ -95,56 +95,81 @@ def _live_in_window(window: Window):
 
 
 def excluded_ad():
-    """SQL condition: an ad this job leaves alone. Soft deleted, without media, part of a merge of split
-    pieces (merged ad, or source of an active merge): its occurrences come from the merge
-    (s04_consolidation/README.md), splitting it would break the merge. Or already split by this job: it keeps
-    the occurrences that were not moved, a new split would make duplicates of the new ads."""
+    """SQL condition: an ad this job leaves alone. Soft deleted, without media, merged ad (its occurrences come from
+    the merge, s04_consolidation/README.md, splitting it would break the merge). Or already split by this job: it
+    keeps the occurrences that were not moved, a new split would make duplicates of the new ads. The sources of an
+    active merge are left out too, by candidates_query (active_merge_sources)."""
     return or_(
         Ad.deleted_at.is_not(None),
         is_split_ad(),
         Ad.fragment_type == "no_data",
         exists(select(1).where(Ad_Merge.merged_ad_id == Ad.id)),
-        exists(
-            select(1).where(
-                Ad_Merge.status == MERGE_STATUS_ACTIVE,
-                Ad_Merge.source_ad_ids.any(Ad.id),
-            )
-        ),
+    )
+
+
+def active_merge_sources():
+    """The sources of the active merges, listed once: an anti join on them. Searching each ad in the arrays
+    (`ad.id = ANY(source_ad_ids)`) read the whole ad_merge table for each ad, for hours on the ads of a year."""
+    unnested = (
+        select(func.unnest(Ad_Merge.source_ad_ids).label("ad_id"))
+        .where(Ad_Merge.status == MERGE_STATUS_ACTIVE)
+        .subquery()
+    )
+    return (
+        select(unnested.c.ad_id)
+        .where(unnested.c.ad_id.is_not(None))
+        .distinct()
+        .cte("active_merge_sources")
+        .prefix_with("MATERIALIZED")
     )
 
 
 def candidates_query(selection: Selection):
     """Ads with at least min_periods periods (channel x week) in the window, the most broadcast first (duration
-    x occurrences of the window)."""
+    x occurrences of the window). The occurrences are counted per ad first, the exclusions are checked only on
+    the ads with enough periods."""
     week = func.date_trunc(
         "week",
         func.timezone(
             "Europe/Paris", func.timezone("UTC", Ad_Occurrence.occurrence_date)
         ),
     )
-    nb_periods = func.count(
-        func.distinct(func.concat(Ad_Occurrence.channel_name, "|", week))
-    )
-    nb_occurrences = func.count(Ad_Occurrence.id)
-    query = (
-        select(
-            Ad.id,
-            Ad.duration_sec,
-            nb_occurrences.label("nb_occurrences"),
-            nb_periods.label("nb_periods"),
-        )
-        .join(Ad_Occurrence, Ad_Occurrence.ad_id == Ad.id)
-        .where(_live_in_window(selection.window), ~excluded_ad())
-        .group_by(Ad.id, Ad.duration_sec)
-        .having(nb_periods >= selection.min_periods)
-        .order_by(
-            (Ad.duration_sec * nb_occurrences).desc(),
-            literal_column("nb_occurrences").desc(),
-            Ad.id,
-        )
-    )
+    periods = select(
+        Ad_Occurrence.ad_id,
+        Ad_Occurrence.channel_name,
+        week.label("week"),
+        func.count().label("nb_occurrences"),
+    ).where(_live_in_window(selection.window))
     if selection.ad_ids:
-        query = query.where(Ad.id.in_(selection.ad_ids))
+        periods = periods.where(Ad_Occurrence.ad_id.in_(selection.ad_ids))
+    periods = periods.group_by(
+        Ad_Occurrence.ad_id, Ad_Occurrence.channel_name, week
+    ).subquery()
+    per_ad = (
+        select(
+            periods.c.ad_id,
+            cast(func.sum(periods.c.nb_occurrences), BigInteger).label(
+                "nb_occurrences"
+            ),
+            func.count().label("nb_periods"),
+        )
+        .group_by(periods.c.ad_id)
+        .having(func.count() >= selection.min_periods)
+        .cte("per_ad")
+        .prefix_with("MATERIALIZED")
+    )
+    sources = active_merge_sources()
+    query = (
+        select(Ad.id, Ad.duration_sec, per_ad.c.nb_occurrences, per_ad.c.nb_periods)
+        .join(per_ad, per_ad.c.ad_id == Ad.id)
+        .outerjoin(sources, sources.c.ad_id == Ad.id)
+        .where(~excluded_ad(), sources.c.ad_id.is_(None))
+        .order_by(
+            (Ad.duration_sec * per_ad.c.nb_occurrences).desc(),
+            per_ad.c.nb_occurrences.desc(),
+            Ad.id,
+        )
+    )
     if selection.max_ads:
         query = query.limit(selection.max_ads)
     return query

@@ -6,7 +6,7 @@ matches broadcasts to it, and the recomputation of the fingerprints (s02_exporta
 does not give them back.
 """
 
-from sqlalchemy import cast, func
+from sqlalchemy import Text, case, cast, func
 from sqlalchemy.dialects.postgresql import JSONB
 
 from postgres.schemas.advertising.models import Ad
@@ -17,7 +17,15 @@ _SPLIT_AD_ENTRY = f'$[*] ? (@.stage == "{SPLIT_STAGE}" && exists(@.new_ad_ids))'
 
 
 def is_split_ad():
-    """SQL condition: the ad was split by e03_split_mixed_ads."""
-    return func.coalesce(
-        func.jsonb_path_exists(cast(Ad.prediction, JSONB), _SPLIT_AD_ENTRY), False
+    """SQL condition: the ad was split by e03_split_mixed_ads. The JSON is parsed only when its text names
+    new_ad_ids: a cast of every prediction to jsonb is slow on all the ads."""
+    return case(
+        (
+            cast(Ad.prediction, Text).like('%"new_ad_ids"%'),
+            func.coalesce(
+                func.jsonb_path_exists(cast(Ad.prediction, JSONB), _SPLIT_AD_ENTRY),
+                False,
+            ),
+        ),
+        else_=False,
     )

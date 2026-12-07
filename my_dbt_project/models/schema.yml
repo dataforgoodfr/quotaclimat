@@ -730,6 +730,95 @@ models:
       - name: end_date
         description: End of the occurrence (start + ad duration).
 
+  - name: ad_keyword_overlap
+    description: >
+      One row per keyword mention of public.keywords (one element of keywords_with_timestamp) said during an
+      ad occurrence, or at most ad_keyword_margin_sec (dbt var, default 10) seconds before or after it, on the
+      same channel: the nearest occurrence. The stop words are removed from the text before the keywords are
+      detected, so these mentions are the ones they missed. Ads: the content types of ad_keyword_content_types
+      (AD, SPONSORSHIP, CHANNEL_PROMO, BUMPER) and the ads not classified yet (ad_keyword_unclassified_types:
+      advertising, jingle). Keywords of France from ad_keyword_start_date (dbt var, default 2026-01-01, Paris
+      time), on the channels with ad detection, whose timestamp was found in the subtitles. Measure only: the
+      keywords table is not changed. The keyword timestamp is the start of its subtitle word, read in the
+      ad_occurrence_timezone time zone (dbt var, default UTC) like occurrence_date.
+    columns:
+      - name: mention_id
+        description: Identifier of the mention, keywords.id and the position of the keyword in keywords_with_timestamp.
+        tests:
+          - unique
+          - not_null
+      - name: keywords_id
+        description: Identifier of the 2-minute segment (public.keywords.id).
+      - name: channel_name
+        description: Technical channel identifier.
+      - name: keyword
+        description: Detected keyword.
+      - name: theme
+        description: Theme of the keyword (keywords_with_timestamp.theme).
+      - name: category
+        description: Category of the keyword (keywords_with_timestamp.category).
+      - name: is_indirect
+        description: Indirect theme (theme containing "indirect"), not counted in the environmental shares.
+      - name: keyword_date
+        description: Start of the subtitle word of the keyword, timestamp without time zone in ad_occurrence_timezone.
+      - name: occurrence_id
+        description: Nearest ad occurrence (advertising.ad_occurrence.id).
+        tests:
+          - not_null
+      - name: ad_id
+        description: Ad of the occurrence (advertising.ad.id).
+      - name: fragment_type
+        description: Content type of the ad (advertising.ad.fragment_type).
+      - name: is_classified
+        description: The ad has a content type of the classification (ad_keyword_content_types), false when not classified yet.
+      - name: predicted_brand
+        description: Brand predicted by the classification, empty when not classified.
+      - name: position_sec
+        description: Seconds from the occurrence start to the keyword, negative before it.
+      - name: distance_sec
+        description: 0 when the keyword is said during the occurrence, else the seconds to its nearest edge.
+        tests:
+          - not_null
+
+  - name: ad_keyword_overlap_channel_week
+    description: >
+      One row per channel and week (Paris time, from Monday) with ad occurrences of the content types of
+      ad_keyword_overlap, from ad_keyword_start_date: the direct keyword mentions (themes without "indirect",
+      the ones counted in the environmental shares) and how many were said during an ad (ad_keyword_overlap).
+      Measure of what the stop words miss, to decide on a correction of the keywords. A mention is a keyword
+      in a segment, not airtime: the shares are computed on 20-second windows (see detect_keywords.py), this
+      ratio is an order of magnitude. A week without occurrences on a channel is left out (weekly ad detection
+      not run yet).
+    columns:
+      - name: channel_name
+        description: Technical channel identifier.
+        tests:
+          - not_null
+      - name: week
+        description: Monday of the week, Paris time.
+        tests:
+          - not_null
+      - name: nb_occurrences
+        description: Ad occurrences of the week (classified or not).
+      - name: nb_occurrences_classified
+        description: Occurrences of ads with a content type of the classification.
+      - name: nb_mentions
+        description: Direct keyword mentions of the week on the channel.
+      - name: nb_mentions_in_ad
+        description: Direct keyword mentions said during an ad occurrence (distance_sec = 0).
+      - name: nb_mentions_in_classified_ad
+        description: Same, classified ads only.
+      - name: nb_mentions_within_5_sec
+        description: Direct keyword mentions at most 5 seconds from an ad occurrence, to check the timestamp alignment.
+      - name: nb_mentions_within_margin
+        description: Direct keyword mentions at most ad_keyword_margin_sec seconds from an ad occurrence.
+      - name: share_mentions_in_ad_pct
+        description: nb_mentions_in_ad / nb_mentions, from 0 to 100. Do not average it across weeks or channels, sum the counts.
+      - name: share_mentions_in_classified_ad_pct
+        description: >
+          nb_mentions_in_classified_ad / nb_mentions, from 0 to 100, the share to rely on: an ad not classified yet
+          can be a repeated fragment that is not an ad (OTHER once classified). Do not average it, sum the counts.
+
   - name: ad_tunnels
     description: >
       Ad tunnels, one row per tunnel, aggregated from ad_occurrence_tunnels (see its

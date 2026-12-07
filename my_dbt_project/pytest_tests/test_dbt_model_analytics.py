@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import subprocess
+from decimal import Decimal
 from urllib.parse import quote
 
 import psycopg2
@@ -199,8 +200,10 @@ def create_advertising_tables(db_connection):
                 PRIMARY KEY (target_type, target_id)
             )
         """)
-        cur.execute("DELETE FROM advertising.ad_occurrence WHERE id LIKE 'pytest_%' OR id LIKE 'mesinfo_pytest_%' OR id LIKE 'program_pytest_%' OR id LIKE 'emission_pytest_%'")
-        cur.execute("DELETE FROM advertising.ad WHERE id LIKE 'pytest_%'")
+        # soft delete of an ad (s04_consolidation/e02_manual_corrections), read by ad_keyword_overlap
+        cur.execute("ALTER TABLE advertising.ad ADD COLUMN IF NOT EXISTS deleted_at timestamp")
+        cur.execute("DELETE FROM advertising.ad_occurrence WHERE id LIKE 'pytest_%' OR id LIKE 'mesinfo_pytest_%' OR id LIKE 'program_pytest_%' OR id LIKE 'emission_pytest_%' OR id LIKE 'keyword_pytest_%'")
+        cur.execute("DELETE FROM advertising.ad WHERE id LIKE 'pytest_%' OR id LIKE 'keyword_pytest_%'")
         cur.execute("""
             INSERT INTO advertising.ad (
                 id, first_detection_date, duration_sec, chunks, fragment_type,
@@ -270,6 +273,26 @@ def create_advertising_tables(db_connection):
                 ('emission_pytest_transition', NULL, '2025-04-07 06:29:50', 'bfmtv', 'pytest_ad_1'),
                 -- Monday 09:10 Paris: 10 min after Face à face (08:30 - 09:00), no emission after
                 ('emission_pytest_after_end', NULL, '2025-04-07 07:10:00', 'bfmtv', 'pytest_ad_1')
+        """)
+        # around the arte keywords of the seed (segments of 2025-02-01 20:50 and 20:52 Paris, keyword timestamps in
+        # UTC): "climatique" (direct) at 19:51:03.084, "responsable" (indirect, 3 themes) at 19:52:57.045,
+        # "crue" (indirect) at 19:53:50.061
+        cur.execute("""
+            INSERT INTO advertising.ad (id, first_detection_date, duration_sec, chunks, fragment_type, prediction_status) VALUES
+                ('keyword_pytest_sponsor', '2025-02-01', 4, '[]', 'SPONSORSHIP', 'not_ad'),
+                ('keyword_pytest_jingle', '2025-02-01', 10, '[]', 'jingle', NULL),
+                ('keyword_pytest_other', '2025-02-01', 30, '[]', 'OTHER', 'not_ad')
+        """)
+        cur.execute("""
+            INSERT INTO advertising.ad_occurrence (id, deleted_at, occurrence_date, channel_name, ad_id) VALUES
+                -- 19:51:00 -> 19:51:04: "climatique" said during the sponsorship
+                ('keyword_pytest_sponsor', NULL, '2025-02-01 19:51:00', 'arte', 'keyword_pytest_sponsor'),
+                -- 19:52:44 -> 19:52:54: "responsable" 3.045 s after this jingle, not classified yet
+                ('keyword_pytest_jingle', NULL, '2025-02-01 19:52:44', 'arte', 'keyword_pytest_jingle'),
+                -- 19:53:40 -> 19:54:10: "crue" during an OTHER fragment, ignored
+                ('keyword_pytest_other', NULL, '2025-02-01 19:53:40', 'arte', 'keyword_pytest_other'),
+                -- deleted occurrence over "climatique": ignored
+                ('keyword_pytest_deleted', '2025-02-02', '2025-02-01 19:51:02', 'arte', 'keyword_pytest_jingle')
         """)
     db_connection.commit()
     yield
@@ -517,9 +540,10 @@ def run_analytics(create_test_roles, create_advertising_tables, load_test_extern
             "emission_jour",
             "--select",
             "pub_annonceur_emission_jour",
-            # the advertising test rows are dated 2000-01-01, before the real analysis start date
+            # the advertising test rows are dated 2000-01-01, before the real analysis start date, the keywords
+            # of the seed are in 2025
             "--vars",
-            '{"ad_analysis_start_date": "2000-01-01"}',
+            '{"ad_analysis_start_date": "2000-01-01", "ad_keyword_start_date": "2025-01-01"}',
             "--full-refresh",
         ]
     )
@@ -1098,6 +1122,51 @@ def test_ad_tunnels(db_connection):
         ),
     ]
     assert rows == expected
+
+
+def test_ad_keyword_overlap(db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT keyword, theme, occurrence_id, fragment_type, is_classified, is_indirect,
+                   ROUND(position_sec::numeric, 3), ROUND(distance_sec::numeric, 3)
+            FROM advertising.ad_keyword_overlap
+            WHERE occurrence_id LIKE 'keyword_pytest_%'
+            ORDER BY keyword_date, theme
+        """)
+        rows = cur.fetchall()
+    # the deleted occurrence and the OTHER fragment ("crue") are left out
+    assert rows == [
+        ("climatique", "changement_climatique_constat", "keyword_pytest_sponsor", "SPONSORSHIP", True, False,
+         Decimal("3.084"), Decimal("0.000")),
+        ("responsable", "attenuation_climatique_solutions_indirectes", "keyword_pytest_jingle", "jingle", False, True,
+         Decimal("13.045"), Decimal("3.045")),
+        ("responsable", "biodiversite_solutions_indirectes", "keyword_pytest_jingle", "jingle", False, True,
+         Decimal("13.045"), Decimal("3.045")),
+        ("responsable", "ressources_solutions_indirectes", "keyword_pytest_jingle", "jingle", False, True,
+         Decimal("13.045"), Decimal("3.045")),
+    ]
+
+
+def test_ad_keyword_overlap_channel_week(db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT nb_occurrences, nb_occurrences_classified, nb_mentions, nb_mentions_in_ad,
+                   nb_mentions_in_classified_ad, nb_mentions_within_5_sec, nb_mentions_within_margin,
+                   share_mentions_in_ad_pct, share_mentions_in_classified_ad_pct
+            FROM advertising.ad_keyword_overlap_channel_week
+            WHERE channel_name = 'arte' AND week = '2025-01-27'
+        """)
+        rows = cur.fetchall()
+    assert len(rows) == 1
+    (nb_occurrences, nb_classified, nb_mentions, in_ad, in_classified, within_5, within_margin, share,
+     share_classified) = rows[0]
+    # the sponsorship and the jingle, not the OTHER fragment nor the deleted occurrence
+    assert (nb_occurrences, nb_classified) == (2, 1)
+    # indirect themes ("responsable") are not counted: "climatique" only
+    assert (in_ad, in_classified, within_5, within_margin) == (1, 1, 1, 1)
+    assert nb_mentions >= 1
+    assert share == pytest.approx(100.0 / nb_mentions)
+    assert share_classified == pytest.approx(100.0 / nb_mentions)
 
 
 def test_ad_occurrence_tunnels(db_connection):

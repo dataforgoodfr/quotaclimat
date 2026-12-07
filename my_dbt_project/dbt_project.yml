@@ -130,3 +130,16 @@ vars:
     - dict_tier3_no_kw
     - subcat_done
     - merge_inherited
+  # Keywords said during an ad (ad_keyword_overlap, ad_keyword_overlap_channel_week): content types of
+  # advertising.ad.fragment_type (written by the classification, see CONTENT_TYPES in
+  # quotaclimat/data_ingestion/advertising/tools/prediction_status.py) whose occurrences are compared with the
+  # keywords, OTHER left out...
+  ad_keyword_content_types:
+    - AD
+    - SPONSORSHIP
+    - CHANNEL_PROMO
+    - BUMPER
+  # ...and the fragment types written by the detection before the classification (content type not known yet)
+  ad_keyword_unclassified_types:
+    - advertising
+    - jingle

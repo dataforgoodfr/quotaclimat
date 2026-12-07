@@ -143,3 +143,13 @@ vars:
   ad_keyword_unclassified_types:
     - advertising
     - jingle
+  # Classification of the ads (ad_coverage): content types written by the classification as the fragment_type of
+  # an ad (CONTENT_TYPES in quotaclimat/data_ingestion/advertising/tools/prediction_status.py), and minimal share
+  # (from 0 to 100) of the occurrences of a channel and week with one of them for the week to count as classified
+  ad_classification_content_types:
+    - AD
+    - BUMPER
+    - CHANNEL_PROMO
+    - SPONSORSHIP
+    - OTHER
+  ad_classified_min_pct: 90

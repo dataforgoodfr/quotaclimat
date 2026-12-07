@@ -818,6 +818,42 @@ models:
         description: >
           nb_mentions_in_classified_ad / nb_mentions, from 0 to 100, the share to rely on: an ad not classified yet
           can be a repeated fragment that is not an ad (OTHER once classified). Do not average it, sum the counts.
+      - name: is_week_classified
+        description: >
+          The week ends at the latest on classified_until of the channel (ad_coverage): its ads are classified and
+          share_mentions_in_classified_ad_pct can be read. False after it, where most ads are not classified yet.
+
+  - name: ad_coverage
+    description: >
+      One row per channel with ad occurrences: until when the ads are detected and until when they are classified.
+      The detection runs by channel and week: a week with occurrences is a detected week. A week is classified when
+      at least ad_classified_min_pct (dbt var, default 90) % of its occurrences are of an ad with a content type of
+      the classification (ad_classification_content_types, OTHER included): it is never 100 %, some ads are left
+      without one (video missing, children of the split by period). Weeks from Monday, Paris time, occurrence
+      dates read in ad_occurrence_timezone. Non-deleted occurrences of non-deleted ads, the whole history. The
+      dates of all channels: the earliest classified_until is the date until which every channel is classified.
+    columns:
+      - name: channel_name
+        description: Technical channel identifier.
+        tests:
+          - unique
+          - not_null
+      - name: first_occurrence_paris
+        description: First occurrence of the channel, Paris time.
+      - name: last_occurrence_paris
+        description: Last occurrence of the channel, Paris time.
+      - name: detected_until
+        description: Sunday of the last week with occurrences, the end of the ad detection of the channel.
+        tests:
+          - not_null
+      - name: classified_until
+        description: Sunday of the last classified week, empty when no week is classified.
+      - name: nb_occurrences
+        description: Occurrences of the channel.
+      - name: nb_unclassified_after_classified_until
+        description: Occurrences without a content type after classified_until (all of them when it is empty), left to classify.
+      - name: classified_pct_last_classified_week
+        description: Share (from 0 to 100) of the occurrences classified on the last classified week.
 
   - name: ad_tunnels
     description: >

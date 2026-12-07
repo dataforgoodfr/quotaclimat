@@ -58,9 +58,12 @@ SELECT
     COALESCE(ov.nb_mentions_within_5_sec, 0) AS nb_mentions_within_5_sec,
     COALESCE(ov.nb_mentions_within_margin, 0) AS nb_mentions_within_margin,
     (100.0 * COALESCE(ov.nb_mentions_in_ad, 0) / NULLIF(m.nb_mentions, 0))::double precision AS share_mentions_in_ad_pct,
-    (100.0 * COALESCE(ov.nb_mentions_in_classified_ad, 0) / NULLIF(m.nb_mentions, 0))::double precision AS share_mentions_in_classified_ad_pct
+    (100.0 * COALESCE(ov.nb_mentions_in_classified_ad, 0) / NULLIF(m.nb_mentions, 0))::double precision AS share_mentions_in_classified_ad_pct,
+    -- the week is before the end of the classification of the channel (see ad_coverage)
+    COALESCE(ow.week + 6 <= cov.classified_until, false) AS is_week_classified
 FROM occ_weeks ow
 LEFT JOIN mentions m ON m.channel_name = ow.channel_name AND m.week = ow.week
 LEFT JOIN overlap ov ON ov.channel_name = ow.channel_name AND ov.week = ow.week
+LEFT JOIN {{ ref('ad_coverage') }} cov ON cov.channel_name = ow.channel_name
 -- the weeks from ad_keyword_start_date (the occurrences were read from the day before)
 WHERE ow.week >= date_trunc('week', '{{ var("ad_keyword_start_date", "2026-01-01") }}'::timestamp)::date

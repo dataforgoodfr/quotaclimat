@@ -1152,14 +1152,14 @@ def test_ad_keyword_overlap_channel_week(db_connection):
         cur.execute("""
             SELECT nb_occurrences, nb_occurrences_classified, nb_mentions, nb_mentions_in_ad,
                    nb_mentions_in_classified_ad, nb_mentions_within_5_sec, nb_mentions_within_margin,
-                   share_mentions_in_ad_pct, share_mentions_in_classified_ad_pct
+                   share_mentions_in_ad_pct, share_mentions_in_classified_ad_pct, is_week_classified
             FROM advertising.ad_keyword_overlap_channel_week
             WHERE channel_name = 'arte' AND week = '2025-01-27'
         """)
         rows = cur.fetchall()
     assert len(rows) == 1
     (nb_occurrences, nb_classified, nb_mentions, in_ad, in_classified, within_5, within_margin, share,
-     share_classified) = rows[0]
+     share_classified, is_week_classified) = rows[0]
     # the sponsorship and the jingle, not the OTHER fragment nor the deleted occurrence
     assert (nb_occurrences, nb_classified) == (2, 1)
     # indirect themes ("responsable") are not counted: "climatique" only
@@ -1167,6 +1167,32 @@ def test_ad_keyword_overlap_channel_week(db_connection):
     assert nb_mentions >= 1
     assert share == pytest.approx(100.0 / nb_mentions)
     assert share_classified == pytest.approx(100.0 / nb_mentions)
+    # arte is classified until 2000-01-02 only (see test_ad_coverage)
+    assert is_week_classified is False
+
+
+def test_ad_coverage(db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT first_occurrence_paris, last_occurrence_paris, detected_until, classified_until, nb_occurrences,
+                   nb_unclassified_after_classified_until, classified_pct_last_classified_week
+            FROM advertising.ad_coverage
+            WHERE channel_name = 'arte'
+        """)
+        rows = cur.fetchall()
+    # arte: the AD and OTHER occurrences of 2000-01-01 (the deleted one left out), all classified, then the week of
+    # 2025-01-27 with a sponsorship, an OTHER fragment and a jingle not classified: 2 out of 3 classified, below 90 %
+    assert rows == [
+        (
+            datetime.datetime(2000, 1, 1, 11, 0, 0),
+            datetime.datetime(2025, 2, 1, 20, 53, 40),
+            datetime.date(2025, 2, 2),
+            datetime.date(2000, 1, 2),
+            9,
+            1,
+            100.0,
+        )
+    ]
 
 
 def test_ad_occurrence_tunnels(db_connection):

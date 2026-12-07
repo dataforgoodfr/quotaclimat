@@ -3,8 +3,8 @@ description: Creates a light thematic table from
   scaleway_postgres.public.keyword and s3 in schema thematic_extracts.
 value:
   modules:
-    - id: export_report_data
-      summary: export report data
+    - id: run_thematic_keywords
+      summary: run thematic_keywords
       value:
         type: script
         input_transforms:

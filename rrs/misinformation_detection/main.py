@@ -250,7 +250,7 @@ async def classify_segments(
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    labels, scores, justifications, analyses, run_scores = [], [], [], [], []
+    labels, scores, justifications, analyses, run_scores, laws = [], [], [], [], [], []
     total_input = total_output = 0
     for i, result in enumerate(results):
         if result is None:
@@ -259,6 +259,7 @@ async def classify_segments(
             justifications.append(None)
             analyses.append(None)
             run_scores.append(None)
+            laws.append(None)
         elif isinstance(result, Exception):
             logging.error(f"  Error on row {i}: {result}")
             labels.append("error")
@@ -266,6 +267,7 @@ async def classify_segments(
             justifications.append(str(result))
             analyses.append(None)
             run_scores.append(None)
+            laws.append(None)
         else:
             misinfo, in_tok, out_tok = result
             labels.append(misinfo.label)
@@ -275,6 +277,7 @@ async def classify_segments(
             run_scores.append(
                 "|".join(map(str, misinfo.run_scores)) if use_grid else None
             )
+            laws.append(misinfo.law if use_grid else None)
             total_input += in_tok
             total_output += out_tok
 
@@ -299,6 +302,7 @@ async def classify_segments(
     out["analysis"] = analyses
     if use_grid:
         out["run_scores"] = run_scores
+        out["law"] = laws
     return out
 
 

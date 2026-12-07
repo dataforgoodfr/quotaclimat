@@ -203,6 +203,12 @@ lui-même pour signaler un problème ?
 Non si elle est banale, vague ou sans conséquence ;
 - checkable_element : l'affirmation contient-elle un montant, une date, une règle ou une institution \
 vérifiable ?
+- law_mentioned : l'extrait cite-t-il une loi, un décret, un projet ou une proposition de loi, un \
+article de code, ou un règlement ou une directive de l'Union européenne ? "française", "européenne", \
+"les deux" ou "aucune". Une mesure, une aide ou une taxe citée sans référence à un texte compte \
+comme "aucune" ;
+- law_reference : le texte cité, tel qu'il est nommé dans l'extrait (« loi Hulot », « directive \
+européenne sur… »), sans ajouter de numéro ni de date qui n'y figurent pas. Chaîne vide si aucun ;
 - presented_as_general_fact : est-elle présentée comme un fait établi et général (et non un cas \
 particulier) ?
 - central_to_extract : porte-t-elle le propos principal de l'extrait ?

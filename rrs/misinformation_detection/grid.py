@@ -29,12 +29,15 @@ POINTS_CHECKABLE = 15
 POINTS_GENERAL_FACT = 15
 POINTS_CENTRAL = 15
 POINTS_DOUBT = {"forte": 40, "moyenne": 20, "faible": 0}
+# Bonus when the extract cites a French or EU law (score capped at 100): a law is a
+POINTS_LAW = 10  # precise, checkable reference that is often misdescribed
+MAX_SCORE = 100
 
 # Labels and their thresholds
 LABEL_PRIORITY = "prioritaire"
 LABEL_CHECK = "à vérifier"
 LABEL_NO = "non"
-THRESHOLD_PRIORITY = 70
+THRESHOLD_PRIORITY = 80
 THRESHOLD_CHECK = 30
 
 # Share of the claim's words that must be found, close together, in the transcript
@@ -54,6 +57,8 @@ class GridResult(BaseModel):
     media_investigation: bool
     needs_factcheck: bool
     checkable_element: bool
+    law_mentioned: Literal["française", "européenne", "les deux", "aucune"]
+    law_reference: str
     presented_as_general_fact: bool
     central_to_extract: bool
     doubt: Literal["forte", "moyenne", "faible"]
@@ -129,9 +134,10 @@ def score_run(r: GridResult, text: str) -> RunScore:
         "fait général": POINTS_GENERAL_FACT if r.presented_as_general_fact else 0,
         "central": POINTS_CENTRAL if r.central_to_extract else 0,
         f"doute {r.doubt} ({r.doubt_reason.replace('_', ' ')})": POINTS_DOUBT[r.doubt],
+        f"loi {r.law_mentioned}": POINTS_LAW if r.law_mentioned != "aucune" else 0,
     }
     detail = ", ".join(f"{name} {value}" for name, value in points.items())
-    return RunScore(sum(points.values()), detail)
+    return RunScore(min(sum(points.values()), MAX_SCORE), detail)
 
 
 def label_for(score: float) -> str:
@@ -149,7 +155,14 @@ class GridOutcome:
     run_scores: list[int]
     on_theme: bool  # majority of the runs
     justification: str  # what to check, when the segment is flagged
+    law: str  # law cited in the extract (French or EU), empty if none
     analysis: str
+
+
+def _law(r: GridResult) -> str:
+    if r.law_mentioned == "aucune":
+        return ""
+    return f"{r.law_reference.strip() or 'non précisée'} ({r.law_mentioned})"
 
 
 def aggregate(results: list[GridResult], text: str) -> GridOutcome:
@@ -161,11 +174,14 @@ def aggregate(results: list[GridResult], text: str) -> GridOutcome:
     candidates = [i for i, run in enumerate(runs) if label == LABEL_NO or run.score > 0]
     shown = results[min(candidates, key=lambda i: abs(runs[i].score - score))]
     justification = shown.justification
+    law = _law(shown)
     if label != LABEL_NO:
         justification = (
             f"À vérifier : {shown.check_question} "
             f"(source suggérée : {shown.suggested_source or 'non précisée'}). {justification}"
         )
+        if law:
+            justification += f" Loi citée : {law}."
     details = "\n".join(
         f"Passage {i + 1} : {run.score}/100 ({run.detail})"
         for i, run in enumerate(runs)
@@ -173,7 +189,8 @@ def aggregate(results: list[GridResult], text: str) -> GridOutcome:
     analysis = (
         f"{details}\n\nAffirmation : {shown.claim or 'aucune'}\n"
         f"À vérifier : {shown.check_question or 'rien'}\n"
-        f"Source suggérée : {shown.suggested_source or 'aucune'}\n\n{shown.analysis}"
+        f"Source suggérée : {shown.suggested_source or 'aucune'}\n"
+        f"Loi citée : {law or 'aucune'}\n\n{shown.analysis}"
     )
     return GridOutcome(
         label,
@@ -181,6 +198,7 @@ def aggregate(results: list[GridResult], text: str) -> GridOutcome:
         [run.score for run in runs],
         sum(r.on_theme for r in results) * 2 > len(results),
         justification,
+        law,
         analysis,
     )
 

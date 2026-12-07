@@ -27,6 +27,8 @@ def answer(**changes) -> GridResult:
         media_investigation=False,
         needs_factcheck=True,
         checkable_element=True,
+        law_mentioned="aucune",
+        law_reference="",
         presented_as_general_fact=True,
         central_to_extract=True,
         doubt="forte",
@@ -114,3 +116,13 @@ def test_third_pass_only_when_the_first_two_disagree(monkeypatch, passes, scores
 
     assert outcome.run_scores == scores
     assert len(set(calls)) == len(scores)
+
+
+def test_law_mention_adds_points_capped_at_100():
+    law = {"law_mentioned": "européenne", "law_reference": "directive sur les salaires minimaux"}
+    assert score_run(answer(doubt="faible", **law), TEXT).score == 70
+    assert score_run(answer(**law), TEXT).score == 100
+    assert score_run(answer(on_theme=False, **law), TEXT).score == 0
+    outcome = aggregate([answer(**law), answer(**law)], TEXT)
+    assert outcome.law == "directive sur les salaires minimaux (européenne)"
+    assert "Loi citée : directive sur les salaires minimaux" in outcome.justification

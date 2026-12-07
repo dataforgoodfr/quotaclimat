@@ -20,7 +20,7 @@ from mistralai.client.types import BaseModel
 
 from rrs.misinformation_detection.classifier import RANDOM_SEED, classify_one
 
-GRID_SUBJECTS = ("purchase_power", "purchase_power_macro")
+GRID_SUBJECTS = ("purchase_power",)
 DEFAULT_GRID_RUNS = 3  # maximum number of passes: two, and a third to arbitrate
 
 # Points of the grid (total 100)

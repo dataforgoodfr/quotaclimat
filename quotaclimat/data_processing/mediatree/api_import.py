@@ -20,7 +20,6 @@ from quotaclimat.data_processing.mediatree.config import (
     get_keywords_url,
 )
 from quotaclimat.data_processing.mediatree.update_pg_keywords import update_keywords
-from quotaclimat.data_processing.mediatree.ad_correction import correct_keywords_with_ads, get_ad_windows
 from quotaclimat.data_processing.mediatree.channel_program import get_programs
 from quotaclimat.data_processing.mediatree.stop_word.main import get_all_stop_word, get_stop_words
 from quotaclimat.data_processing.mediatree.api_import_utils.db import get_last_date_and_number_of_delay_saved_in_keywords, KeywordLastStats, get_delay_date
@@ -162,12 +161,8 @@ async def get_and_save_s3_data_to_pg(exit_event):
                                 # count how many rows are in the dataframe and save it to postgresql inside a new table called time_monitor
                                 save_time_monitored(number_of_rows=len(df_channel_for_a_day),day=day, channel=channel, country=country.name,session=session)
 
-                                # keywords said during the classified ads already known: left out (ad_correction.py)
-                                ad_windows = get_ad_windows(session, start=day, end=day, channel_name=channel,
-                                                            country=country).get(channel)
                                 df = transform_raw_keywords(df=df_channel_for_a_day, stop_words=stop_words,\
-                                                            df_programs=df_programs, country=country,
-                                                            ad_windows=ad_windows)
+                                                            df_programs=df_programs, country=country)
 
                                 if(df is not None):
                                     logging.debug(f"Memory df {df.memory_usage()}")
@@ -182,21 +177,6 @@ async def get_and_save_s3_data_to_pg(exit_event):
             exit_event.set()
         except Exception as err:
             logging.fatal("get_and_save_s3_data (%s) %s" % (type(err).__name__, err))
-            ray.shutdown()
-            sys.exit(1)
-
-async def correct_keywords_with_ads_task(exit_event):
-    """AD_CORRECTION=true: removes the keywords said during the classified ads from public.keywords (ad_correction.py)."""
-    with sentry_sdk.start_transaction(op="task", name="correct_keywords_with_ads"):
-        try:
-            conn = connect_to_db()
-            session = get_db_session(conn)
-            corrected = correct_keywords_with_ads(session, country=FRANCE)
-            logging.info(f"Ad correction done: {corrected} segments recomputed")
-            session.close()
-            exit_event.set()
-        except Exception as err:
-            logging.fatal("correct_keywords_with_ads (%s) %s" % (type(err).__name__, err))
             ray.shutdown()
             sys.exit(1)
 
@@ -221,9 +201,7 @@ async def main():
             logging.warning(f"Ray Information about the env: {ray.available_resources()}")
 
             # Start batch job
-            if(os.environ.get("AD_CORRECTION") == "true"):
-                asyncio.create_task(correct_keywords_with_ads_task(event_finish))
-            elif(os.environ.get("UPDATE") == "true"):
+            if(os.environ.get("UPDATE") == "true"):
                 asyncio.create_task(update_pg_data(event_finish))
             else:
                 asyncio.create_task(get_and_save_s3_data_to_pg(event_finish))

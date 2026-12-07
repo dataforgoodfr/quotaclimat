@@ -2130,10 +2130,15 @@ def test_publicites_start_date(db_connection):
 
 
 def test_ad_airtime(db_connection):
-    """The classified ad breaks are removed from the airtime analysed: ad_airtime_intervals, ad_airtime_program_day
-    and emission_jour rebuilt from 2025 (default start date 2026: no ad in the other tests), then restored."""
+    """The "hors pub" columns leave out the classified ads (airtime and keywords said during them), the historical
+    columns are unchanged: the ad models, emission_jour and the shares rebuilt from 2025 (default start date 2026:
+    no ad in the other tests), then restored."""
     db_connection.rollback()
-    models = ["--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day", "--select", "emission_jour"]
+    models = [
+        "--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day", "--select", "keywords_hors_pub",
+        "--select", "emission_jour", "--select", "core_query_environmental_shares",
+        "--select", "homepage_environment_by_media_by_month",
+    ]
     run_dbt_command(["run", *models, "--full-refresh", "--vars", '{"ad_keyword_start_date": "2025-01-01"}'])
     try:
         with db_connection.cursor() as cur:
@@ -2159,6 +2164,41 @@ def test_ad_airtime(db_connection):
                 ORDER BY nom
             """)
             emissions = cur.fetchall()
+            cur.execute("""
+                SELECT k.start, k.number_of_keywords, h.number_of_keywords, h.number_of_keywords_climat,
+                       h.number_of_changement_climatique_constat, h.number_of_keywords_biodiversite
+                FROM public.keywords_hors_pub h
+                JOIN public.keywords k ON k.id = h.id AND k.start = h.start
+                ORDER BY k.start
+            """)
+            hors_pub = cur.fetchall()
+            cur.execute("""
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE env_hors_pub_heures IS NULL OR climat_hors_pub_heures IS NULL
+                                        OR biodiversite_hors_pub_heures IS NULL OR ressources_hors_pub_heures IS NULL
+                                        OR pub_heures IS NULL),
+                       COUNT(*) FILTER (WHERE env_hors_pub_heures > env_heures OR pub_heures > volume_heures)
+                FROM public.emission_jour
+            """)
+            emission_checks = cur.fetchone()
+            cur.execute("""
+                SELECT sum_duration_minutes, sum_duration_minutes_hors_pub, "% environnement total",
+                       "% environnement total hors pub", "% climat", "% climat hors pub", "% biodiversite",
+                       "% biodiversite hors pub", "% ressources", "% ressources hors pub"
+                FROM public.core_query_environmental_shares
+                WHERE "Program Metadata - Channel Name__channel_title" = 'Arte' AND start = '2025-01-27'
+            """)
+            shares = cur.fetchall()
+            cur.execute("""
+                SELECT avg, avg_hors_pub FROM public.homepage_environment_by_media_by_month
+                WHERE channel_title = 'Arte' AND start = '2025-01-01'
+            """)
+            homepage = cur.fetchall()
+            cur.execute("""
+                SELECT COUNT(*) FROM public.core_query_environmental_shares
+                WHERE "% environnement total hors pub" IS DISTINCT FROM "% environnement total"
+            """)
+            nb_weeks_changed = cur.fetchone()[0]
         db_connection.rollback()
         # the sponsorship of arte (the jingle and the OTHER fragment are left out), the four 30 s ads of france2
         # (Paris time, UTC+2)
@@ -2172,8 +2212,26 @@ def test_ad_airtime(db_connection):
         # JT 13h (13:00 - 13:40): 30 s at 13:10 and the 10 s of the ad crossing its end; the ads at 13:45 and
         # 19:50 are outside the monitored programs
         assert program_days == [("JT 13h", datetime.date(2025, 4, 7), pytest.approx(40 / 60))]
+        # volume_heures keeps the airtime of the grid, pub_heures holds the ads
         assert [(nom, float(volume), float(pub)) for nom, volume, pub in emissions] == [
-            ("JT 13h", pytest.approx((40 - 40 / 60) / 60), pytest.approx(40 / 60 / 60)),
+            ("JT 13h", pytest.approx(40 / 60), pytest.approx(40 / 60 / 60)),
+        ]
+        # the only keyword said during a classified ad: "climatique" of the arte segment of 20:50 (stored in UTC by
+        # the seed), its only direct keyword
+        assert hors_pub == [(datetime.datetime(2025, 2, 1, 19, 50), 1, 0, 0, 0, 0)]
+        nb_rows, nb_null, nb_above = emission_checks
+        assert nb_rows > 0 and nb_null == 0 and nb_above == 0
+        # Arte, week of 2025-01-27: 10 min of environment out of 65, 9 of climate; the 20 s window of "climatique"
+        # leaves the "hors pub" numerators; the sponsorship (20:51) is after the monitored programs: same
+        # denominator; the historical columns are unchanged
+        assert [tuple(map(float, row)) for row in shares] == [(
+            65, 65, pytest.approx(10 / 65), pytest.approx((10 - 1 / 3) / 65), pytest.approx(9 / 65),
+            pytest.approx((9 - 1 / 3) / 65), pytest.approx(0.0717948717948718), pytest.approx(0.0717948717948718),
+            pytest.approx(0.1076923076923077), pytest.approx(0.1076923076923077),
+        )]
+        assert nb_weeks_changed == 1
+        assert [tuple(map(float, row)) for row in homepage] == [
+            (pytest.approx(100 * 10 / 65), pytest.approx(100 * (10 - 1 / 3) / 65)),
         ]
     finally:
         run_dbt_command(["run", *models, "--full-refresh"])

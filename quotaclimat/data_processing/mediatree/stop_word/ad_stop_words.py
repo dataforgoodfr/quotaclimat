@@ -1,19 +1,19 @@
-"""Stop word candidates from the ads detected by the advertising pipeline (quotaclimat/data_ingestion/advertising).
+"""Stop words from the ads detected by the advertising pipeline (quotaclimat/data_ingestion/advertising).
 
 The historical stop words (stop_word/main.py) are contexts of the top keywords repeated many times in a week: an ad
 is guessed from its repetition. The ad detection knows when the ads were broadcast: the words of the subtitles of
-public.keywords said during a classified ad (content types AD_CORRECTION_CONTENT_TYPES, as ad_correction.py) are the
-text of the ad. Around each keyword of the methodology said in it, the context (CONTEXT_TOTAL_LENGTH characters, cut
-inside the ad, so never on the program around it) is a candidate when it was said in at least AD_STOP_WORD_MIN_REPETITION
-broadcasts.
+public.keywords said during a classified ad (content types AD_STOP_WORD_CONTENT_TYPES, the dbt var
+ad_keyword_content_types) are the text of the ad. Around each keyword of the methodology said in it, the context
+(CONTEXT_TOTAL_LENGTH characters, cut inside the ad, so never on the program around it) is a stop word when it was
+said in at least AD_STOP_WORD_MIN_REPETITION broadcasts.
 
-The candidates are saved with validated = false, source 'ad_detection' and their ad, for a human review: the import
-only uses the validated stop words (validated not false). A context already in stop_word is left as it is (insert
-or do nothing on its id, the hash of the context): a validation or a refusal is never overwritten.
+They are saved with validated = true (AD_STOP_WORD_VALIDATED, default true: used by the next import without a
+review), source 'ad_detection' and their ad. A context already in stop_word is left as it is (insert or do nothing
+on its id, the hash of the context): a stop word refused by hand (validated false) stays refused.
 
-Why still stop words when ad_correction.py removes the keywords said during the classified ads: the stop words also
-work where the ads are not known, the days imported before the weekly ad detection, the weeks not classified yet
-and the channels without ad detection.
+The stop words change public.keywords, the keywords of the historical method; the dbt models "hors pub"
+(keywords_hors_pub, ad_airtime_intervals) remove the classified ads on top of them. The stop words also work where
+the ads are not known: the weeks not classified yet and the channels without ad detection.
 """
 
 import logging
@@ -29,19 +29,33 @@ from sqlalchemy.orm import Session
 
 from postgres.schemas.models import Stop_Word
 from quotaclimat.data_ingestion.scrap_sitemap import get_consistent_hash
-from quotaclimat.data_processing.mediatree.ad_correction import (
-    DEFAULT_OCCURRENCE_TIMEZONE,
-    get_content_types,
-    has_advertising_tables,
-)
 from quotaclimat.data_processing.mediatree.detect_keywords import MEDIATREE_TRANSCRIPTION_PROBLEM
 from quotaclimat.data_processing.mediatree.i8n.country import FRANCE, CountryMediaTree
 
 AD_DETECTION_SOURCE = "ad_detection"
+# content types of advertising.ad.fragment_type whose occurrences are ads (the dbt var ad_keyword_content_types)
+DEFAULT_CONTENT_TYPES = "AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER"
+# time zone of advertising.ad_occurrence.occurrence_date (timestamp without time zone, dbt var ad_occurrence_timezone)
+DEFAULT_OCCURRENCE_TIMEZONE = "UTC"
 # characters kept before the keyword, as the historical stop words (before_context of stop_word/main.py)
 BEFORE_CONTEXT = 35
 # a context shorter than the keyword + this is too generic
 MIN_LENGTH_CONTEXT = 20
+
+
+def get_content_types() -> List[str]:
+    value = os.environ.get("AD_STOP_WORD_CONTENT_TYPES", DEFAULT_CONTENT_TYPES)
+    return [content_type.strip() for content_type in value.split(",") if content_type.strip()]
+
+
+def has_advertising_tables(session: Session) -> bool:
+    # the databases of the other perimeters may have no advertising schema
+    return session.execute(text("SELECT to_regclass('advertising.ad_occurrence') IS NOT NULL")).scalar()
+
+
+def is_validated() -> bool:
+    # true: the candidates are used by the next import right away; false: they wait for a human review
+    return os.environ.get("AD_STOP_WORD_VALIDATED", "true") == "true"
 
 
 def is_ad_stop_words_enabled() -> bool:
@@ -198,11 +212,11 @@ def get_ad_stop_word_candidates(
 
 
 def save_ad_stop_word_candidates(session: Session, candidates: List[dict], country: CountryMediaTree = FRANCE) -> int:
-    """Inserts the candidates not to validate yet (validated false); a context already known is left as it is."""
+    """Inserts the stop words (validated: AD_STOP_WORD_VALIDATED); a context already known is left as it is."""
     if len(candidates) == 0:
         return 0
     rows = [
-        {**candidate, "validated": False, "source": AD_DETECTION_SOURCE, "country": country.name}
+        {**candidate, "validated": is_validated(), "source": AD_DETECTION_SOURCE, "country": country.name}
         for candidate in candidates
     ]
     statement = insert(Stop_Word).values(rows).on_conflict_do_nothing(index_elements=["id"])
@@ -234,5 +248,5 @@ def generate_ad_stop_words(
         segments, total_length=total_length, min_repetition=get_min_repetition(), start_date=to_date
     )
     saved = save_ad_stop_word_candidates(session, candidates, country=country)
-    logging.info(f"{len(candidates)} stop word candidates from the ads, {saved} new (validated false, to review)")
+    logging.info(f"{len(candidates)} stop words from the ads, {saved} new (validated {is_validated()})")
     return saved

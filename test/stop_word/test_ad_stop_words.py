@@ -98,7 +98,6 @@ def test_get_ad_stop_word_candidates():
 
 @pytest.fixture()
 def ad_tables(monkeypatch):
-    monkeypatch.setenv("AD_CORRECTION_START_DATE", "2024-01-01")
     drop_tables()
     create_tables()
     engine = connect_to_db()
@@ -149,7 +148,7 @@ def save_broadcast(session, engine, number, start_utc):
     session.commit()
 
 
-def test_generate_ad_stop_words(ad_tables):
+def test_generate_ad_stop_words(ad_tables, monkeypatch):
     session, engine = ad_tables
     save_broadcast(session, engine, 1, "2024-01-26 12:00:00")
     save_broadcast(session, engine, 2, "2024-01-26 18:00:00")
@@ -165,16 +164,24 @@ def test_generate_ad_stop_words(ad_tables):
     ]
     for stop_word in stop_words:
         assert program_word not in stop_word.context
-        assert stop_word.validated is False
+        # used by the next import without a review
+        assert stop_word.validated is True
         assert stop_word.ad_id == "ad_stop_word_spot"
         assert stop_word.count == 2
 
-    # validated by a reviewer: a new run leaves it as it is
-    stop_words[0].validated = True
+    # refused by hand: a new run leaves it refused
+    stop_words[0].validated = False
     session.commit()
     assert generate_ad_stop_words(session, duration=7, to_date=to_date) == 0
     session.expire_all()
-    assert session.query(Stop_Word).filter(Stop_Word.validated.is_(True)).count() == 1
+    assert session.query(Stop_Word).filter(Stop_Word.validated.is_(False)).count() == 1
+
+    # AD_STOP_WORD_VALIDATED=false: saved for a review
+    session.query(Stop_Word).delete()
+    session.commit()
+    monkeypatch.setenv("AD_STOP_WORD_VALIDATED", "false")
+    assert generate_ad_stop_words(session, duration=7, to_date=to_date) == 2
+    assert session.query(Stop_Word).filter(Stop_Word.validated.is_(False)).count() == 2
 
     # one broadcast is not enough
     session.query(Stop_Word).delete()

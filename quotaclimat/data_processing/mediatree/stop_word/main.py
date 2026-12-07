@@ -345,7 +345,7 @@ async def manage_stop_word(exit_event = None, conn = None, duration: int = 7, fr
             # save the stop word list to the database
             save_append_stop_word(conn, stop_word_list=stop_word_list, country=country)
 
-            # candidates from the ads detected by the advertising pipeline, validated false (human review)
+            # stop words from the ads detected by the advertising pipeline (validated, see ad_stop_words.py)
             try:
                 generate_ad_stop_words(get_db_session(conn), duration=duration, to_date=from_date,
                                        total_length=stop_word_context_total_length, country=country)

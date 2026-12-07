@@ -8,12 +8,11 @@
 }}
 
 {#- Ad minutes of each monitored program of public.program_metadata and each day (ad_airtime_intervals cut
-    to the program slot): subtracted from program_metadata.duration_minutes, the airtime analysed, in the
-    denominator of core_query_environmental_shares, core_query_thematics_keywords (and so
-    core_query_keywords_macro_category) and homepage_environment_by_media_by_month. jour: the day whose weekday is
-    program_metadata.weekday, the slot running from its start to its end (the day after for a program ending
-    after midnight), as the join of these models on CAST(keywords.start AS date) and the weekday. Only the
-    programs and days with ads. -#}
+    to the program slot): subtracted from program_metadata.duration_minutes, the airtime analysed, for the "hors
+    pub" columns of core_query_environmental_shares and homepage_environment_by_media_by_month (the historical
+    columns keep the whole slot). jour: the day whose weekday is program_metadata.weekday, the slot running from its
+    start to its end (the day after for a program ending after midnight), as the join of these models on
+    CAST(keywords.start AS date) and the weekday. Only the programs and days with ads. -#}
 {% set no_grid_end = "'2100-01-01'::date" %}
 
 WITH slots AS (

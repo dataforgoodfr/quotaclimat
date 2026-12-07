@@ -126,59 +126,6 @@ value:
         stdout_logs:
           type: static
           value: false
-  - id: correct_keywords_with_ads
-    summary: remove the keywords said during the classified ads
-    value:
-      type: script
-      path: f/shared/docker_run
-      input_transforms:
-        image:
-          type: static
-          value: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
-        entrypoint:
-          type: static
-          value:
-          - /bin/sh
-          - -c
-          - cd /app && python /app/quotaclimat/data_processing/mediatree/api_import.py
-        env:
-          type: javascript
-          expr: |-
-            ({
-              "AD_CORRECTION": "true",
-              "COUNTRY": "fra",
-              "ENV": "prod",
-              "LOGLEVEL": "INFO",
-              "MODIN_CPUS": 2,
-              "MODIN_ENGINE": "ray",
-              "MODIN_MEMORY": 3000000000,
-              "POSTGRES_DB": "barometre",
-              "POSTGRES_PORT": 22737,
-              "RAY_COLOR_PREFIX": 1,
-              "SENTRY_LOGGING": "true",
-              "SERVICE_NAME": "correct-keywords-with-ads"
-            })
-        secret_env:
-          type: static
-          value:
-            POSTGRES_USER: f/secrets/POSTGRES_USER
-            POSTGRES_HOST: f/secrets/POSTGRES_HOST
-            POSTGRES_PASSWORD: f/secrets/POSTGRES_PASSWORD
-            SENTRY_DSN: f/secrets/SENTRY_DSN
-        registry:
-          type: static
-          value: rg.fr-par.scw.cloud/namespace-barometre
-        registry_password_secret:
-          type: static
-          value: f/secrets/SCW_SECRET
-        shm_size:
-          type: static
-          value: 2g
-        stdout_logs:
-          type: static
-          value: false
-    # a failure leaves the keywords as imported: the next night corrects them
-    continue_on_error: true
   - id: detect_misinformation
     summary: detect misinformation
     value:

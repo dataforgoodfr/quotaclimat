@@ -45,31 +45,13 @@ program_airings AS (
     week_start
   FROM program_weeks
 ),
--- ad minutes of the monitored programs (ad_airtime_program_day), removed from the airtime analysed
-weekly_ad_minutes AS (
-  SELECT
-    pm.channel_title,
-    date_trunc('week', ad.jour)::date AS week,
-    SUM(ad.ad_minutes) AS weekly_ad_minutes
-  FROM {{ ref('ad_airtime_program_day') }} ad
-  JOIN public.program_metadata pm ON pm.id = ad.program_metadata_id
-  WHERE pm.country = 'france'
-  GROUP BY 1, 2
-),
 weekly_program_durations AS (
   SELECT
-    d.channel_title,
-    d.week,
-    d.weekly_duration_minutes - COALESCE(a.weekly_ad_minutes, 0) AS weekly_duration_minutes
-  FROM (
-    SELECT
-      channel_title,
-      week_start AS week,
-      SUM(duration_minutes) AS weekly_duration_minutes
-    FROM program_airings
-    GROUP BY channel_title, week_start
-  ) d
-  LEFT JOIN weekly_ad_minutes a ON a.channel_title = d.channel_title AND a.week = d.week
+    channel_title,
+    week_start AS week,
+    SUM(duration_minutes) AS weekly_duration_minutes
+  FROM program_airings
+  GROUP BY channel_title, week_start
 ),
 keyword_occurrences AS (
   SELECT DISTINCT

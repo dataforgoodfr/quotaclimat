@@ -25,7 +25,6 @@ import re
 import spacy
 import spacy.util
 from itertools import groupby
-from bisect import bisect_right
 from functools import lru_cache
 import sentry_sdk
 import modin.pandas as pd
@@ -468,7 +467,7 @@ def get_detected_keywords(plaintext_without_stopwords: str, keywords_dict, count
 
 @sentry_sdk.trace
 def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], start: datetime,
-                                stop_words: List[str] = [], country=FRANCE, ad_windows: List[tuple] = None):
+                                stop_words: List[str] = [], country=FRANCE):
     keywords_with_timestamp = []
     number_of_elements_in_array = 29
     default_window_in_seconds = DEFAULT_WINDOW_DURATION
@@ -501,9 +500,6 @@ def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], s
                 except Exception as e: 
                     logging.error(f"Error in get_cts_in_ms_for_keywords for theme {theme} - matching_words {matching_words} - subtitle_duration {subtitle_duration} - {e}")
                     raise e
-        if ad_windows:
-            # keywords said during an ad detected by the advertising pipeline (see ad_correction.py)
-            keywords_with_timestamp = keywords_outside_ads(keywords_with_timestamp, ad_windows)
         if len(keywords_with_timestamp) > 0:
             # count false positive near of default_window_in_seconds of positive keywords
             keywords_with_timestamp_default = get_keywords_with_timestamp_with_false_positive(keywords_with_timestamp, start, duration_seconds=default_window_in_seconds)
@@ -607,22 +603,6 @@ def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], s
         logging.error(f"Error in get_themes_keywords_duration: {e} - plaintext: {plaintext} - start: {start}")
         raise e
 
-def is_during_an_ad(timestamp_ms: int, ad_windows: List[tuple]) -> bool:
-    """ad_windows: (start_ms, end_ms) of the ads of the channel, sorted and disjoint (see merge_ad_windows)."""
-    index = bisect_right(ad_windows, (timestamp_ms, float("inf"))) - 1
-    return index >= 0 and ad_windows[index][0] <= timestamp_ms <= ad_windows[index][1]
-
-def keywords_outside_ads(keywords_with_timestamp: List[dict], ad_windows: List[tuple]) -> List[dict]:
-    """The keywords not said during an ad. A keyword without timestamp (0: not found in the subtitles) is kept:
-    its position is not known."""
-    kept = [
-        kw for kw in keywords_with_timestamp
-        if not kw.get('timestamp') or not is_during_an_ad(kw['timestamp'], ad_windows)
-    ]
-    if len(kept) < len(keywords_with_timestamp):
-        logging.info(f"Removed {len(keywords_with_timestamp) - len(kept)} keywords said during an ad")
-    return kept
-
 def get_keywords_with_timestamp_with_false_positive(keywords_with_timestamp, start, duration_seconds: int = 20):
     logging.debug(f"Using duration_seconds {duration_seconds}")
     try:
@@ -659,8 +639,7 @@ def log_min_max_date(df):
     logging.info(f"Date min : {min_date}, max : {max_date}")
 
 
-def filter_and_tag_by_theme(df: pd.DataFrame, stop_words: list[str] = [], country=FRANCE, ad_windows: List[tuple] = None) -> pd.DataFrame :
-        # ad_windows: (start_ms, end_ms) of the classified ads of the channel (ad_correction.get_ad_windows), their keywords left out
+def filter_and_tag_by_theme(df: pd.DataFrame, stop_words: list[str] = [], country=FRANCE) -> pd.DataFrame :
         with sentry_sdk.start_transaction(op="task", name="filter_and_tag_by_theme"):
             count_before_filtering = len(df)
             logging.info(f"{count_before_filtering} subtitles to filter by keywords and tag with themes")
@@ -702,7 +681,7 @@ def filter_and_tag_by_theme(df: pd.DataFrame, stop_words: list[str] = [], countr
                 ]
             ] = df[['plaintext','srt', 'start']]\
                 .apply(
-                    lambda row: get_themes_keywords_duration(*row, stop_words=stop_words, country=country, ad_windows=ad_windows),
+                    lambda row: get_themes_keywords_duration(*row, stop_words=stop_words, country=country),
                     axis=1,
                     result_type='expand'
                 )

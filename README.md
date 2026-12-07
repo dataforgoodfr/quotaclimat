@@ -578,18 +578,21 @@ Env variables used :
 * FILTER_DAYS_STOP_WORD (integer): default 30 - number of days to filter the last stop words saved from - to speed up update execution
 * AD_STOP_WORDS (boolean): default true - also saves stop word candidates from the ads detected by the advertising pipeline (see below)
 * AD_STOP_WORD_MIN_REPETITION (integer): default 2 - number of broadcasts of an ad where the same context must be said
+* AD_STOP_WORD_CONTENT_TYPES (list): default `AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER` - content types of the ads read
+* AD_STOP_WORD_VALIDATED (boolean): default true - `validated` of the stop words saved from the ads (false: saved for a human review)
 
 A stop word is compared with the text without case, punctuation or spacing (`detect_keywords.remove_stopword`): the transcription format of Mediatree changed in August 2026 (capitals, punctuation, `l 'isolation` instead of `l' isolation`), and the stop words saved before and after must match both formats.
 
 ### Stop word candidates from the ad detection
-The job also reads the words of the subtitles (`keywords.srt`) said during the classified ads of the advertising pipeline (`advertising.ad_occurrence` of the content types `AD_CORRECTION_CONTENT_TYPES`) and saves the context of each keyword said in them (`CONTEXT_TOTAL_LENGTH` characters, cut inside the ad) when it was said in at least `AD_STOP_WORD_MIN_REPETITION` broadcasts (`stop_word/ad_stop_words.py`). They are saved with `validated = false`, `source = 'ad_detection'` and their `ad_id`, for a human review: the import only uses the stop words whose `validated` is not false. To validate one: `UPDATE stop_word SET validated = true WHERE id = 'MY_ID';`. A context already in the table is never overwritten.
+The job also reads the words of the subtitles (`keywords.srt`) said during the classified ads of the advertising pipeline (`advertising.ad_occurrence` of the content types `AD_STOP_WORD_CONTENT_TYPES`) and saves the context of each keyword said in them (`CONTEXT_TOTAL_LENGTH` characters, cut inside the ad) when it was said in at least `AD_STOP_WORD_MIN_REPETITION` broadcasts (`stop_word/ad_stop_words.py`). They are saved with `validated = true` (an ad detected and classified is not reviewed again), `source = 'ad_detection'` and their `ad_id`: the next imports and updates leave them out of the keywords, like the other stop words. To list them: `SELECT * FROM stop_word WHERE source = 'ad_detection';`, to refuse one, see "Remove a stop word" below. A context already in the table is never overwritten, so a stop word refused by hand stays refused.
 
-## Keywords said during the ads
-The ads found by the advertising pipeline (weekly detection, then the classification) correct the keywords (`quotaclimat/data_processing/mediatree/ad_correction.py`), from `AD_CORRECTION_START_DATE` (default 2026-01-01), with the ads of the content types `AD_CORRECTION_CONTENT_TYPES` (default `AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER`):
-* the import and the update (`UPDATE=true`) leave out the keywords said during the classified ads already known (`KEYWORDS_AD_FILTER`, default true);
-* `AD_CORRECTION=true` (step `correct_keywords_with_ads` of the `barometre-catchup` flow, every night) recomputes the segments of `keywords` with a keyword said during a classified ad, with all the validated stop words; a segment left without keyword is deleted. A corrected segment is no longer selected, so each run only handles the ads classified since the last one;
-* dbt removes the same ads from the airtime analysed, the denominator of the shares (see `ad_airtime_intervals` in `my_dbt_project/README.md`).
-`AD_OCCURRENCE_TIMEZONE` (default UTC) is the time zone of `advertising.ad_occurrence.occurrence_date`. A segment removed by a stop word by mistake is not brought back by the correction: it needs an update (`UPDATE=true`) once the stop word is refused.
+## Keywords said during the ads ("hors pub" columns)
+The ads found by the advertising pipeline (weekly detection, then the classification) are left out of new "hors pub" columns of the barometer, built by dbt; the historical columns keep the method of the years before, to compare with them. From the dbt var `ad_keyword_start_date` (default 2026-01-01), with the ads of the content types `ad_keyword_content_types` (default `AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER`):
+* their airtime leaves the denominator (`ad_airtime_intervals`, `ad_airtime_program_day`, `emission_jour.pub_heures`);
+* the keywords said during them leave the numerator (`keywords_hors_pub`, recomputed from `keywords.keywords_with_timestamp`; `public.keywords` is not changed);
+* the "hors pub" columns: `sum_duration_minutes_hors_pub` and `% ... hors pub` of `core_query_environmental_shares`, `avg_hors_pub` of `homepage_environment_by_media_by_month`, `..._hors_pub_heures` of `emission_jour` and `..._hors_pub_...` of `curated.emission_jour`.
+
+These models are rebuilt in full at each run (the incremental ones in their window, in full on the first day of each month): an ad classified or corrected late changes the figures at the next run, with no reprocessing of the keywords. See `my_dbt_project/README.md`. The stop words saved from the ads (above) change the historical columns too, for the segments imported or updated after they are saved.
  
 ## Remove a stop word
 To remove a false positive, we set to false the `validated` attribute :

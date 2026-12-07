@@ -118,41 +118,6 @@ tasks:
       SENTRY_LOGGING: "true"
       SERVICE_NAME: detect-keywords
 
-  # remove the keywords said during the classified ads (quotaclimat/data_processing/mediatree/ad_correction.py);
-  # a failure leaves the keywords as imported: the next night corrects them
-  - id: correct_keywords_with_ads
-    logLevel: WARN
-    allowFailure: true
-    shmSize: 2gb
-    type: io.kestra.plugin.docker.Run
-    containerImage: "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest"
-    pullPolicy: ALWAYS
-    credentials:
-      registry: rg.fr-par.scw.cloud/namespace-barometre
-      username: nologin
-      password: "{{ secret('SCW_SECRET') }}"
-    entryPoint:
-      - /bin/sh
-      - -c
-      - cd /app && python /app/quotaclimat/data_processing/mediatree/api_import.py
-    env:
-      AD_CORRECTION: "true"
-      COUNTRY: fra
-      ENV: prod
-      LOGLEVEL: INFO
-      MODIN_CPUS: 2
-      MODIN_ENGINE: ray
-      MODIN_MEMORY: 3000000000
-      POSTGRES_DB: barometre
-      POSTGRES_PORT: 22737
-      RAY_COLOR_PREFIX: 1
-      POSTGRES_USER: "{{ secret('POSTGRES_USER') }}"
-      POSTGRES_HOST: "{{ secret('POSTGRES_HOST') }}"
-      POSTGRES_PASSWORD: "{{ secret('POSTGRES_PASSWORD') }}"
-      SENTRY_DSN: "{{ secret('SENTRY_DSN') }}"
-      SENTRY_LOGGING: "true"
-      SERVICE_NAME: correct-keywords-with-ads
-
   - id: detect_misinformation
     logLevel: WARN          # filter per-row INFO spam at the Kestra level (UI freeze fix)
     shmSize: 6gb

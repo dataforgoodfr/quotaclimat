@@ -76,7 +76,7 @@ def load_env() -> None:
     COUNTRY_CONF = utils.COUNTRIES[COUNTRY]
 
     ### FLAGS
-    DRY_RUN = (os.getenv("DRY_RUN") or "").strip().lower() in ("1", "true", "yes", "y", "oui")
+    DRY_RUN = os.getenv("DRY_RUN") == "true"
     MODE = (os.getenv("MODE") or "new").strip().lower()
     if MODE not in MODES:
         raise ValueError(f"MODE must be one of {list(MODES)}, got: {MODE!r}")

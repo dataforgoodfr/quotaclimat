@@ -9,20 +9,25 @@ value:
         type: script
         input_transforms:
           entrypoint:
-            type: javascript
-            expr: '["/bin/sh", "-c", `python -m
-              quotaclimat/data_processing/thematic_extracts/thematic_keywords.py`]'
+            type: static
+            value:
+              - python
+              - -m
+              - quotaclimat.data_processing.thematic_extracts.thematic_keywords
           env:
             type: javascript
             expr: |-
               ({
-                "DRY_RUN": flow_input.dry_run,
-                "MODE": flow_input.mode,
+                "DRY_RUN": (flow_input.dry_run ?? "false"),
+                "MODE": (flow_input.mode ?? "new"),
                 "THEMATIC": flow_input.thematic,
                 "COUNTRY": flow_input.country,
                 "LOGLEVEL": "INFO",
                 "POSTGRES_DB": "barometre",
-                "POSTGRES_PORT": 22737
+                "POSTGRES_PORT": 22737,
+                "S3_ENDPOINT_URL": "https://s3.fr-par.scw.cloud",
+                "S3_REGION": "fr-par",
+                "S3_BUCKET_NAME": "mediatree"
               })
           image:
             type: static
@@ -67,10 +72,11 @@ schema:
     dry_run:
       type: string
       description: Whether to run the flow in dry-run mode. If true, the flow will not
-        write any data to the database or S3.
+        write any data to postgres.
+      default: "false"
       enum:
-        - true
-        - false
+        - "true"
+        - "false"
     mode:
       type: string
       description: new creates a new table, resume appends new period or days if later

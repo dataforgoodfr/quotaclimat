@@ -3,8 +3,8 @@ description: Creates a light thematic table from
   print_media_db.public.factiva_articles and s3 in schema thematic_extracts.
 value:
   modules:
-    - id: export_report_data
-      summary: export report data
+    - id: run_thematic_articles
+      summary: run thematic_articles
       value:
         type: script
         input_transforms:
@@ -23,7 +23,7 @@ value:
                 "THEMATIC": flow_input.thematic,
                 "COUNTRY": flow_input.country,
                 "LOGLEVEL": "INFO",
-                "POSTGRES_DB": "barometre",
+                "POSTGRES_DB": "print_media_db",
                 "POSTGRES_PORT": 22737
               })
           image:

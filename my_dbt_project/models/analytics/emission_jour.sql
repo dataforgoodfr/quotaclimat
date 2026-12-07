@@ -17,7 +17,10 @@
     monitored program of program_metadata (type 'émission' / 'programme'), keyed by emission_cle. Program day:
     the day the emission starts, an emission ending after midnight counting for the day before. Precomputed for
     the Metabase questions on a period (sums of days), see metabase/ in the misinformation / advertising work.
-    - volume_heures, nb_diffusions: the slots of analytics.program broadcast that day.
+    - volume_heures, nb_diffusions: the slots of analytics.program broadcast that day; volume_heures is the
+      airtime analysed, without the ad breaks found by the ad detection (pub_heures, from ad_airtime_intervals:
+      classified ads only, from ad_keyword_start_date, 0 elsewhere). A full refresh is needed to add the
+      pub_heures column to an existing table (incremental model).
     - env_heures: public.keywords segments (French, with keywords), number_of_keywords windows of 20 s, like
       core_query_environmental_shares; climat_heures... ressources_solutions_heures: the same with the windows of
       each subject and theme (number_of_keywords_climat, number_of_changement_climatique_constat...). A window
@@ -122,16 +125,30 @@ grille_cle AS (
         concat_ws('|', g.channel_name, g.type, g.nom, g.rediffusion::text) AS emission_cle
     FROM grille g
 ),
--- slots broadcast each program day
+-- slots broadcast each program day, without their ad breaks (ad_airtime_intervals)
 diffusions AS (
     SELECT
         g.emission_cle,
         c.jour,
-        (g.end_minute - g.start_minute) / 60.0 AS volume_heures
+        (g.end_minute - g.start_minute - COALESCE(pub.minutes, 0)) / 60.0 AS volume_heures,
+        COALESCE(pub.minutes, 0) / 60.0 AS pub_heures
     FROM calendrier c
     JOIN grille_cle g
       ON g.weekday = EXTRACT(ISODOW FROM c.jour)
      AND c.jour BETWEEN COALESCE(g.grid_start, '-infinity'::date) AND g.grid_end
+    -- ad minutes inside the slot (the intervals are merged: they do not overlap)
+    LEFT JOIN LATERAL (
+        SELECT SUM(EXTRACT(EPOCH FROM
+            LEAST(i.end_paris, c.jour + make_interval(mins => g.end_minute))
+            - GREATEST(i.start_paris, c.jour + make_interval(mins => g.start_minute))
+        )) / 60.0 AS minutes
+        FROM {{ ref('ad_airtime_intervals') }} i
+        WHERE i.channel_name = g.channel_name
+          AND i.start_paris < c.jour + make_interval(mins => g.end_minute)
+          -- an ad break lasts less than a day: bounds the index scan
+          AND i.start_paris > c.jour + make_interval(mins => g.start_minute) - interval '1 day'
+          AND i.end_paris > c.jour + make_interval(mins => g.start_minute)
+    ) pub ON TRUE
 ),
 -- keyword segments with their ingestion program; Paris day, weekday and minute of the day computed once
 segments AS MATERIALIZED (
@@ -245,19 +262,20 @@ metriques AS (
         SUM(biodiversite_solutions_heures) AS biodiversite_solutions_heures,
         SUM(ressources_constat_heures) AS ressources_constat_heures,
         SUM(ressources_solutions_heures) AS ressources_solutions_heures,
-        SUM(nb_cas) AS nb_cas
+        SUM(nb_cas) AS nb_cas,
+        SUM(pub_heures) AS pub_heures
     FROM (
         SELECT emission_cle, jour, 1 AS nb_diffusions, volume_heures, 0 AS env_heures,
             0 AS climat_heures, 0 AS biodiversite_heures, 0 AS ressources_heures, 0 AS climat_constat_heures, 0 AS climat_causes_heures, 0 AS climat_consequences_heures, 0 AS climat_attenuation_heures, 0 AS climat_adaptation_heures, 0 AS biodiversite_constat_heures, 0 AS biodiversite_causes_heures, 0 AS biodiversite_consequences_heures, 0 AS biodiversite_solutions_heures, 0 AS ressources_constat_heures, 0 AS ressources_solutions_heures,
-            0 AS nb_cas
+            0 AS nb_cas, pub_heures
         FROM diffusions
         UNION ALL
         SELECT emission_cle, jour, 0, 0, number_of_keywords * 20 / 3600.0,
             COALESCE(number_of_keywords_climat, 0) * 20 / 3600.0, COALESCE(number_of_keywords_biodiversite, 0) * 20 / 3600.0, COALESCE(number_of_keywords_ressources, 0) * 20 / 3600.0, COALESCE(number_of_changement_climatique_constat, 0) * 20 / 3600.0, COALESCE(number_of_changement_climatique_causes_directes, 0) * 20 / 3600.0, COALESCE(number_of_changement_climatique_consequences, 0) * 20 / 3600.0, COALESCE(number_of_attenuation_climatique_solutions_directes, 0) * 20 / 3600.0, COALESCE(number_of_adaptation_climatique_solutions_directes, 0) * 20 / 3600.0, COALESCE(number_of_biodiversite_concepts_generaux, 0) * 20 / 3600.0, COALESCE(number_of_biodiversite_causes_directes, 0) * 20 / 3600.0, COALESCE(number_of_biodiversite_consequences, 0) * 20 / 3600.0, COALESCE(number_of_biodiversite_solutions_directes, 0) * 20 / 3600.0, COALESCE(number_of_ressources, 0) * 20 / 3600.0, COALESCE(number_of_ressources_solutions, 0) * 20 / 3600.0,
-            0
+            0, 0
         FROM segments_lignes
         UNION ALL
-        SELECT emission_cle, jour, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        SELECT emission_cle, jour, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0
         FROM cas_lignes
     ) m
     WHERE jour >= '{{ recompute_from }}'::date
@@ -315,7 +333,8 @@ SELECT
     m.biodiversite_solutions_heures,
     m.ressources_constat_heures,
     m.ressources_solutions_heures,
-    c.channel_name IS NOT NULL AS chaine_captee
+    c.channel_name IS NOT NULL AS chaine_captee,
+    m.pub_heures
 FROM metriques m
 JOIN emissions e ON e.emission_cle = m.emission_cle
 LEFT JOIN captation c ON c.channel_name = e.channel_name AND c.jour = m.jour

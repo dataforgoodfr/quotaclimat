@@ -25,6 +25,7 @@ import re
 import spacy
 import spacy.util
 from itertools import groupby
+from bisect import bisect_right
 from functools import lru_cache
 import sentry_sdk
 import modin.pandas as pd
@@ -391,9 +392,36 @@ def remove_stopwords(plaintext: str, stopwords: list[str], country = FRANCE) -> 
             plaintext = replace_word_with_context(plaintext, word="fleuron industrie", length_to_remove=150)
 
     for word in stopwords:
-        plaintext = plaintext.replace(word, '')
-    
+        plaintext = remove_stopword(plaintext, word)
+
     return plaintext
+
+# Non-word characters between two words of a stop word: spaces, punctuation, apostrophes
+STOPWORD_SEPARATOR = r"\W+"
+
+@lru_cache(maxsize=None)
+def get_stopword_pattern(stopword: str):
+    """Pattern of a stop word that ignores its case and the punctuation, spaces and apostrophes between its
+    words: the transcriptions changed format in August 2026 (capitals, punctuation, "l 'isolation" instead of
+    "l' isolation"), the stop words extracted from one format must still match the other. The first and last
+    words may be cut (a stop word is a fixed-length extract), so they match the start or the end of a word,
+    as a plain substring did. None when the stop word has no word."""
+    words = re.findall(r"\w+", stopword.lower())
+    if len(words) == 0:
+        return None
+    longest_word = max(words, key=len)
+    pattern = re.compile(STOPWORD_SEPARATOR.join(map(re.escape, words)), flags=re.IGNORECASE)
+    return longest_word, pattern
+
+def remove_stopword(plaintext: str, stopword: str) -> str:
+    compiled = get_stopword_pattern(stopword)
+    if compiled is None:
+        return plaintext
+    longest_word, pattern = compiled
+    # cheap check first: most stop words are not in the text
+    if longest_word not in plaintext:
+        return plaintext
+    return pattern.sub('', plaintext)
 
 def get_keyword_matching_json(keyword_dict: List[dict], country=FRANCE) -> dict:
     return {
@@ -440,7 +468,7 @@ def get_detected_keywords(plaintext_without_stopwords: str, keywords_dict, count
 
 @sentry_sdk.trace
 def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], start: datetime,
-                                stop_words: List[str] = [], country=FRANCE):
+                                stop_words: List[str] = [], country=FRANCE, ad_windows: List[tuple] = None):
     keywords_with_timestamp = []
     number_of_elements_in_array = 29
     default_window_in_seconds = DEFAULT_WINDOW_DURATION
@@ -473,6 +501,9 @@ def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], s
                 except Exception as e: 
                     logging.error(f"Error in get_cts_in_ms_for_keywords for theme {theme} - matching_words {matching_words} - subtitle_duration {subtitle_duration} - {e}")
                     raise e
+        if ad_windows:
+            # keywords said during an ad detected by the advertising pipeline (see ad_correction.py)
+            keywords_with_timestamp = keywords_outside_ads(keywords_with_timestamp, ad_windows)
         if len(keywords_with_timestamp) > 0:
             # count false positive near of default_window_in_seconds of positive keywords
             keywords_with_timestamp_default = get_keywords_with_timestamp_with_false_positive(keywords_with_timestamp, start, duration_seconds=default_window_in_seconds)
@@ -576,6 +607,22 @@ def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], s
         logging.error(f"Error in get_themes_keywords_duration: {e} - plaintext: {plaintext} - start: {start}")
         raise e
 
+def is_during_an_ad(timestamp_ms: int, ad_windows: List[tuple]) -> bool:
+    """ad_windows: (start_ms, end_ms) of the ads of the channel, sorted and disjoint (see merge_ad_windows)."""
+    index = bisect_right(ad_windows, (timestamp_ms, float("inf"))) - 1
+    return index >= 0 and ad_windows[index][0] <= timestamp_ms <= ad_windows[index][1]
+
+def keywords_outside_ads(keywords_with_timestamp: List[dict], ad_windows: List[tuple]) -> List[dict]:
+    """The keywords not said during an ad. A keyword without timestamp (0: not found in the subtitles) is kept:
+    its position is not known."""
+    kept = [
+        kw for kw in keywords_with_timestamp
+        if not kw.get('timestamp') or not is_during_an_ad(kw['timestamp'], ad_windows)
+    ]
+    if len(kept) < len(keywords_with_timestamp):
+        logging.info(f"Removed {len(keywords_with_timestamp) - len(kept)} keywords said during an ad")
+    return kept
+
 def get_keywords_with_timestamp_with_false_positive(keywords_with_timestamp, start, duration_seconds: int = 20):
     logging.debug(f"Using duration_seconds {duration_seconds}")
     try:
@@ -612,7 +659,8 @@ def log_min_max_date(df):
     logging.info(f"Date min : {min_date}, max : {max_date}")
 
 
-def filter_and_tag_by_theme(df: pd.DataFrame, stop_words: list[str] = [], country=FRANCE) -> pd.DataFrame :
+def filter_and_tag_by_theme(df: pd.DataFrame, stop_words: list[str] = [], country=FRANCE, ad_windows: List[tuple] = None) -> pd.DataFrame :
+        # ad_windows: (start_ms, end_ms) of the classified ads of the channel (ad_correction.get_ad_windows), their keywords left out
         with sentry_sdk.start_transaction(op="task", name="filter_and_tag_by_theme"):
             count_before_filtering = len(df)
             logging.info(f"{count_before_filtering} subtitles to filter by keywords and tag with themes")
@@ -654,7 +702,7 @@ def filter_and_tag_by_theme(df: pd.DataFrame, stop_words: list[str] = [], countr
                 ]
             ] = df[['plaintext','srt', 'start']]\
                 .apply(
-                    lambda row: get_themes_keywords_duration(*row, stop_words=stop_words, country=country),
+                    lambda row: get_themes_keywords_duration(*row, stop_words=stop_words, country=country, ad_windows=ad_windows),
                     axis=1,
                     result_type='expand'
                 )

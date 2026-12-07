@@ -12,6 +12,7 @@ from quotaclimat.data_processing.mediatree.stop_word.main import get_stop_words
 from quotaclimat.data_processing.mediatree.channel_program import get_programs, get_a_program_with_start_timestamp
 from sqlalchemy import Date, cast, func, select, and_, or_, tuple_
 from quotaclimat.data_processing.mediatree.i8n.country import FRANCE, get_channel_title_for_name
+from quotaclimat.data_processing.mediatree.ad_correction import get_ad_windows
 
 def get_keyword_else_context(stop_word_object: Stop_Word):
     if stop_word_object.keyword is not None:
@@ -96,6 +97,9 @@ def update_keywords(session: Session, batch_size: int = 50000, start_date : str 
         logging.info(f"Fixing batch size ({batch_size}) to {total_updates} because too high compared to saved elements")
         batch_size = total_updates
 
+    # keywords said during the classified ads: left out (ad_correction.py, KEYWORDS_AD_FILTER)
+    ad_windows = get_ad_windows(session, start=start_date, end=end_date, channel_name=channel or None, country=country)
+
     logging.info(f"Updating {country.name} - {total_updates} saved keywords from {start_date} date to {end_date} for channel {channel} - batch size {batch_size} - totals rows")
 
     cursor = None
@@ -143,7 +147,8 @@ def update_keywords(session: Session, batch_size: int = 50000, start_date : str 
                     ,number_of_biodiversite_causes_no_hrfp \
                     ,number_of_biodiversite_consequences_no_hrfp \
                     ,number_of_biodiversite_solutions_no_hrfp \
-                    ,country_name = get_themes_keywords_duration(plaintext, srt, start, stop_words=stop_words, country=country)
+                    ,country_name = get_themes_keywords_duration(plaintext, srt, start, stop_words=stop_words, country=country,
+                                                                  ad_windows=ad_windows.get(channel_name))
 
                     
                     if(number_of_keywords != new_number_of_keywords or

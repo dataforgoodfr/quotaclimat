@@ -855,6 +855,56 @@ models:
       - name: classified_pct_last_classified_week
         description: Share (from 0 to 100) of the occurrences classified on the last classified week.
 
+  - name: ad_airtime_intervals
+    description: >
+      Ad breaks removed from the airtime analysed (denominator of the environmental shares): one row per interval
+      of a channel covered by occurrences of ads of the content types ad_keyword_content_types (classified ads,
+      the set whose keywords are removed from the numerator by
+      quotaclimat/data_processing/mediatree/ad_correction.py), overlapping occurrences merged, Paris time, from
+      ad_keyword_start_date. Any channel with ad detection, radios included. Empty when the advertising tables are
+      missing from the database or when the var ad_airtime_excluded is false. Built in models/dashboards (not
+      models/advertising) for the first dbt run of entrypoints/dbt.sh, which excludes models/advertising.
+    columns:
+      - name: channel_name
+        description: Technical channel identifier.
+        tests:
+          - not_null
+      - name: start_paris
+        description: Start of the interval (first occurrence), Paris time.
+        tests:
+          - not_null
+      - name: end_paris
+        description: End of the interval (end of the last occurrence), Paris time.
+        tests:
+          - not_null
+      - name: nb_occurrences
+        description: Ad occurrences merged in the interval.
+
+  - name: ad_airtime_program_day
+    description: >
+      Ad minutes of each monitored program of public.program_metadata and each day: ad_airtime_intervals cut to the
+      program slot. Subtracted from program_metadata.duration_minutes in core_query_environmental_shares,
+      core_query_thematics_keywords (so core_query_keywords_macro_category) and
+      homepage_environment_by_media_by_month. jour is the day whose weekday is program_metadata.weekday (the slot
+      runs from its start that day to its end, the day after for a program ending after midnight), joined to
+      CAST(keywords.start AS date) like the weekday. Only the programs and days with ads. The incremental models
+      that read it only recompute their window: a full refresh brings the ad minutes of older weeks.
+    columns:
+      - name: program_metadata_id
+        description: public.program_metadata.id of the program slot.
+        tests:
+          - not_null
+      - name: jour
+        description: Program day (see the model).
+        tests:
+          - not_null
+      - name: channel_name
+        description: Technical channel identifier.
+      - name: ad_minutes
+        description: Minutes of ads inside the slot that day, at most the slot duration.
+        tests:
+          - not_null
+
   - name: ad_tunnels
     description: >
       Ad tunnels, one row per tunnel, aggregated from ad_occurrence_tunnels (see its
@@ -1053,7 +1103,9 @@ models:
       - name: nb_diffusions
         description: Rows of analytics.program broadcast that day for this emission.
       - name: volume_heures
-        description: Airtime in the grid that day, in hours.
+        description: >
+          Airtime analysed that day, in hours: the slots in the grid without their ad breaks (pub_heures). The
+          denominator of the shares.
       - name: env_heures
         description: >
           Time spent on environmental subjects, in hours: number_of_keywords windows of 20 s of the keyword
@@ -1095,6 +1147,11 @@ models:
           (C8): its airtime is not monitored and would count as 0 % environment.
         tests:
           - not_null
+      - name: pub_heures
+        description: >
+          Ad breaks removed from the airtime that day, in hours (ad_airtime_intervals: classified ads of the content
+          types ad_keyword_content_types, from ad_keyword_start_date): volume_heures + pub_heures is the airtime in
+          the grid. 0 before, on the channels without ad detection and on the weeks not classified yet.
 
   - name: pub_annonceur_emission_jour
     description: >

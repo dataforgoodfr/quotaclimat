@@ -153,3 +153,7 @@ vars:
     - SPONSORSHIP
     - OTHER
   ad_classified_min_pct: 90
+  # Airtime analysed (denominator of the environmental shares): the ad breaks of the content types
+  # ad_keyword_content_types from ad_keyword_start_date are removed from the program slots (ad_airtime_intervals,
+  # ad_airtime_program_day, emission_jour). false: the slots are counted whole, as before
+  ad_airtime_excluded: true

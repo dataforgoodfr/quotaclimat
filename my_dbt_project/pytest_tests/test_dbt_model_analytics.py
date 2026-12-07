@@ -2127,3 +2127,53 @@ def test_publicites_start_date(db_connection):
         rows = cur.fetchall()
     # pytest_occ_1, pytest_occ_1_duplicate and pytest_occ_2 are at 10:00, before the start date
     assert rows == [("pytest_occ_4",)]
+
+
+def test_ad_airtime(db_connection):
+    """The classified ad breaks are removed from the airtime analysed: ad_airtime_intervals, ad_airtime_program_day
+    and emission_jour rebuilt from 2025 (default start date 2026: no ad in the other tests), then restored."""
+    db_connection.rollback()
+    models = ["--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day", "--select", "emission_jour"]
+    run_dbt_command(["run", *models, "--full-refresh", "--vars", '{"ad_keyword_start_date": "2025-01-01"}'])
+    try:
+        with db_connection.cursor() as cur:
+            cur.execute("""
+                SELECT channel_name, start_paris, end_paris, nb_occurrences
+                FROM public.ad_airtime_intervals
+                WHERE channel_name IN ('arte', 'france2')
+                ORDER BY channel_name, start_paris
+            """)
+            intervals = cur.fetchall()
+            cur.execute("""
+                SELECT pm.channel_program, ad.jour, ad.ad_minutes
+                FROM public.ad_airtime_program_day ad
+                JOIN public.program_metadata pm ON pm.id = ad.program_metadata_id
+                WHERE ad.channel_name = 'france2'
+                ORDER BY ad.jour, pm.channel_program
+            """)
+            program_days = cur.fetchall()
+            cur.execute("""
+                SELECT nom, volume_heures, pub_heures
+                FROM public.emission_jour
+                WHERE channel_name = 'france2' AND jour = '2025-04-07' AND pub_heures > 0
+                ORDER BY nom
+            """)
+            emissions = cur.fetchall()
+        db_connection.rollback()
+        # the sponsorship of arte (the jingle and the OTHER fragment are left out), the four 30 s ads of france2
+        # (Paris time, UTC+2)
+        assert intervals == [
+            ("arte", datetime.datetime(2025, 2, 1, 20, 51), datetime.datetime(2025, 2, 1, 20, 51, 4), 1),
+            ("france2", datetime.datetime(2025, 4, 7, 13, 10), datetime.datetime(2025, 4, 7, 13, 10, 30), 1),
+            ("france2", datetime.datetime(2025, 4, 7, 13, 39, 50), datetime.datetime(2025, 4, 7, 13, 40, 20), 1),
+            ("france2", datetime.datetime(2025, 4, 7, 13, 45), datetime.datetime(2025, 4, 7, 13, 45, 30), 1),
+            ("france2", datetime.datetime(2025, 4, 7, 19, 50), datetime.datetime(2025, 4, 7, 19, 50, 30), 1),
+        ]
+        # JT 13h (13:00 - 13:40): 30 s at 13:10 and the 10 s of the ad crossing its end; the ads at 13:45 and
+        # 19:50 are outside the monitored programs
+        assert program_days == [("JT 13h", datetime.date(2025, 4, 7), pytest.approx(40 / 60))]
+        assert [(nom, float(volume), float(pub)) for nom, volume, pub in emissions] == [
+            ("JT 13h", pytest.approx((40 - 40 / 60) / 60), pytest.approx(40 / 60 / 60)),
+        ]
+    finally:
+        run_dbt_command(["run", *models, "--full-refresh"])

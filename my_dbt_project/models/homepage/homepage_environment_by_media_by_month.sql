@@ -96,7 +96,8 @@ WITH grouped_data AS (
                   "public"."keywords"."number_of_keywords_ressources" * 20 AS float
                 ) / 60.0 AS "ressource_total_minutes",
                 "public"."keywords"."channel_name" AS "channel_name",
-                "Program Metadata - Channel Name"."duration_minutes" AS "Program Metadata - Channel Name__duration_minutes",
+                -- airtime analysed: the program slot without its ad breaks (ad_airtime_program_day)
+          "Program Metadata - Channel Name"."duration_minutes" - COALESCE("Ad Airtime"."ad_minutes", 0) AS "Program Metadata - Channel Name__duration_minutes",
                 "Program Metadata - Channel Name"."weekday" AS "Program Metadata - Channel Name__weekday",
                 "Program Metadata - Channel Name"."public" AS "Program Metadata - Channel Name__public",
                 "Program Metadata - Channel Name"."infocontinue" AS "Program Metadata - Channel Name__infocontinue",
@@ -149,6 +150,10 @@ WITH grouped_data AS (
                     "Program Metadata - Channel Name"."program_grid_end" AS date
                   )
                 )
+          LEFT JOIN {{ ref('ad_airtime_program_day') }} AS "Ad Airtime" ON (
+            "Ad Airtime"."program_metadata_id" = "Program Metadata - Channel Name"."id"
+            AND "Ad Airtime"."jour" = CAST("public"."keywords"."start" AS date)
+          )
             WHERE "public"."keywords"."country" = 'france' AND  "Program Metadata - Channel Name"."country" = 'france'
             -- a month is the average of its weekly shares: the window starts on the first Monday of a month
             AND {{ in_window('"public"."keywords"."start"', align='month') }}

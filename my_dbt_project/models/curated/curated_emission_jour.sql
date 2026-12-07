@@ -37,6 +37,7 @@ SELECT
     c.est_radio,
     e.nb_diffusions::integer AS nb_creneaux,
     (e.volume_heures * 60)::double precision AS duree_suivie_min,
+    (COALESCE(e.pub_heures, 0) * 60)::double precision AS duree_pub_min,
 {%- for sujet, colonne in sujets %}
     (e.{{ colonne }} * 60)::double precision AS duree_{{ sujet }}_min,
 {%- endfor %}

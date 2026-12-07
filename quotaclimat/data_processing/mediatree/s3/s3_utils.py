@@ -150,11 +150,12 @@ def transform_raw_keywords(
         df: pd.DataFrame
         ,stop_words: list[str] = []
         ,df_programs = None,
-        country=FRANCE
+        country=FRANCE,
+        ad_windows: Optional[list] = None,
     ) -> Optional[pd.DataFrame]: 
     try:
         if(df is not None):
-            df: pd.DataFrame = filter_and_tag_by_theme(df=df, stop_words=stop_words, country=country)
+            df: pd.DataFrame = filter_and_tag_by_theme(df=df, stop_words=stop_words, country=country, ad_windows=ad_windows)
             if df is None or df.empty:
                 logging.info("No subtitle left after keyword filtering, nothing to save")
                 return None

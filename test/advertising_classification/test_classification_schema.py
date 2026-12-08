@@ -9,10 +9,14 @@ from quotaclimat.data_ingestion.advertising.s03_classification.sector_and_brand.
     AD_ONLY_FIELDS,
     WITHOUT_BRAND_FIELDS,
     build_ad_classification_model,
+    build_subcategory_model,
 )
 
-# the prompt of e1_classify_ad (importing it would need the advertising dependencies, not installed for the tests)
+# the prompts of e1_classify_ad and e4_classify_subcat (importing them would need the advertising dependencies, not
+# installed for the tests)
 PROMPT = Path(classification_schema.__file__).parent / "prompts" / "ad_type.yaml"
+SUBCAT_PROMPT = PROMPT.with_name("subcat.yaml")
+SubCategoryClassification = build_subcategory_model(["FOD1", "FOD2"])
 AdClassification = build_ad_classification_model(["PCB", "AUT"])
 NOTHING = dict.fromkeys(AdClassification.model_fields)
 AD = {
@@ -86,13 +90,31 @@ def test_a_sponsorship_keeps_its_brand_but_no_product_nor_sector():
     assert all(getattr(answer, field) is None for field in AD_ONLY_FIELDS)
 
 
+def output_format_keys(prompt_path: Path) -> list[str]:
+    prompt = prompt_path.read_text(encoding="utf-8")
+    output_format = prompt.split("# Output format", 1)[1].split("user_prompt:", 1)[0]
+    return re.findall(r'^\s*"(\w+)":', output_format, re.MULTILINE)
+
+
 def test_the_schema_has_the_keys_of_the_prompt_output_format_in_its_order():
     # the endpoint generates the keys in the order of the schema, the prompt explains them in its own
-    prompt = PROMPT.read_text(encoding="utf-8")
-    output_format = prompt.split("# Output format", 1)[1].split("user_prompt:", 1)[0]
-    prompt_keys = re.findall(r'^\s*"(\w+)":', output_format, re.MULTILINE)
     identified, unidentified = (list(v["properties"]) for v in grammar()["anyOf"])
-    assert prompt_keys == identified == unidentified
+    assert output_format_keys(PROMPT) == identified == unidentified
+
+
+def test_the_subcategory_schema_has_the_keys_of_its_prompt_in_its_order_all_required():
+    schema = SubCategoryClassification.model_json_schema()
+    assert output_format_keys(SUBCAT_PROMPT) == list(schema["properties"]) == schema["required"]
+    assert list(schema["properties"]).index("reasoning") < list(schema["properties"]).index("sub_category_code")
+
+
+def test_the_subcategory_grammar_allows_null_but_only_the_codes_of_the_sector():
+    answer = {"observations": "A camembert box.", "reasoning": "A cheese.", "sub_category_code": "FOD2", "confidence": "HIGH"}
+    schema = SubCategoryClassification.model_json_schema()
+    jsonschema.validate(answer, schema)
+    jsonschema.validate({**answer, "sub_category_code": None, "confidence": "LOW"}, schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({**answer, "sub_category_code": "AUT11"}, schema)
 
 
 def test_the_notes_come_before_what_they_decide():

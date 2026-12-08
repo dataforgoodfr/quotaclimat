@@ -77,13 +77,16 @@ def select_pending(limit: int | None) -> list[str]:
 
 def to_record(ad: dict) -> dict:
     sector = ad["predicted_sector"]
+    # e1_classify_ad's answer, with the brand and sector of a manual correction if any
+    ad_type = stage_version_stamp.find_response(ad["prediction"], "ad_type")
     return {
         "transcript": ad["transcript"],
+        "brand_name": ad_type.get("brand_name"),
+        "product_type": ad_type.get("product_type"),
+        "product_name": ad_type.get("product_name"),
+        "ad_subject": ad_type.get("ad_subject"),
         "sector_code": sector,
         "sector_label": taxonomy.SECTORS[sector]["sector_label_en"],
-        "ad_subject": stage_version_stamp.find_response(
-            ad["prediction"], "ad_type"
-        ).get("ad_subject"),
         "sub_cat_list": taxonomy.SUBCATEGORY_LISTS[sector],
     }
 

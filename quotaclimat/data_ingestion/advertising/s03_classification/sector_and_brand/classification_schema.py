@@ -103,20 +103,14 @@ def build_subcategory_model(sub_category_codes) -> type[BaseModel]:
     SubCategoryCode = Literal[*tuple(sub_category_codes)]  # type: ignore[valid-type]
 
     class SubCategoryClassification(BaseModel):
-        sub_category_code: SubCategoryCode | None = None  # type: ignore[valid-type]
-        sub_category_label: str | None = None
-        reasoning: SHORT_TEXT | None = None
-        confidence: Confidence | None = None
-        confidence_notes: SHORT_TEXT | None = None
+        # Like AdClassification: all required, in the order of the prompt's output format, so the notes are
+        # generated before the code they decide.
+        observations: SHORT_TEXT
+        reasoning: SHORT_TEXT
+        sub_category_code: SubCategoryCode | None  # type: ignore[valid-type]
+        confidence: Confidence
 
         model_config = MODEL_CONFIG
-
-        @model_validator(mode="after")
-        def _clear_label_without_code(self):
-            # The code is what gets stored; a label without one is an undecided answer.
-            if self.sub_category_code is None:
-                self.sub_category_label = None
-            return self
 
     SubCategoryClassification.__name__ = "SubCategoryClassification"
     return SubCategoryClassification

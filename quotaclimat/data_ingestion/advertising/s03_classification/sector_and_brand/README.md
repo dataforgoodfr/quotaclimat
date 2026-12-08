@@ -59,7 +59,7 @@ No model. It looks up the brand read by `e1_classify_ad` in the [dictionary](#re
 
 - **First**, the pending ads without a sector, or with a sector that has no sub-categories in the taxonomy, get `no_sector_found`.
 - **Selects** the ads at `dict_tier2_no_kw`, `dict_tier3_no_kw` or `dict_miss`.
-- **Sends** the video and the prompt `prompts/subcat.yaml` (`{{ sector_code }}`, `{{ sector_label }}`, `{{ ad_subject }}` read by `e1_classify_ad`, `{{ sub_cat_list }}` of the sector, `{{ transcript }}`). The answer schema is built for the ad's sector (`build_subcategory_model`), so the model can only answer a sub-category of that sector.
+- **Sends** the video and the prompt `prompts/subcat.yaml`: the notes of `e1_classify_ad` (`{{ brand_name }}`, `{{ product_type }}`, `{{ product_name }}`, `{{ ad_subject }}`, from its `ad_type` entry), `{{ sector_code }}`, `{{ sector_label }}`, `{{ sub_cat_list }}` of the sector, `{{ transcript }}`. The answer schema is built for the ad's sector (`build_subcategory_model`), so the model can only answer a sub-category of that sector, or null. Its keys are generated in order: `observations` and `reasoning` before `sub_category_code`, then `confidence`.
 - **Writes**, adding its entry to `prediction` after those of the previous stages:
 
 | Outcome | Writes |

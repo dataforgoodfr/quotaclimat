@@ -151,7 +151,7 @@ schema:
       type: string
       description: Image to run. Default, the image built on main; a branch image of
         the dev registry (quotaclimat_base:<branch>) to try a change before it is
-        merged. Its migrations are applied to the production database at start:
-        only a branch whose migrations are ready for main.
+        merged. Its migrations are applied to the production database at start,
+        so only a branch whose migrations are ready for main.
       default: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
   required: []

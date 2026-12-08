@@ -4,6 +4,7 @@ Run with ``python -m quotaclimat.data_ingestion.advertising.s03_classification.t
 
 import io
 import logging
+import math
 import os
 import wave
 
@@ -29,6 +30,8 @@ ASR_LANGUAGE = os.environ.get("ASR_LANGUAGE")
 SAMPLE_RATE = 16000
 # Loudness (16-bit scale) under which an ad is taken as silent: ASR models invent text on silence.
 SILENCE_RMS = 30.0
+# Limit of 448 tokens for each 30 s of audio to avoid repeated words on sung or musical audio until the request times out.
+MAX_TOKENS_PER_30S = int(os.environ.get("ASR_MAX_TOKENS_PER_30S") or 448)
 
 
 def select_pending(limit: int | None, rerun: bool) -> list[str]:
@@ -93,6 +96,10 @@ def wav_bytes(samples: np.ndarray) -> bytes:
     return buffer.getvalue()
 
 
+def max_tokens(samples: np.ndarray) -> int:
+    return MAX_TOKENS_PER_30S * math.ceil(samples.size / (30 * SAMPLE_RATE))
+
+
 def transcribe(client: OpenAI, samples: np.ndarray) -> llm_runner.InferenceResult:
     # Long audio is cut by the server (vLLM does it for Whisper-type models): ads are short.
     try:
@@ -101,14 +108,20 @@ def transcribe(client: OpenAI, samples: np.ndarray) -> llm_runner.InferenceResul
             file=("audio.wav", wav_bytes(samples), "audio/wav"),
             language=ASR_LANGUAGE or NOT_GIVEN,
             temperature=0.0,
+            # Unset, the LiteLLM proxy asks for verbose_json, which qwen3-asr refuses (400)
             response_format="json",
+            # Not an OpenAI parameter: read by vLLM, which cuts the text there without saying so
+            extra_body={"max_completion_tokens": max_tokens(samples)}
+            if MAX_TOKENS_PER_30S
+            else None,
         )
     except APIError as e:
         return llm_runner.InferenceResult("error", error=f"{type(e).__name__}: {e}")
     return llm_runner.InferenceResult("ok", response.text.strip())
 
 
-def run(limit: int | None = None, rerun: bool = False, workers: int = 15) -> None:
+# The LiteLLM proxy takes at most 16 requests at once for qwen3-asr (429 beyond)
+def run(limit: int | None = None, rerun: bool = False, workers: int = 5) -> None:
     client = new_asr_client()
 
     def process_one(ad_id: str) -> llm_runner.StageResult:

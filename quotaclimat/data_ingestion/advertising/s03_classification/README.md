@@ -46,6 +46,7 @@ The code reads `os.environ`, like the other advertising stages. For manual runs,
 | `BUCKET`, `BUCKET_SECRET`, `ADVERTISING_BUCKET_NAME`, `ADVERTISING_BUCKET_REGION` (default `fr-par`) | stages reading videos (presigned URLs, or the video itself for ASR and OCR) |
 | `ASR_API_URL`, `ASR_API_TOKEN`, `ASR_MODEL_NAME` | `transcription.audio.asr` |
 | `ASR_LANGUAGE` (optional, e.g. `fr`) | same; the language of the audio. Unset: the model detects it for each ad |
+| `ASR_MAX_TOKENS_PER_30S` (default `448`) | same; the most tokens a transcript can have for each 30 s of audio. `0`: no limit, for an endpoint that refuses `max_completion_tokens` |
 | `OCR_API_URL`, `OCR_API_TOKEN`, `OCR_MODEL_NAME` | `e2_ocr` (PaddleOCR-VL) |
 | `VLM_API_URL`, `VLM_API_TOKEN`, `VLM_MODEL_NAME` | `e1_classify_ad`, `e4_classify_subcat` |
 | `VLM_TEMPERATURE` (1.0), `VLM_TOP_P` (0.9), `VLM_TOP_K` (20), `VLM_PRESENCE_PENALTY` (0.0), `VLM_REPETITION_PENALTY` (1.0), `VLM_REASONING_EFFORT` (`low`), `VLM_ENABLE_THINKING` (`1`, or `0`) | same; the sampling of the model (see [Model endpoints](#model-endpoints)), the default in brackets when unset or empty |
@@ -79,13 +80,18 @@ All three endpoints are OpenAI-compatible: their URL includes the `/v1` suffix (
 {"type": "video_url", "video_url": {"url": presigned_s3_url}}
 ```
 
-The model fetches and decodes the video itself. The pipeline only reads the start of the video, to check it has at least `MIN_VIDEO_FRAMES` (2) readable frames: Qwen3-VL rejects (400) a video with a single one. A video with fewer is sent as its frames, as images, or not at all when it has none, and the model then only gets the transcript (`video_content` in `utils/llm_runner.py`).
-
-The same read gives the length of the video stream (its frames over its frame rate, as vLLM counts them; the file can be longer, its audio), from which each request asks for its number of frames: `VLM_FPS` per second, at least `VLM_MIN_NUM_FRAMES` and at most `VLM_MAX_NUM_FRAMES` (`video_frames`), sent as `{"media_io_kwargs": {"video": {"fps": -1, "num_frames": n}}}`: vLLM's OpenCV loader then takes `n` frames spread evenly from the first to the last. The count is set by the pipeline because the server's own sampling by fps kept a single frame of a 1.2 s clip, which Qwen3-VL rejects. The endpoint must use the OpenCV video loader (`"video_backend": "opencv"`: vLLM otherwise picks the Qwen3-VL loader, which ignores `num_frames`) and accept `media_io_kwargs` in the request. To check how many frames it really takes, compare the prompt tokens of a request with and without the video: about 400 tokens per pair of 720x576 frames. To switch to a model that doesn't take videos, `video_content` would have to send sampled frames as images for every video (`utils/frame_splitting.py` already splits a video into frames).
-
 The model in production is **Qwen3.8-27B in FP8**, which needs a GPU with at least 48 GB of VRAM.
 
 The sampling parameters (`VLM_TEMPERATURE`...) shape the answer as much as the prompts (`sector_and_brand/prompts/*.yaml`): with thinking, keep the temperature at 1.0 and the presence penalty at 0.0; without, set the temperature to 0.0. Their defaults are at the top of `utils/llm_runner.py`, and the values of a run are in the stamp of each result (`versions.sampling`).
+
+### Frames seen by the model
+
+The number of frames the model sees for each ad also strongly influences the results. vLLM decodes the video itself and takes `VLM_FPS` frames per second of video (default 2, so 40 for a 20 s ad),
+between `VLM_MIN_NUM_FRAMES` (4) and `VLM_MAX_NUM_FRAMES` (62), spread evenly over the video (`video_frames` in `utils/llm_runner.py`).
+
+Qwen3-VL rejects a video with a single readable frame. Therefore, that frame is sent as an image, and a video with none is not sent, so the model only gets the transcript (`video_content`).
+
+The endpoint must use vLLM's OpenCV video loader (`"video_backend": "opencv"`) and accept `media_io_kwargs` in requests (the Qwen3-VL loader ignores the number of frames asked for).
 
 **Speech-to-text** (`ASR_*`): a model served with `/audio/transcriptions` (e.g. Whisper on vLLM). The audio is sent as a 16 kHz mono WAV; long audio is cut by the server.
 

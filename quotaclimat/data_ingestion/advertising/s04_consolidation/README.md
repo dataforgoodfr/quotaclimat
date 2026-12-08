@@ -11,6 +11,11 @@ step, each with its own entry point:
   another spot, told apart by the mosaics of representatives of each channel and week; each spot gets a new ad,
   not classified yet, with its own video and fingerprints, the old ad keeps what was not moved
   (`entrypoints/ad_s04e03_e04_split.sh` with `SPLIT_STEP=e03`, see [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md)).
+- `e03_split_ad_occs_by_transcript`: finds the same mixed ads from what is said during each broadcast (mediatree's
+  transcripts, stored per broadcast in `advertising.occurrence_transcript`), grouped by the proximity of their texts;
+  meant to replace `e03_split_mixed_ads`, analysis only for now (CSV report in the advertising bucket, nothing split;
+  Windmill flow `f/advertising/s04_e03_split_ad_occs_by_transcript`, see
+  [e03_split_ad_occs_by_transcript/README.md](e03_split_ad_occs_by_transcript/README.md)).
 - `e04_split_by_period`: the occurrences of an ad more than about 2 months (`AD_PERIOD`) after its first detection
   go to a new ad, its child, not classified yet, which gets the fingerprints; the detection applies the same rule
   to the new broadcasts (`entrypoints/ad_s04e03_e04_split.sh` with `SPLIT_STEP=e04`, see
@@ -343,6 +348,12 @@ See [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md). Unlike a `fu
 deleted: it keeps its classification and the occurrences that were not moved, and `prediction` lists the new ads
 in a `split_mixed_ad` entry. Like a reverted merge, it loses its fingerprints (`chunks = []`, saved in that entry):
 the detection no longer matches broadcasts to it. Only the occurrences of a group too small to be a spot are soft deleted.
+
+## e03_split_ad_occs_by_transcript
+
+See [e03_split_ad_occs_by_transcript/README.md](e03_split_ad_occs_by_transcript/README.md). It reads only the
+`mediatree` bucket (never mediatree's API) and writes only `advertising.occurrence_transcript` and its report: no ad
+or occurrence is changed yet.
 
 ## duplicate_ads (exploration)
 

@@ -1,0 +1,8 @@
+summary: Advertising pipeline jobs (consolidation of the detected ads), prod.
+display_name: advertising
+owners:
+  - g/Admins
+extra_perms:
+  g/Admins: true
+  g/Devs: true
+  g/Operators: false

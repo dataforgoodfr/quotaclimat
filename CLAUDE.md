@@ -147,6 +147,7 @@ Secrets (API credentials) are mounted from `secrets/` directory as Docker secret
 - In the runtime stage of the Dockerfiles, everything after the venv is `COPY --link` and there is no `RUN` (put `RUN`s before the venv copy, use `COPY --chmod` instead of `RUN chmod`): a code-only change then never downloads the venv layer from the cache. Keep this when editing a Dockerfile.
 - Only two images are deployed: `quotaclimat_base` and `quotaclimat_with_media_tools`, built from `Dockerfile` with `--build-arg RUNTIME=runtime-media` (ffmpeg). Every Scaleway job of `deploy-main.yml`, print media (Factiva, Le Monde) included, runs on one of them with its own `startup-command` (scripts in `entrypoints/`): add a startup command, not a Dockerfile, for a new job. These jobs are listed by name (image, startup command) in `.github/scaleway_jobs.yml`, read by `.github/scripts/update_scaleway_jobs.sh`, which looks up their ids in Scaleway: a new job is created in the Scaleway console, then added to this file. `apt-get` layers take `APT_REFRESH` (current month, set by the workflows) so that system packages are refreshed monthly despite the cache.
 - Scaleway jobs run as serverless batch jobs (not always-on services)
+- Every job is started by its script of `entrypoints/`, which applies the Alembic migrations (`poetry run alembic upgrade head`) before running the job: a new job gets its own entrypoint script, and a Scaleway job or a Windmill flow calls that script (`cd /app && /app/entrypoints/<job>.sh`), never `python -m` directly.
 
 ## Multi-Country / i18n
 

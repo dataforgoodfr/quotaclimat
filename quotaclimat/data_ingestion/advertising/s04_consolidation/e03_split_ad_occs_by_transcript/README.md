@@ -118,8 +118,9 @@ and whether the run stopped at `MAX_RUN_DURATION_MIN`.
 ## Running it
 
 Windmill flow `f/advertising/s04_e03_split_ad_occs_by_transcript` (by hand, no schedule, see
-[docs/windmill_flows.md](../../../../../docs/windmill_flows.md#advertising-split-by-transcript)). The table comes
-from an Alembic migration applied by the main pipeline: run the flow with an image built after it reached main.
+[docs/windmill_flows.md](../../../../../docs/windmill_flows.md#advertising-split-by-transcript)), which runs
+`entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh`: the Alembic migrations (the table comes from one) are
+applied first, then the job.
 
 Locally:
 

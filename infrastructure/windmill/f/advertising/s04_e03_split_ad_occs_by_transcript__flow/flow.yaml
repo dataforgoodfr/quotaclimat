@@ -11,8 +11,9 @@ description: |-
   (split_ad_occs_by_transcript/<run id>/). The split itself comes later and
   replaces the mosaic job e03_split_mixed_ads.
   Code: quotaclimat/data_ingestion/advertising/s04_consolidation/e03_split_ad_occs_by_transcript/
-  (README there). The table comes from an Alembic migration applied by the
-  main pipeline: run it with an image built after that migration reached main.
+  (README there). The entrypoint (entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh)
+  applies the Alembic migrations first, like every entrypoint: a branch image
+  applies its own migrations to the production database.
   No Kestra copy (flow created after the move to Windmill), no schedule.
 value:
   modules:
@@ -26,7 +27,7 @@ value:
             value:
               - /bin/sh
               - -c
-              - cd /app && python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript.run
+              - cd /app && /app/entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh
           env:
             type: javascript
             expr: |-
@@ -150,6 +151,7 @@ schema:
       type: string
       description: Image to run. Default, the image built on main; a branch image of
         the dev registry (quotaclimat_base:<branch>) to try a change before it is
-        merged (the migrations it needs must already be applied to the database).
+        merged. Its migrations are applied to the production database at start:
+        only a branch whose migrations are ready for main.
       default: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
   required: []

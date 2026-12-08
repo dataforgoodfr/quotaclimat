@@ -56,3 +56,35 @@ def test_replace_word_with_context_unk():
     plaintext="<unk> <unk> quand le prix de l' énergie augmente il y a ceux qui se couvren"
     output = replace_word_with_context(text=plaintext, word="<unk> ", length_to_remove=0)
     assert output == "quand le prix de l' énergie augmente il y a ceux qui se couvren"
+
+
+def test_remove_stopwords_capitalized_stop_word():
+    # since August 2026 the transcriptions have capitals and punctuation, so have the stop words extracted from them:
+    # the text is lowered before the stop words are removed, a stop word must still match it
+    stop_words_list = ["finir une fois pour toutes avec la sécheresse et les démangeaisons. CeraVe, dév"]
+    plaintext = "Pour en finir une fois pour toutes avec la sécheresse et les démangeaisons. CeraVe, développé avec des dermatologues"
+    output = remove_stopwords(plaintext, stop_words_list)
+    assert "sécheresse" not in output
+    assert output == "pour en eloppé avec des dermatologues"
+
+
+def test_remove_stopwords_old_stop_word_new_format():
+    # stop word of the former format (no punctuation, "l' isolation") on a text of the new one ("l 'isolation")
+    stop_words_list = ["avec bm action optez pour l' isolation thermique"]
+    plaintext = "Avec BM Action, optez pour l 'isolation thermique par l 'extérieur."
+    assert remove_stopwords(plaintext, stop_words_list) == " par l 'extérieur."
+
+
+def test_remove_stopwords_new_stop_word_old_format():
+    stop_words_list = ["? Avec BM Action, optez pour l 'isolation thermique"]
+    plaintext = "avec bm action optez pour l' isolation thermique par l' extérieur"
+    assert remove_stopwords(plaintext, stop_words_list) == " par l' extérieur"
+
+
+def test_remove_stopwords_words_not_glued():
+    # the words of a stop word must be separated in the text: "de coude" does not match "decoude"
+    assert remove_stopwords("huile decoude", ["huile de coude"]) == "huile decoude"
+
+
+def test_remove_stopwords_no_word():
+    assert remove_stopwords("un texte", [" ... "]) == "un texte"

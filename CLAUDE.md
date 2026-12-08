@@ -70,6 +70,8 @@ Core NLP pipeline using **Aho-Corasick automaton** (`pyahocorasick`) + **spaCy**
 
 After detection, keywords are classified into macro categories and stored with counts per TV program.
 
+The classified ads of the advertising pipeline (`AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER`, from 2026-01-01) are left out of the "hors pub" columns of the French barometer, built by dbt only (`public.keywords` is not changed): their airtime from the denominator (`ad_airtime_intervals`, `ad_airtime_program_day`, `emission_jour.pub_heures`), the keywords said during them from the numerator (`keywords_hors_pub`), giving `% ... hors pub` in `core_query_environmental_shares`, `avg_hors_pub` in the homepage and `..._hors_pub_...` in `emission_jour` and `curated.emission_jour`. Never change the historical columns: they compare with the years before. The stop word job saves stop words from these ads (`stop_word/ad_stop_words.py`, `validated = true`, `source = 'ad_detection'`). Stop words are compared without case or punctuation (`detect_keywords.remove_stopword`).
+
 ### 3. Database Layer (`postgres/`)
 PostgreSQL via SQLAlchemy ORM. Key tables:
 - `keywords`: Detected keyword occurrences with counts and theme classification

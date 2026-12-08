@@ -1,0 +1,155 @@
+summary: advertising/s04_e03_split_ad_occs_by_transcript
+description: |-
+  Finds the ads whose occurrences are not all the same spot, from the speech of
+  each broadcast: the words of mediatree's transcripts (bucket mediatree,
+  parquet) between the start and the end of each occurrence are stored in
+  advertising.occurrence_transcript (step extract), then the occurrences of
+  each ad are grouped by the proximity of their texts and compared with the
+  text of the ad's video (step analyse). Analysis only for now: nothing is
+  split, the decisions (coherente, melangee, video_incoherente, heterogene,
+  non_verifiable) are written as CSV files to the advertising bucket
+  (split_ad_occs_by_transcript/<run id>/). The split itself comes later and
+  replaces the mosaic job e03_split_mixed_ads.
+  Code: quotaclimat/data_ingestion/advertising/s04_consolidation/e03_split_ad_occs_by_transcript/
+  (README there). The table comes from an Alembic migration applied by the
+  main pipeline: run it with an image built after that migration reached main.
+  No Kestra copy (flow created after the move to Windmill), no schedule.
+value:
+  modules:
+    - id: split_ad_occs_by_transcript
+      summary: extract the transcripts of the occurrences, group them, report
+      value:
+        type: script
+        input_transforms:
+          entrypoint:
+            type: static
+            value:
+              - /bin/sh
+              - -c
+              - cd /app && python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript.run
+          env:
+            type: javascript
+            expr: |-
+              ({
+                "LOGLEVEL": "INFO",
+                "POSTGRES_DB": "barometre",
+                "POSTGRES_PORT": 22737,
+                "ADVERTISING_BUCKET_NAME": "advertising-detection",
+                "STEPS": (flow_input.steps ?? "extract,analyse"),
+                "SPLIT_START_DATE": (flow_input.start_date ?? "2026-01-01"),
+                "SPLIT_END_DATE": (flow_input.end_date ?? ""),
+                "AD_IDS": (flow_input.ad_ids ?? ""),
+                "MIN_OCCURRENCES": String(flow_input.min_occurrences ?? 3),
+                "MAX_ADS": String(flow_input.max_ads ?? 0),
+                "TRANSCRIPT_MARGIN_MS": String(flow_input.transcript_margin_ms ?? 1000),
+                "RETRY_NOT_COVERED": String(flow_input.retry_not_covered ?? false),
+                "EXTRACT_WORKERS": String(flow_input.extract_workers ?? 8),
+                "SAME_MIN": String(flow_input.same_min ?? 70),
+                "VIDEO_SAME_MIN": String(flow_input.video_same_min ?? 70),
+                "MIN_GROUP_OCCURRENCES": String(flow_input.min_group_occurrences ?? 3),
+                "MAX_RUN_DURATION_MIN": "330"
+              })
+          image:
+            type: javascript
+            expr: (flow_input.image ?? "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest")
+          registry:
+            type: javascript
+            expr: (flow_input.image ?? "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest").split("/").slice(0, 2).join("/")
+          registry_password_secret:
+            type: static
+            value: f/secrets/SCW_SECRET
+          secret_env:
+            type: static
+            value:
+              BUCKET: f/secrets/SCW_ACCESS
+              BUCKET_SECRET: f/secrets/SCW_SECRET
+              POSTGRES_HOST: f/secrets/POSTGRES_HOST
+              POSTGRES_PASSWORD: f/secrets/POSTGRES_PASSWORD
+              POSTGRES_USER: f/secrets/POSTGRES_USER
+          shm_size:
+            type: static
+            value: 64m
+          stdout_logs:
+            type: static
+            value: true
+        path: f/shared/docker_run
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  order:
+    - steps
+    - start_date
+    - end_date
+    - ad_ids
+    - min_occurrences
+    - max_ads
+    - transcript_margin_ms
+    - retry_not_covered
+    - extract_workers
+    - same_min
+    - video_same_min
+    - min_group_occurrences
+    - image
+  properties:
+    steps:
+      type: string
+      description: Comma-separated steps. extract stores the missing transcripts of
+        the occurrences of the window (already stored ones are skipped), analyse
+        groups them and writes the report.
+      default: extract,analyse
+    start_date:
+      type: string
+      description: YYYY-MM-DD (Paris). First day of the occurrences taken.
+      default: "2026-01-01"
+    end_date:
+      type: string
+      description: YYYY-MM-DD (Paris), included. Empty for up to today.
+      default: ""
+    ad_ids:
+      type: string
+      description: Comma-separated ad ids to analyse only those (their occurrences
+        of the window). Empty for every ad.
+      default: ""
+    min_occurrences:
+      type: integer
+      description: An ad with fewer occurrences in the window is not analysed.
+      default: 3
+    max_ads:
+      type: integer
+      description: Analyses only the first ads by air time (0 for all of them).
+      default: 0
+    transcript_margin_ms:
+      type: integer
+      description: Words kept up to this many milliseconds before the start and after
+        the end of an occurrence (timing of the words to about 1 s). A change
+        re-extracts every occurrence.
+      default: 1000
+    retry_not_covered:
+      type: boolean
+      description: Re-reads the occurrences that no transcript covered at the last
+        extraction (mediatree may have added files since).
+      default: false
+    extract_workers:
+      type: integer
+      description: Parallel readings of the bucket (one per channel and month).
+      default: 8
+    same_min:
+      type: number
+      description: Proximity score (0-100, partial_ratio) above which two texts are
+        the same spot.
+      default: 70
+    video_same_min:
+      type: number
+      description: Score above which the text of the ad's video matches a group.
+      default: 70
+    min_group_occurrences:
+      type: integer
+      description: Occurrences needed for a group to be a confirmed spot.
+      default: 3
+    image:
+      type: string
+      description: Image to run. Default, the image built on main; a branch image of
+        the dev registry (quotaclimat_base:<branch>) to try a change before it is
+        merged (the migrations it needs must already be applied to the database).
+      default: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
+  required: []

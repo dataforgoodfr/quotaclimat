@@ -11,6 +11,7 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | Folder | Kestra namespace | Contents |
 |---|---|---|
 | `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)) |
+| `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
 | `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test` |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `pulsar_themes` |
@@ -161,6 +162,20 @@ Keep the Kestra flow in sync while Kestra is kept for a rollback.
 The advertising jobs no longer see a day in `GLACIER`: `list_available_part_starts` (`bucket_mediatree.py`) leaves its archives out, so manual corrections look for another occurrence and screenshots mark the occurrence `missing_source`.
 
 It uses the same key as the `barometre` flows (`f/secrets/SCW_ACCESS`/`SCW_SECRET`), which must be allowed to delete objects in the bucket. The schedule `mediatree_bucket_retention_daily` is deployed disabled: run the flow by hand with `dry_run`, then on one channel, before setting `enabled: true`.
+
+## Advertising split by transcript
+
+`f/advertising/s04_e03_split_ad_occs_by_transcript` has no Kestra copy and no schedule. It runs
+`quotaclimat/data_ingestion/advertising/s04_consolidation/e03_split_ad_occs_by_transcript/run.py` (see its
+README): it stores the transcript of each ad occurrence, read from the bucket `mediatree`, in
+`advertising.occurrence_transcript`, groups the occurrences of each ad by their texts and writes a CSV report to the
+bucket `advertising-detection` (`split_ad_occs_by_transcript/<run id>/`). Analysis only: nothing is split yet.
+
+The inputs become the job's environment variables (`start_date` → `SPLIT_START_DATE`, `ad_ids` → `AD_IDS`...).
+`image` (default `quotaclimat_base:latest` of the production registry) can name a branch image of the dev registry;
+the registry logged into is taken from the image (its first two path segments), with the key `f/secrets/SCW_SECRET`.
+The table comes from an Alembic migration applied by the main pipeline: a branch image needing a migration not yet
+on main fails. The key `f/secrets/SCW_ACCESS` must be allowed to read the bucket `mediatree`.
 
 ## Running a flow by hand
 

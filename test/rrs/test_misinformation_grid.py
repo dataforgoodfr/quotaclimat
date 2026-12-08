@@ -4,6 +4,8 @@ import pytest
 
 from rrs.misinformation_detection import grid
 from rrs.misinformation_detection.grid import (
+    THRESHOLD_CHECK,
+    THRESHOLD_PRIORITY,
     GridResult,
     aggregate,
     classify_with_grid,
@@ -72,7 +74,8 @@ def test_exclusions_score_zero():
 
 
 def test_label_thresholds():
-    assert [label_for(s) for s in (29, 30, 69, 70)] == [
+    check, priority = THRESHOLD_CHECK, THRESHOLD_PRIORITY
+    assert [label_for(s) for s in (check - 1, check, priority - 1, priority)] == [
         "non",
         "à vérifier",
         "à vérifier",
@@ -85,12 +88,12 @@ def test_aggregate_takes_the_median_and_explains_what_to_check():
         [
             answer(),
             answer(corrected_in_extract=True),
-            answer(doubt="moyenne"),
+            answer(),
         ],
         TEXT,
     )
-    assert outcome.run_scores == [100, 0, 80]
-    assert outcome.score == 80
+    assert outcome.run_scores == [100, 0, 100]
+    assert outcome.score == 100
     assert outcome.label == "prioritaire"
     assert outcome.on_theme
     assert outcome.justification.startswith("À vérifier : montant du RSA ?")
@@ -100,8 +103,8 @@ def test_aggregate_takes_the_median_and_explains_what_to_check():
     "passes, scores",
     [
         ([{"on_theme": False}], [0]),
-        ([{}, {"doubt": "moyenne"}], [100, 80]),  # same label: no third pass
-        ([{}, {"doubt": "faible"}, {}], [100, 60, 100]),  # a third pass arbitrates
+        ([{}, {"doubt": "moyenne", "law_mentioned": "française"}], [100, 90]),  # same label
+        ([{}, {"claim_type": "opinion"}, {}], [100, 0, 100]),  # a third pass arbitrates
     ],
 )
 def test_third_pass_only_when_the_first_two_disagree(monkeypatch, passes, scores):

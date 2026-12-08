@@ -218,7 +218,7 @@ Segments for a subject/date window can come from either the barometre or the ext
 
 - **Score 0:** off theme, advert, no precise factual claim, testimony/opinion/forecast/advice/local price, claim corrected in the extract, investigation by the media itself, or nothing worth checking.
 - **Points:** claim quoted from the transcript (approximate match, checked in code) 15, checkable element 15, presented as a general fact 15, central to the extract 15, doubt 40 (strong) or 20 (medium), French or EU law cited in the extract 10 (score capped at 100).
-- **Label:** `prioritaire` from 70, `à vérifier` from 30, `non` below. **None of them means misinformation.**
+- **Label:** `prioritaire` from 90, `à vérifier` from 30, `non` below. **None of them means misinformation.**
 - **Passes:** an on-theme segment is graded twice, and a third pass arbitrates when the two labels differ; the score is the median of the passes (the mean of two). `GRID_RUNS` is the maximum number of passes (default 3). `model_reason` starts with `[priorité=…/100 passages=…]`, `analysis` lists the points of each pass, and the CSV of `OUTPUT_PATH` has `score` (0–100), `run_scores` and `law` (the law cited, with `française`/`européenne`).
 - **Saved to `cases`:** only `prioritaire` segments (`model_score="prioritaire"`). Clustering reads every case, so it groups claims to check, not confirmed misinformation.
 

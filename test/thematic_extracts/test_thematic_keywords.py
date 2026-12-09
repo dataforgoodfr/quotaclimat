@@ -14,7 +14,7 @@ import quotaclimat.data_processing.thematic_extracts.thematic_utils as utils
 
 DB = "barometre"
 SCHEMA = "public"
-DESTINATION_SCHEMA = tk.DESTINATION_SCHEMA
+DESTINATION_SCHEMA = utils.DESTINATION_SCHEMA
 PARIS = "Europe/Paris"
 T0 = pd.Timestamp("2025-03-10 10:00", tz=PARIS)
 MIN = timedelta(minutes=1)
@@ -70,7 +70,7 @@ def _s3_df(rows):
     return pd.DataFrame([{"channel_name": c, "start": s, "plaintext": p} for c, s, p in rows])
 
 def _extract(kw, s3):
-    out, _, _ = kw_utils.add_adjacent_plaintexts_day(kw, s3, tk.GAP)
+    out, _, _ = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
     return out
 
 class RunEnv:
@@ -85,9 +85,9 @@ class RunEnv:
         monkeypatch.setattr(tk, "THEMATIC_YML", self.yml)
         monkeypatch.setattr(tk.duckdb, "connect", lambda *a, **k: con)
         monkeypatch.setattr(tk.utils, "configure_barometre_source", lambda *a, **k: None)
-        monkeypatch.setattr(tk, "USERS_TO_GRANT", [])  # in-memory DuckDB: no Postgres to grant on
-        monkeypatch.setattr(tk.kw_utils, "_configure_s3", lambda *a, **k: None)
-        monkeypatch.setattr(tk.kw_utils, "read_day_from_s3", self._fake_read_day_from_s3)
+        monkeypatch.setattr(tk.utils, "USERS_TO_GRANT", [])  # in-memory DuckDB: no Postgres to grant on
+        monkeypatch.setattr(tk.utils, "_configure_s3", lambda *a, **k: None)
+        monkeypatch.setattr(tk.utils, "read_day_from_s3", self._fake_read_day_from_s3)
         self.configure(start=D1, end=D2)
 
     def configure(self, start=None, end=D2, dry_run=False, source_table=f"{SCHEMA}.keywords",
@@ -133,7 +133,7 @@ class RunEnv:
         return pd.DataFrame(rows, columns=["channel_name", "start", "plaintext"])
 
     def create_destination(self):
-        kw_utils.create_thematic_keywords_table(
+        utils.create_thematic_keywords_table(
             self.con, False, self.destination_table, DB, DESTINATION_SCHEMA)
 
     def insert_sentinel(self, id_="sentinel"):
@@ -306,7 +306,7 @@ def test_add_adjacent_plaintexts_day_counts_core_missing_from_s3(caplog):
     s3 = _s3_df([("tf1", T0, "core 10h"), ("tf1", T0 + 2 * MIN, "n"), ("m6", T0, "core m6")])
 
     with caplog.at_level(logging.WARNING):
-        out, n_mismatch, n_missing_s3 = kw_utils.add_adjacent_plaintexts_day(kw, s3, tk.GAP)
+        out, n_mismatch, n_missing_s3 = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
 
     assert n_missing_s3 == {"tf1": 1}
     assert n_mismatch == {}
@@ -327,7 +327,7 @@ def test_add_adjacent_plaintexts_day_warns_if_core_and_s3_plaintext_differ(caplo
     s3 = _s3_df([("tf1", T0, "plaintext from s3")])
 
     with caplog.at_level(logging.WARNING):
-        out, n_mismatch, _ = kw_utils.add_adjacent_plaintexts_day(kw, s3, tk.GAP)
+        out, n_mismatch, _ = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
 
     assert "1 plaintext mismatch" in caplog.text
     assert n_mismatch == {"tf1": 1}
@@ -391,7 +391,7 @@ def test_run_counts_core_missing_from_s3_in_check(env, caplog):
     assert env.count() == 3
     assert "1 thematic chunks of public.keywords missing from S3 during this run" in caplog.text
     assert "[CHECK] inondations_keywords_fr: 3 thematic chunks on 2 channels" in caplog.text
-    report = kw_utils.check_keywords(env.con, DB, env.destination_table, DESTINATION_SCHEMA,
+    report = kw_utils.check_thematic_keywords(env.con, DB, env.destination_table, DESTINATION_SCHEMA,
                                      False, f"{SCHEMA}.keywords", {"m6": 2}, {"tf1": 1})
     report = report.set_index("channel_name")
     assert report["n_missing_s3"].to_dict() == {"tf1": 1, "m6": 0}

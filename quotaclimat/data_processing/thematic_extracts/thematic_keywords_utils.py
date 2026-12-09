@@ -162,32 +162,30 @@ def _configure_s3(con: duckdb.DuckDBPyConnection,
 
 def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[str], country: str,
                      s3_bucket_name: str) -> pd.DataFrame:
-    """Read parquet files for a specific day and channels: channel_name, start, plaintext."""
-    if country != "france":
-        globs = ", ".join(
-            f"'s3://{s3_bucket_name}/country={country}/year={day.year}/month={day.month}/day={day.day}"
-            f"/channel={ch}/*.parquet'"
-            for ch in channels
-        )
-    else:
-        globs = ", ".join(
-            f"'s3://{s3_bucket_name}/year={day.year}/month={day.month}/day={day.day}"
-            f"/channel={ch}/*.parquet'"
-            for ch in channels
-        )
+    """Read parquet files for a specific day and channels: channel_name, start, plaintext.
+    The bucket is hive partitioned ([country=/]year=/month=/day=/channel=): the partitions are read as columns.
+    The day is written in the path (with day=*, DuckDB lists the whole bucket before pruning the partitions:
+    minutes instead of seconds), the channels are filtered in the WHERE (only their files are read)."""
+    country_prefix = "" if country == "france" else f"country={country}/"
+    day_glob = (f"s3://{s3_bucket_name}/{country_prefix}"
+                f"year={day.year}/month={day.month}/day={day.day}/channel=*/*.parquet")
+    channels_sql = ", ".join("'" + c.replace("'", "''") + "'" for c in channels)
     try:
-        files = [r[0] for r in con.sql(f"SELECT file FROM glob([{globs}])").fetchall()]
-        if not files:
-            raise FileNotFoundError(f"No parquet found on S3 for {day}")
-        # Channels without any files on that day
-        missing = [ch for ch in channels if not any(f"/channel={ch}/" in f for f in files)]
+        try:
+            df = con.sql(f"""
+                SELECT channel, channel_name, start, plaintext
+                FROM read_parquet('{day_glob}', hive_partitioning = true, union_by_name = true)
+                WHERE channel IN ({channels_sql})
+            """).df()
+        except duckdb.IOException as e:
+            if "No files found" in str(e):
+                raise FileNotFoundError(f"No parquet found on S3 for {day}") from e
+            raise
+        # Channels without any chunk on that day (no file, or empty files)
+        missing = [ch for ch in channels if ch not in set(df["channel"])]
         if missing:
             logging.warning(f"[S3] No S3 data for {day}: {', '.join(missing)}")
-
-        file_list = ", ".join(f"'{f}'" for f in files)
-        df = con.sql(
-            f"SELECT channel_name, start, plaintext FROM read_parquet([{file_list}], union_by_name=true)"
-        ).df()
+        df = df.drop(columns="channel")
 
         # Mediatree API uses sud-radio or sudradio: standardize before deduplicating
         df["channel_name"] = df["channel_name"].replace("sudradio", "sud-radio")

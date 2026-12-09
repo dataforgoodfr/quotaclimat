@@ -42,6 +42,7 @@ value:
                 "AD_IDS": (flow_input.ad_ids ?? ""),
                 "MIN_OCCURRENCES": String(flow_input.min_occurrences ?? 3),
                 "MAX_ADS": String(flow_input.max_ads ?? 0),
+                "MIN_DURATION_SEC": String(flow_input.min_duration_sec ?? 8),
                 "TRANSCRIPT_MARGIN_MS": String(flow_input.transcript_margin_ms ?? 1000),
                 "RETRY_NOT_COVERED": String(flow_input.retry_not_covered ?? false),
                 "EXTRACT_WORKERS": String(flow_input.extract_workers ?? 8),
@@ -84,6 +85,7 @@ schema:
     - ad_ids
     - min_occurrences
     - max_ads
+    - min_duration_sec
     - transcript_margin_ms
     - retry_not_covered
     - extract_workers
@@ -119,6 +121,11 @@ schema:
       type: integer
       description: Analyses only the first ads by air time (0 for all of them).
       default: 0
+    min_duration_sec:
+      type: number
+      description: Shorter ads are not analysed (seconds). Under 8 s the words of the
+        neighbours, caught by the margin, weigh too much. 0 for every ad.
+      default: 8
     transcript_margin_ms:
       type: integer
       description: Words kept up to this many milliseconds before the start and after

@@ -8,6 +8,9 @@ the edges of a broadcast (margin of the extraction) do not lower it: they only l
 measures, one day of LCI (97 ads, 395 broadcasts): a broadcast against the speech-to-text of its own ad's video,
 median 95; against another ad's, 46, 99 % under 70.
 
+Texts are cleaned first (`clean_text`): the known hallucinations of the speech-to-text on music or silence and the
+unknown words of mediatree's former model are removed, else they would make groups of their own.
+
 Groups: average linkage on the scores of every pair of texts of the ad, cut at `same_min` (a text joins a group
 when its mean score with the members reaches it). Identical texts are compared once. A group is confirmed from
 `min_group_occurrences` broadcasts: a text heard once or twice is no spot of its own.
@@ -44,12 +47,15 @@ PERIOD_MAJORITY = (
 PERIOD_SHARED = "periode_partagee"  # no usable text, its period has no clear majority
 UNVERIFIED = "non_verifiee"  # no usable text, nor any in its period
 
-# Hallucinations of the speech-to-text of the ads' videos (Whisper) on music or silence, normalized
+# Hallucinations of the speech-to-text on music or silence, normalized: removed from every text, the broadcasts' (mediatree's
+# speech-to-text writes them too) as the ads' videos' (Whisper)
 ASR_HALLUCINATIONS = re.compile(
-    r"\b(sous titrage|sous titres|radio canada|amara org|st 501|merci d avoir regarde|abonnez vous)\b"
+    r"\b(sous titrage (?:societe )?(?:radio canada|st 501|fr)|sous titres? (?:par|realises par)? ?[a-z ]{0,30}?amara org"
+    r"|sous titrage|sous titres|societe radio canada|radio canada|amara org|st 501"
+    r"|merci d avoir regarde(?: cette video)?|abonnez vous(?: a la chaine)?)\b"
 )
-# An ad transcript naming one of them, and this short, is taken as no text
-HALLUCINATION_MAX_WORDS = 10
+# Unknown word of mediatree's speech-to-text before its change of model of August 2026 ("<unk>")
+UNKNOWN_WORD = "unk"
 # Scores between a text and a group are computed against at most this many texts of the group
 MAX_GROUP_SAMPLE = 200
 
@@ -85,21 +91,20 @@ def normalize(text: str | None) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text))
 
 
+def clean_text(text: str | None) -> str:
+    """Normalized text without the known hallucinations of the speech-to-text nor its unknown words."""
+    words = ASR_HALLUCINATIONS.sub(" ", normalize(text)).split()
+    return " ".join(w for w in words if w != UNKNOWN_WORD)
+
+
 def usable(text: str, thresholds: Thresholds) -> bool:
     return len(text.split()) >= thresholds.min_words
 
 
 def clean_ad_transcript(text: str | None, thresholds: Thresholds) -> str | None:
-    """Normalized speech-to-text of the ad's video, None when unusable (too short, or a known hallucination)."""
-    words = normalize(text)
-    if not usable(words, thresholds):
-        return None
-    if (
-        ASR_HALLUCINATIONS.search(words)
-        and len(words.split()) <= HALLUCINATION_MAX_WORDS
-    ):
-        return None
-    return words
+    """Cleaned speech-to-text of the ad's video, None when unusable (too short once cleaned)."""
+    words = clean_text(text)
+    return words if usable(words, thresholds) else None
 
 
 def score_matrix(a: Sequence[str], b: Sequence[str]) -> np.ndarray:
@@ -258,7 +263,7 @@ def analyse_ad(
 ) -> AdAnalysis:
     """Analysis of an ad from the transcript of each of its broadcasts (None or too short: unusable), the period
     (channel, week) of each, and the speech-to-text of its own video."""
-    normalized = [normalize(t) for t in texts]
+    normalized = [clean_text(t) for t in texts]
     is_usable = [usable(t, thresholds) for t in normalized]
     nb_usable = sum(is_usable)
     if nb_usable < thresholds.min_usable:

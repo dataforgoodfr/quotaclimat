@@ -14,15 +14,21 @@ import pytest
 from sqlalchemy.orm import Session
 
 from postgres.database_connection import connect_to_db
-from postgres.schemas.advertising.models import (Ad, Ad_Occurrence,
-                                                 AdvertisingBase,
-                                                 Occurrence_Transcript)
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
-    run as job
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
-    similarity as S
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
-    transcripts as T
+from postgres.schemas.advertising.models import (
+    Ad,
+    Ad_Occurrence,
+    AdvertisingBase,
+    Occurrence_Transcript,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    run as job,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    similarity as S,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    transcripts as T,
+)
 
 TH = S.Thresholds()
 
@@ -87,6 +93,20 @@ def test_ad_transcript_hallucination_and_short_text_are_no_text():
     assert S.clean_ad_transcript(SPOT_A, TH) == SPOT_A
 
 
+def test_clean_text_removes_hallucinations_and_unknown_words():
+    assert S.clean_text("Sous-titrage Société Radio-Canada") == ""
+    assert S.clean_text("Merci d'avoir regardé cette vidéo !") == ""
+    assert S.clean_text("Sous-titres réalisés par la communauté d'Amara.org") == ""
+    assert (
+        S.clean_text("Profitez de -50% <unk> sur les forfaits. Sous-titrage ST' 501")
+        == "profitez de 50 sur les forfaits"
+    )
+    # the same words elsewhere are kept
+    assert S.clean_text("Une société engagée au Canada, radio comprise") == (
+        "une societe engagee au canada radio comprise"
+    )
+
+
 # ---------- decisions
 
 
@@ -141,6 +161,28 @@ def test_video_hallucination_is_unknown_not_a_mismatch():
     analysis = analyse([SPOT_A] * 4, video="Sous-titrage Société Radio-Canada")
     assert analysis.decision == S.COHERENT
     assert analysis.video_score is None
+
+
+def test_hallucinations_on_music_make_no_group_of_their_own():
+    texts = (
+        [SPOT_A] * 4
+        + ["Sous-titrage Société Radio-Canada"] * 3
+        + ["– Sous-titrage ST' 501"]
+    )
+    analysis = analyse(texts)
+    assert analysis.decision == S.COHERENT
+    assert [g.label for g in analysis.confirmed_groups] == ["A"]
+
+
+def test_unknown_words_do_not_split_a_spot():
+    with_unknown = SPOT_A.replace("simple", "<unk>").replace(
+        "rendez vous", "<unk> <unk>"
+    )
+    analysis = analyse([SPOT_A] * 3 + [with_unknown] * 3)
+    assert analysis.decision == S.COHERENT
+    assert [(g.label, g.nb_occurrences) for g in analysis.confirmed_groups] == [
+        ("A", 6)
+    ]
 
 
 def test_heterogeneous_ad():
@@ -430,6 +472,13 @@ def test_whole_run_reports_the_mixed_ad(engine, tmp_path, monkeypatch):
     assert len(occurrences) == 8  # only the ads to check
     # the broadcast without transcript: its week has 4 A and 3 B, no clear majority
     assert {o["statut"] for o in occurrences} == {S.IN_GROUP, S.PERIOD_SHARED}
+
+
+def test_short_ads_are_left_out_by_default(monkeypatch):
+    monkeypatch.delenv("MIN_DURATION_SEC", raising=False)
+    assert job.Config().selection.min_duration_sec == 8
+    monkeypatch.setenv("MIN_DURATION_SEC", "0")
+    assert job.Config().selection.min_duration_sec is None
 
 
 def test_apply_is_refused(monkeypatch):

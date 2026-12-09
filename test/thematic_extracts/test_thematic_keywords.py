@@ -215,22 +215,6 @@ def _scenario():
     return kw, s3
 
 
-def test_add_adjacent_plaintexts_day_one_row_per_thematic_chunk_with_neighbours():
-    """Verify that only the thematic chunk is kept as a row (S3 chunks are not rows any more),
-    with the S3 chunk 2 min before (t3) as prev and 2 min after (t2) as next, and their starts.
-    t4 is 3 min away from core, t5 is on another channel: neither is used."""
-    out = _extract(*_scenario())
-
-    assert len(out) == 1
-    row = out.iloc[0]
-    assert row["id"] == "kw1"
-    assert row["plaintext_normalized"] == "core"
-    assert row["plaintext_normalized_prev"] == "t3"
-    assert row["plaintext_normalized_next"] == "t2"
-    assert row["start_prev"] == T0 - 2 * MIN
-    assert row["start_next"] == T0 + 2 * MIN
-
-
 def test_add_adjacent_plaintexts_day_output_columns_and_timezone():
     """Verify all output columns (neither more nor less, regardless of order since insertion
     is done BY NAME), that id and channel title come from the keywords table, and that
@@ -253,10 +237,12 @@ def test_add_adjacent_plaintexts_day_output_columns_and_timezone():
 
 def test_add_adjacent_plaintexts_day_neighbour_choice():
     """Verify how the neighbours are chosen:
+    - one row per thematic chunk, the S3 chunks are not rows
     - two S3 chunks on the same side within gap: the closest is kept (09:59, not 09:57:30)
     - a neighbour exactly at gap (2 min 30 s) is kept
+    - a chunk of another channel is never a neighbour, even when it is the closest (m6 at 10:00:30)
     - a neighbour that is itself a thematic chunk is filled, with its S3 plaintext
-    - no S3 chunk within gap on a side: None, with no start
+    - no S3 chunk within gap on a side: None, with no start (a chunk 3 min away is not used)
     - plaintexts are normalized (accents, apostrophes, uppercase)
     - start_prev / start_next are the starts of the chosen neighbours: the neighbour of b that is
       the thematic chunk a has the start of a, which is how a chunk is counted once."""
@@ -268,11 +254,14 @@ def test_add_adjacent_plaintexts_day_neighbour_choice():
         ("tf1", T0 - timedelta(minutes=2, seconds=30), "far before a"),
         ("tf1", T0 - MIN, "close before a"),
         ("tf1", T0, "core a"),
+        ("m6", T0 + timedelta(seconds=30), "other channel"),
         ("tf1", T0 + 2 * MIN, "core b"),
         ("tf1", T0 + timedelta(minutes=4, seconds=30), "L'Été after b"),
     ])
     out = _extract(kw, s3).set_index("id")
 
+    assert list(out.index) == ["a", "b"]
+    assert list(out["plaintext_normalized"]) == ["core a", "core b"]
     assert out.loc["a", "plaintext_normalized_prev"] == "close before a"
     assert out.loc["a", "plaintext_normalized_next"] == "core b"
     assert out.loc["b", "plaintext_normalized_prev"] == "core a"
@@ -282,7 +271,9 @@ def test_add_adjacent_plaintexts_day_neighbour_choice():
     assert out.loc["b", "start_prev"] == T0
     assert out.loc["b", "start_next"] == T0 + timedelta(minutes=4, seconds=30)
 
-    out = _extract(_kw_df([("c", "tf1", T0, "core c")]), _s3_df([("tf1", T0, "core c")]))
+    out = _extract(_kw_df([("c", "tf1", T0, "core c")]),
+                   _s3_df([("tf1", T0 - 3 * MIN, "too far"), ("tf1", T0, "core c"),
+                           ("tf1", T0 + 3 * MIN, "too far")]))
     assert out.iloc[0]["plaintext_normalized_prev"] is None
     assert out.iloc[0]["plaintext_normalized_next"] is None
     assert pd.isna(out.iloc[0]["start_prev"])

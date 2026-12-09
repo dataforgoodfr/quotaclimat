@@ -6,7 +6,8 @@
 # cannot run (e.g. account locked for billing).
 #
 # Usage: manual_build_and_push.sh [options]
-#   --registry <endpoint>   registry namespace (default: rg.fr-par.scw.cloud/namespace-barometre-dev)
+#   --registry <endpoint>   registry namespace (default: rg.fr-par.scw.cloud/namespace-barometre, the
+#                           production registry, where only main goes)
 #   --suffix <suffix>       added to the image names (default: _manual -> quotaclimat_base_manual)
 #   --prod-names            allow an empty suffix, i.e. the production image names
 #   --latest / --no-latest  also tag latest, or not (default: yes, except with --prod-names)
@@ -21,7 +22,7 @@
 set -euo pipefail
 
 REPO=https://github.com/dataforgoodfr/quotaclimat
-REGISTRY=rg.fr-par.scw.cloud/namespace-barometre-dev
+REGISTRY=rg.fr-par.scw.cloud/namespace-barometre
 SUFFIX=_manual
 PROD_NAMES=false
 PUSH=true
@@ -35,7 +36,7 @@ while [ $# -gt 0 ]; do
     --latest) LATEST=true; shift ;;
     --no-latest) LATEST=false; shift ;;
     --no-push) PUSH=false; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done

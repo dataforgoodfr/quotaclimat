@@ -321,10 +321,10 @@ When GitHub Actions cannot run (e.g. the GitHub account is locked for billing), 
 
 ```bash
 ./.github/scripts/manual_build_and_push.sh --no-push   # build and check only
-./.github/scripts/manual_build_and_push.sh             # push to namespace-barometre-dev as quotaclimat_base_manual / quotaclimat_with_media_tools_manual
+./.github/scripts/manual_build_and_push.sh             # push to namespace-barometre as quotaclimat_base_manual / quotaclimat_with_media_tools_manual
 ```
 
-By default the images go to the dev registry under other names (`--suffix _manual`), so nothing runs them unless pointed at `quotaclimat_base_manual:latest`. Production names need `--suffix '' --prod-names` with `--registry` set to the production namespace; the Scaleway jobs then follow with `update_scaleway_jobs.sh <registry> <sha>`. With `--prod-names`, `latest` is only tagged with `--latest`: Windmill runs `quotaclimat_base:latest`, so it puts the image in production at the next `main-pipeline`. `--no-latest` leaves `latest` out in every case. Unlike the workflow, the script doesn't bump the version in `pyproject.toml` (nothing reads it) and doesn't run the tests.
+By default the images go to the production registry (`namespace-barometre`, which holds only images of `main`) under other names (`--suffix _manual`), so nothing runs them unless pointed at `quotaclimat_base_manual:latest`. Production names need `--suffix '' --prod-names`; the Scaleway jobs then follow with `update_scaleway_jobs.sh <registry> <sha>`. With `--prod-names`, `latest` is only tagged with `--latest`: Windmill runs `quotaclimat_base:latest`, so it puts the image in production at the next `main-pipeline`. `--no-latest` leaves `latest` out in every case. Unlike the workflow, the script doesn't bump the version in `pyproject.toml` (nothing reads it) and doesn't run the tests.
 
 Learn [more here.](https://www.scaleway.com/en/docs/tutorials/use-container-registry-github-actions/)
 

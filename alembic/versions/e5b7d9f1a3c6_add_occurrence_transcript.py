@@ -5,7 +5,7 @@ mediatree bucket, by s04_consolidation/e03_split_ad_occs_by_transcript. One row 
 duration of its ad), so that an occurrence moved to another ad (new id) finds its text again.
 
 Revision ID: e5b7d9f1a3c6
-Revises: c4e8a2d6f0b1
+Revises: e5b1d3f7a9c2
 Create Date: 2026-12-08
 
 """
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "e5b7d9f1a3c6"
-down_revision: Union[str, None] = "c4e8a2d6f0b1"
+down_revision: Union[str, None] = "e5b1d3f7a9c2"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

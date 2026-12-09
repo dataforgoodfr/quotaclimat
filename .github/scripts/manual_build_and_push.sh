@@ -1,37 +1,39 @@
 #!/usr/bin/env bash
 # Builds the two deployed images (quotaclimat_base, quotaclimat_with_media_tools) from a fresh clone
-# of the repository, checks that no local file got into them, and pushes them to a Scaleway registry.
+# of main as it is on GitHub, checks that no local file got into them, and pushes them to a Scaleway
+# registry.
 # Manual replacement for the build step of .github/workflows/deploy-main.yml when GitHub Actions
 # cannot run (e.g. account locked for billing).
 #
 # Usage: manual_build_and_push.sh [options]
-#   --ref <git ref>         branch, tag or commit to build (default: main)
-#   --repo <url>            repository to clone (default: https://github.com/dataforgoodfr/quotaclimat)
 #   --registry <endpoint>   registry namespace (default: rg.fr-par.scw.cloud/namespace-barometre-dev)
 #   --suffix <suffix>       added to the image names (default: _manual -> quotaclimat_base_manual)
 #   --prod-names            allow an empty suffix, i.e. the production image names
+#   --latest / --no-latest  also tag latest, or not (default: yes, except with --prod-names)
 #   --no-push               build and check only
 #
-# Images are tagged with the short commit SHA, never latest: Windmill runs quotaclimat_base:latest,
-# so moving latest is a separate, deliberate step (docker buildx imagetools create).
+# Always builds the latest commit of main of dataforgoodfr/quotaclimat, never a branch: the images
+# are tagged with its short SHA and, by default, latest. With --prod-names, latest is opt-in
+# (--latest): Windmill runs quotaclimat_base:latest, so it puts the image in production at the next
+# main-pipeline.
 # Log in to the registry first: scw registry login (or docker login rg.fr-par.scw.cloud -u nologin).
 # Needs git and docker with buildx. Images are built for linux/amd64 (Scaleway), also on Apple Silicon.
 set -euo pipefail
 
-REF=main
 REPO=https://github.com/dataforgoodfr/quotaclimat
 REGISTRY=rg.fr-par.scw.cloud/namespace-barometre-dev
 SUFFIX=_manual
 PROD_NAMES=false
 PUSH=true
+LATEST=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --ref) REF="$2"; shift 2 ;;
-    --repo) REPO="$2"; shift 2 ;;
     --registry) REGISTRY="$2"; shift 2 ;;
     --suffix) SUFFIX="$2"; shift 2 ;;
     --prod-names) PROD_NAMES=true; shift ;;
+    --latest) LATEST=true; shift ;;
+    --no-latest) LATEST=false; shift ;;
     --no-push) PUSH=false; shift ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -42,16 +44,18 @@ if [ -z "$SUFFIX" ] && [ "$PROD_NAMES" != true ]; then
   echo "An empty suffix pushes the production image names: add --prod-names to confirm." >&2
   exit 2
 fi
+if [ -z "$LATEST" ]; then
+  if [ "$PROD_NAMES" = true ]; then LATEST=false; else LATEST=true; fi
+fi
 
 # Fresh clone: only the files tracked by git get into the images (no .env, no downloaded seeds,
 # no local change), whatever the state of the repository the script is run from
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT
-echo "Cloning $REPO ($REF) into $WORKDIR"
-git clone --quiet --filter=blob:none --no-checkout "$REPO" "$WORKDIR/src"
-git -C "$WORKDIR/src" checkout --quiet --detach "$REF"
+echo "Cloning main of $REPO into $WORKDIR"
+git clone --quiet --filter=blob:none --single-branch --branch main "$REPO" "$WORKDIR/src"
 SHA=$(git -C "$WORKDIR/src" rev-parse --short=8 HEAD)
-echo "Building commit $SHA: $(git -C "$WORKDIR/src" log -1 --format=%s)"
+echo "Building main at $SHA: $(git -C "$WORKDIR/src" log -1 --format=%s)"
 
 # Same build arguments as deploy-main.yml. Behind a local HTTPS proxy (127.0.0.1), the build steps
 # need the host network to reach it; the proxy arguments are not kept in the image.
@@ -81,6 +85,10 @@ for spec in "quotaclimat_base:runtime-base" "quotaclimat_with_media_tools:runtim
   fi
   echo "Checked: the $(wc -l < "$WORKDIR/image_files") files of /app (venv aside) are all tracked by git"
   IMAGES+=("$image")
+  if [ "$LATEST" = true ]; then
+    docker tag "$image" "${image%:*}:latest"
+    IMAGES+=("${image%:*}:latest")
+  fi
 done
 
 if [ "$PUSH" != true ]; then

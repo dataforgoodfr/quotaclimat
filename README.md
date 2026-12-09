@@ -317,14 +317,14 @@ The version bump on `main` changes `pyproject.toml` at every merge. So that it d
 In the runtime stage of the Dockerfiles, everything after the venv is a `COPY --link` and there is no `RUN`: each of these layers is built on its own, so a deployment that only changes the code doesn't download the venv layer from the cache, it only pushes the new code layers. The `poetry install` layer drops Poetry's download cache (`rm -rf $POETRY_CACHE_DIR`), and Poetry itself is installed into the venv in the `builder` stage (the entrypoints use `poetry run`).
 
 ### Manual build, without GitHub Actions
-When GitHub Actions cannot run (e.g. the GitHub account is locked for billing), [.github/scripts/manual_build_and_push.sh](.github/scripts/manual_build_and_push.sh) builds both images from a fresh clone of `main` (only the files tracked by git, whatever the state of your own checkout), for `linux/amd64`, checks that every file of `/app` (the venv aside) is tracked by git, and pushes them tagged with the short commit SHA. Log in to the registry first (`scw registry login`).
+When GitHub Actions cannot run (e.g. the GitHub account is locked for billing), [.github/scripts/manual_build_and_push.sh](.github/scripts/manual_build_and_push.sh) builds both images from a fresh clone of `main` as it is on GitHub (never a branch, nor your own checkout: only the files tracked by git), for `linux/amd64`, checks that every file of `/app` (the venv aside) is tracked by git, and pushes them tagged with the short commit SHA and `latest`. Log in to the registry first (`scw registry login`).
 
 ```bash
 ./.github/scripts/manual_build_and_push.sh --no-push   # build and check only
 ./.github/scripts/manual_build_and_push.sh             # push to namespace-barometre-dev as quotaclimat_base_manual / quotaclimat_with_media_tools_manual
 ```
 
-By default the images go to the dev registry under other names (`--suffix _manual`), so nothing runs them. Production names need `--suffix '' --prod-names` with `--registry` set to the production namespace; the Scaleway jobs then follow with `update_scaleway_jobs.sh <registry> <sha>`. The script never moves `latest`: Windmill runs `quotaclimat_base:latest`, so moving it (`docker buildx imagetools create -t <image>:latest <image>:<sha>`) puts the image in production at the next `main-pipeline`. Unlike the workflow, the script doesn't bump the version in `pyproject.toml` (nothing reads it) and doesn't run the tests.
+By default the images go to the dev registry under other names (`--suffix _manual`), so nothing runs them unless pointed at `quotaclimat_base_manual:latest`. Production names need `--suffix '' --prod-names` with `--registry` set to the production namespace; the Scaleway jobs then follow with `update_scaleway_jobs.sh <registry> <sha>`. With `--prod-names`, `latest` is only tagged with `--latest`: Windmill runs `quotaclimat_base:latest`, so it puts the image in production at the next `main-pipeline`. `--no-latest` leaves `latest` out in every case. Unlike the workflow, the script doesn't bump the version in `pyproject.toml` (nothing reads it) and doesn't run the tests.
 
 Learn [more here.](https://www.scaleway.com/en/docs/tutorials/use-container-registry-github-actions/)
 

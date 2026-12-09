@@ -33,6 +33,8 @@ from quotaclimat.utils.logger import getLogger
 logger = logging.getLogger(__name__)
 
 # Order of the decisions in the report: what to check first
+# Shorter ads are left out: the margin of their texts weighs too much (the words of the neighbours)
+DEFAULT_MIN_DURATION_SEC = 8.0
 DECISION_ORDER = [
     S.MIXED,
     S.VIDEO_MISMATCH,
@@ -90,7 +92,8 @@ class Config:
             ],
             min_occurrences=_env_int("MIN_OCCURRENCES", 3),
             max_ads=_env_int("MAX_ADS", 0) or None,
-            min_duration_sec=_env_float("MIN_DURATION_SEC", 0.0) or None,
+            min_duration_sec=_env_float("MIN_DURATION_SEC", DEFAULT_MIN_DURATION_SEC)
+            or None,
         )
         self.sources = [
             s.strip()

@@ -89,8 +89,15 @@ Checked in this order:
 | `video_incoherente` | one confirmed group, but the text of the video (when usable) reaches `VIDEO_SAME_MIN` with none: the saved video is another spot |
 | `coherente` | one confirmed group, matching the video or with a video without usable text |
 
-The text of the video is unusable when it is short (`HALLUCINATION_MAX_WORDS`, 10 words) and holds one of the
-known hallucinations of the speech-to-text on music or silence ("Sous-titrage ...", "Radio-Canada"...).
+Before any score, every text (broadcast or video) is cleaned of the known hallucinations of the speech-to-text on
+music or silence ("Sous-titrage Société Radio-Canada", "Sous-titrage ST' 501", "... Amara.org", "Merci d'avoir
+regardé cette vidéo"...: mediatree's speech-to-text writes them too, not only the Whisper of the ads' videos) and of
+the unknown words `<unk>` of mediatree's former model (`similarity.clean_text`). A text left with too few words is
+unusable: otherwise these phrases make a confirmed group of their own on ads with music, and the ad is wrongly
+`melangee`.
+
+Two spots of the same brand (another price, another product) are told apart when their texts differ enough, and
+nothing more: telling apart the variants of a brand is not the aim of this job, the thresholds are not tuned for it.
 
 ## Report
 
@@ -137,7 +144,7 @@ poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e0
 | `AD_IDS` | none | comma-separated ads to analyse only those |
 | `MIN_OCCURRENCES` | 3 | occurrences in the window for an ad to be analysed |
 | `MAX_ADS` | 0 (all) | first ads by air time only |
-| `MIN_DURATION_SEC` | 0 | shorter ads left out |
+| `MIN_DURATION_SEC` | 8 | shorter ads left out: under 8 s the words of the neighbours caught by the margin weigh too much and most of them come out `heterogene`; 0 for every ad |
 | `TRANSCRIPT_SOURCES` | `s3://mediatree` | comma-separated roots of the transcripts (a local folder in the tests) |
 | `TRANSCRIPT_MARGIN_MS` | 1000 | margin around each occurrence |
 | `RETRY_NOT_COVERED` | false | re-read the `not_covered` rows |
@@ -162,4 +169,10 @@ poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e0
 - Occurrences far from a show have no transcript: their place is decided by their period only, and a period where
   every broadcast is far from the shows stays unchecked.
 - A spot without speech (music only) has no usable text: such an ad is `non_verifiable`.
+- Mediatree changed its speech-to-text model in August 2026. The former one wrote `<unk>` for the words it did not
+  know (removed by the cleaning); the new one, said to be better from September, writes none, but leaves holes of
+  20 to 35 s without any word inside the ad breaks, perhaps music no longer transcribed (not confirmed). Many more
+  broadcasts are `empty` since then, and their ads more often `non_verifiable`; they follow their period when it has a clear
+  majority.
+- Ads shorter than `MIN_DURATION_SEC` (8 s) are not checked.
 - The thresholds were set on a few ads checked by hand; the report is the place to check them before any split.

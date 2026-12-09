@@ -1,5 +1,8 @@
+########################################################################################################################
+### thematic_keywords.py and thematic_articles.py
 ### Configuration of the thematic extract jobs (thematic_keywords.py and thematic_articles.py)
 ### One entry per thematic (the THEMATIC env variable), with:
+### - scope (mandatory): ome (terms of the OME dictionary), checked by both jobs before anything is read or written
 ### - periodes: [country][list of periods] to extract, one id per period.
 ###     - country: one of the COUNTRIES keys in thematic_utils.py (france, belgiumfr, belgiumnl)
 ###     - id: [a-z0-9_], written in the period column of the destination table as yyyymm_event
@@ -16,8 +19,10 @@
 ###     - exclusions (optional): expressions masked before searching the core_terms again (e.g. "cessez le feu" for "feu"):
 ###       a chunk or an article whose core_terms only appear inside exclusions is dropped. Every form to list.
 ###       Must not be equal to one of the core_terms.
+########################################################################################################################
 
 incendies:
+  scope: ome
   periodes:
     france:
       - id: marseille_narbonne_2025
@@ -54,6 +59,7 @@ incendies:
       exclusions:
 
 inondations:
+  scope: ome
   periodes:
     france:
       - id: 202401_pas_de_calais
@@ -122,6 +128,7 @@ inondations:
 ## COP31 : fin provisoire calée sur une clôture le 20/11/2026. Si la clôture glisse, corriger `end` et relancer en MODE=reset.
 
 cop_climat:
+  scope: ome
   periodes:
     france:
       - id: 202411_cop29_bakou
@@ -181,3 +188,29 @@ cop_climat:
         - klimaattop
         - klimaatconferentie
         - vn-klimaatconferentie
+
+########################################################################################################################
+### thematic_s3.py
+### Audiovisual chunks read in the S3 transcripts (mediatree bucket), not in public.keywords: for core_terms that are
+### not keywords of the main dictionary. Same entry format as above, except:
+### - scope (mandatory): s3, checked by thematic_s3.py before anything is read or written
+### - every period goes into one table per country: {thematic}_s3_{country_short}
+### - core_terms: whole expressions searched in the plaintext of the S3 chunks, after the same normalization as presse
+###   (lower, French accents and œ/æ removed, apostrophes and hyphen replaced by a space)
+### - exclusions (optional): as above
+########################################################################################################################
+
+## Couverture audiovisuelle du Black Friday : chunks des transcriptions S3 où « black friday » est prononcé.
+## Scope s3 : « black friday » n'est pas un mot-clé du dictionnaire principal (keyword.json), donc absent de public.keywords.
+## Black Friday 2026 : vendredi 27/11/2026, une semaine pleine avant et après (fin exclue ci-dessous).
+black_friday:
+  scope: s3
+  periodes:
+    france:
+      - id: 202611_black_friday
+        start: 2026-11-16
+        end: 2026-12-07
+  keywords:
+    french:
+      core_terms:
+        - black friday

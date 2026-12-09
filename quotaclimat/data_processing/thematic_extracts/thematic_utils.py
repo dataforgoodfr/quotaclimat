@@ -8,7 +8,7 @@ import yaml
 
 from quotaclimat.data_processing.mediatree.i8n.country import BELGIUM, BELGIUM_FLANDERS, FRANCE
 
-### AUDIOVISUAL JOBS ###
+### AUDIOVISUAL JOBS (thematic_keywords.py and thematic_s3.py) ###
 # timedelta that defines the range in which a s3 chunk is considered adjacent to a thematic chunk
 GAP = timedelta(minutes=2, seconds=30)
 DESTINATION_SCHEMA = "thematic_extracts"
@@ -31,7 +31,8 @@ COUNTRIES = {
 }
 
 POSTGRES_MAX_IDENTIFIER_BYTES = 63
-MEDIA_TYPE_SHORT = {"audiovisuel": "keywords", "presse": "articles"}
+# audiovisuel_s3: thematic_s3.py, chunks searched in the S3 transcripts instead of public.keywords
+MEDIA_TYPE_SHORT = {"audiovisuel": "keywords", "presse": "articles", "audiovisuel_s3": "s3"}
 # format produced by make_destination_table_name: only these tables can be cleared
 DESTINATION_TABLE_PATTERN = (
     r"[a-z0-9_]+_(?:" + "|".join(MEDIA_TYPE_SHORT.values()) + r")_[a-z]+"
@@ -109,7 +110,7 @@ def keywords_found(text_normalized: str, keywords_regex: str, exclusions_regex: 
 ### CORE TERMS ###
 def get_core_terms(yml_file: str, thematic: str, language: str) -> list[str]:
     """Returns the core terms of a thematic, as declared under [thematic]["keywords"][language]["core_terms"]
-    (read by thematic_keywords.py and thematic_articles.py)."""
+    (read by thematic_keywords.py, thematic_articles.py and thematic_s3.py)."""
     with open(yml_file, "r", encoding="utf-8") as f:
         kw = yaml.safe_load(f)
         
@@ -141,6 +142,20 @@ def get_exclusions(yml_file: str, thematic: str, language: str) -> list[str]:
     if not isinstance(exclusions, list) or not all(isinstance(e, str) for e in exclusions):
         raise ValueError(f"Exclusions of '{thematic}' / '{language}' must be a list of terms")
     return exclusions
+
+
+### SCOPE ###
+# job allowed to run a thematic: ome (terms of the OME dictionary) for thematic_keywords.py and
+# thematic_articles.py, s3 for thematic_s3.py
+SCOPES = ("ome", "s3")
+
+def get_scope(yml_file: str, thematic: str) -> str:
+    """Returns [thematic]["scope"], raises if it is not one of SCOPES."""
+    with open(yml_file, "r", encoding="utf-8") as f:
+        scope = yaml.safe_load(f)[thematic].get("scope")
+    if scope not in SCOPES:
+        raise ValueError(f"Scope of '{thematic}' must be one of {list(SCOPES)}, got: {scope!r}")
+    return scope
 
 
 ### PERIODS ###

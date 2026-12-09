@@ -264,6 +264,8 @@ if __name__ == "__main__":
     )
     try:
         load_env()
+        if utils.get_scope(THEMATIC_YML, THEMATIC) != "ome":
+            raise ValueError(f"'{THEMATIC}' is not a thematic of scope ome")
         run()
     except Exception as e:
         logging.error(f"[RUN] ERROR: {e}")

@@ -8,8 +8,11 @@
 ### Same table structure as thematic_keywords.py (create_thematic_keywords_table), themes always NULL:
 ### neighbour plaintexts (closest chunk of the same channel within GAP) in plaintext_normalized_prev / _next,
 ### their start in start_prev / start_next.
-### id: same hash as public.keywords.id (sha256 of the UTC start and the channel name). The number of chunks
-### also in public.keywords is logged each day: the others are only found by this job.
+### id: same hash as public.keywords.id (sha256 of the UTC start and the channel name).
+### Ads: the S3 transcripts keep the ads. At the end of each run, the chunks of every period are flagged in the
+### columns is_ad and ad_context, with a home version of the stop words of the barometre and its thresholds (top 5
+### terms of each block of 7 days, a context of these terms said in at least 15 chunks of the block, see
+### "ADVERTISING FLAG" in thematic_s3_utils.py).
 
 ### given following environment variables
 ### - THEMATIC (mandatory): keywords and periods fetched in yaml (period start included, end excluded)
@@ -21,6 +24,7 @@
 ###       raises if the table does not exist. Use it to add a period to an existing table.
 ###       Changing the dates or id of an ingested period requires MODE=reset.
 ###     - reset: clears the table (or creates it) and restarts from the start of each period
+###     - flag_ads: only flags the ads of an existing table, without reading S3 (with DRY_RUN: logs them only)
 
 import logging
 import os
@@ -40,7 +44,7 @@ load_dotenv(ROOT / ".env", override=False)
 THEMATIC_YML = ROOT / "quotaclimat" / "data_processing" / "thematic_extracts" / "thematic_jobs_config.yml"
 
 MEDIA_TYPE = "audiovisuel_s3"
-MODES = ("new", "resume", "reset")
+MODES = ("new", "resume", "reset", "flag_ads")
 
 REQUIRED_ENV = [
     "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB",
@@ -70,7 +74,7 @@ def load_env() -> None:
     if MODE not in MODES:
         raise ValueError(f"MODE must be one of {list(MODES)}, got: {MODE!r}")
 
-    ### BAROMETRE CREDENTIALS (destination, and public.keywords for the overlap count)
+    ### BAROMETRE CREDENTIALS (destination)
     POSTGRES_USER = os.environ["POSTGRES_USER"]
     POSTGRES_PASSWORD = quote(os.environ["POSTGRES_PASSWORD"], safe="")
     POSTGRES_HOST = os.environ["POSTGRES_HOST"]
@@ -112,13 +116,12 @@ def run() -> None:
     logging.info(f"[RUN] Exclusions: {exclusions or 'none'}")
     channel_titles = s3_utils.CHANNEL_TITLES[COUNTRY]
 
-    ### Connection: the barometre database (destination and public.keywords), without the ctid scan
-    ### so that the lookups by id in public.keywords use its primary key
+    ### Connection: the barometre database (destination)
     _con = duckdb.connect()
     _con.execute("SET TimeZone='Europe/Paris'")
     utils.configure_barometre_source(_con, "S3",
                                      POSTGRES_USER, POSTGRES_PASSWORD,
-                                     POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, use_ctid_scan=False)
+                                     POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB)
 
     table_exists = utils.destination_table_exists(_con, destination_table, POSTGRES_DB, utils.DESTINATION_SCHEMA)
     if MODE == "new":
@@ -126,6 +129,12 @@ def run() -> None:
             raise ValueError(f"[RUN] {destination_table} already exists: rerun with MODE=resume or MODE=reset")
         utils.create_thematic_keywords_table(_con, DRY_RUN, destination_table, POSTGRES_DB,
                                              utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
+    elif MODE == "flag_ads":
+        if not table_exists:
+            raise ValueError(f"[RUN] {destination_table} does not exist: nothing to flag")
+        s3_utils.flag_ads_in_table(_con, DRY_RUN, POSTGRES_DB, utils.DESTINATION_SCHEMA, destination_table,
+                                   periods, kw_list)
+        return
     elif MODE == "resume":
         if not table_exists:
             raise ValueError(
@@ -149,7 +158,6 @@ def run() -> None:
 
     counter_to_ingest = 0
     n_excluded = 0  # thematic chunks dropped: keywords only inside exclusions
-    n_in_keywords = 0  # thematic chunks also in public.keywords
     ingested = 0
     stopped_day = None
 
@@ -193,10 +201,7 @@ def run() -> None:
             if thematic_day_df.empty:
                 logging.info(f"[S3] {day}: no chunk found")
                 continue
-            n_in_keywords_day = s3_utils.count_in_keywords_table(_con, POSTGRES_DB, thematic_day_df["id"].tolist())
-            n_in_keywords += n_in_keywords_day
-            logging.info(f"[S3] {day}: {len(thematic_day_df)} chunks found, "
-                         f"{n_in_keywords_day} of them also in {s3_utils.KEYWORDS_TABLE}")
+            logging.info(f"[S3] {day}: {len(thematic_day_df)} chunks found")
 
             try:
                 # 3. Adding the plaintexts of neighbour chunks (thematic chunks come from S3: none is missing)
@@ -249,7 +254,6 @@ def run() -> None:
         logging.info(f"[END] DRY_RUN: {counter_to_ingest} chunks would have been ingested")
     else:
         logging.info(f"[END] {ingested} chunks inserted or ignored (already present rows are ignored)")
-    logging.info(f"[END] {n_in_keywords} of the chunks found are also in {s3_utils.KEYWORDS_TABLE}")
     logging.info(f"[END] {n_excluded} chunks dropped during this run (keywords only inside exclusions)")
     if stopped_day:
         logging.error(
@@ -258,6 +262,11 @@ def run() -> None:
             f"to resume from the last ingested day."
         )
         raise RuntimeError(f"Run stopped at {stopped_day}, period {period['id']} not completed")
+
+    ### Flagging the ads of the whole periods (nothing in the table to flag with DRY_RUN: run MODE=flag_ads after)
+    if not DRY_RUN:
+        s3_utils.flag_ads_in_table(_con, DRY_RUN, POSTGRES_DB, utils.DESTINATION_SCHEMA, destination_table,
+                                   periods, kw_list)
 
 
 

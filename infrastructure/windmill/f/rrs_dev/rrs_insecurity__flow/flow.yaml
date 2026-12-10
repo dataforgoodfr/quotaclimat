@@ -201,7 +201,7 @@ schema:
       description: Start of the analysis window (YYYY-MM-DD). Overrides days_back when set.
     end_date:
       type: string
-      description: End of the analysis window (YYYY-MM-DD). Defaults to now when not set.
+      description: End of the analysis window (YYYY-MM-DD), inclusive. Defaults to now when not set.
     run_clustering:
       type: boolean
       default: true

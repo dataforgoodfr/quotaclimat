@@ -1,0 +1,26 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "100m"
+    max-file: "3"
+
+services:
+  reverse-proxy:
+    image: nginx:{{ nginx_version }}
+    container_name: reverse-proxy
+    restart: unless-stopped
+    logging: *default-logging
+    ports:
+      - "{{ reverse_proxy_published_port }}:443"
+    volumes:
+      - ./conf.d:/etc/nginx/conf.d:ro
+      - ./certs:/etc/nginx/certs:ro
+    networks:
+      - corlab-internal
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  corlab-internal:
+    name: corlab-internal
+    external: true

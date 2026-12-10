@@ -17,6 +17,7 @@ services:
       MB_DB_DBNAME: "{{ metabase_db_name }}"
       MB_DB_USER: "{{ metabase_db_user }}"
       MB_DB_PASS: "{{ metabase_db_password }}"
+      #MB_SITE_URL: "https://{{ metabase_domain }}"
       JAVA_TIMEZONE: Europe/Paris
       JAVA_OPTS: "{{ metabase_java_opts }}"
     # Published on all interfaces: the network firewall / reverse proxy in front controls access

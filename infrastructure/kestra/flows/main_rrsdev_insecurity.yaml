@@ -31,7 +31,7 @@ inputs:
   - id: end_date
     type: STRING
     required: false
-    description: "End of the analysis window (YYYY-MM-DD). Defaults to now when not set."
+    description: "End of the analysis window (YYYY-MM-DD), inclusive. Defaults to now when not set."
   - id: run_clustering
     type: BOOLEAN
     required: true

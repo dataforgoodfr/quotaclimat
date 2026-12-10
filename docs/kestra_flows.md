@@ -69,7 +69,7 @@ Except for the subflow calls (`main-pipeline`, `dbt` calls), every task is an `i
 
 `barometre`, `barometre-catchup`, `barometre-i18n` and `extended-perimeter` take `days_back` and an optional `start_date`. Kestra converts `start_date` (or `now()` when it is empty) to an epoch in `START_DATE`, and passes `days_back` as `NUMBER_OF_PREVIOUS_DAYS`. The Python jobs process the `days_back` days before `START_DATE`. Because Kestra always sets `START_DATE`, the fallback in `api_import.py` that looks for gaps in the `keywords` table is never used by these flows.
 
-The RRS flows (`rrs-climate`, `rrs-insecurity`, `rrs-pollution`, `pulsar-themes`) take `start_date`/`end_date` as `YYYY-MM-DD` strings and `days_back`. When nothing is set, each script picks its own window (described per step below).
+The RRS flows (`rrs-climate`, `rrs-insecurity`, `rrs-pollution`, `pulsar-themes`) take `start_date`/`end_date` as `YYYY-MM-DD` strings, both inclusive (a flow adds a day to `END_DATE` for the scripts whose end is exclusive: `import_segments`, `import_cases`, `filter_keywords`), and `days_back`. When nothing is set, each script picks its own window (described per step below).
 
 ### Technologies
 
@@ -107,25 +107,25 @@ The orchestrator of the daily chain. It runs no code of its own: each task is an
 | Input | Default | Effect |
 |---|---|---|
 | `with_rrs` | `true` | `false` skips steps 1-4 and 6-8 (`runIf`), so only `barometre` and `metabase-sync` run |
-| `days_back` | `1` | Passed to `extended-perimeter` and `barometre` |
-| `start_date` | today | Passed to `extended-perimeter` and `barometre` as `YYYY-MM-DD` |
+| `days_back` | `1` | Passed to `extended-perimeter` and `barometre`; sets the start of the RRS window |
+| `start_date` | today | Passed to `extended-perimeter` and `barometre` as `YYYY-MM-DD`; end of the RRS window |
 
 Steps:
 1. `extended_perimeter`: [`extended-perimeter`](#extended-perimeter) with `days_back`, `start_date`.
-2. `rrs_climate_extended`: [`rrs-climate`](#rrs-climate) with `source=extended`, `run_clustering=false`.
-3. `rrs_insecurity_extended`: [`rrs-insecurity`](#rrs-insecurity) with `source=extended`, `run_clustering=false`.
-4. `rrs_pollution_extended`: [`rrs-pollution`](#rrs-pollution) with `source=extended`, `run_detect_misinformation_rag=false`, `run_clustering=false`.
+2. `rrs_climate_extended`: [`rrs-climate`](#rrs-climate) with the RRS window (see below), `source=extended`, `run_clustering=false`.
+3. `rrs_insecurity_extended`: [`rrs-insecurity`](#rrs-insecurity) with the RRS window, `source=extended`, `run_clustering=false`.
+4. `rrs_pollution_extended`: [`rrs-pollution`](#rrs-pollution) with the RRS window, `source=extended`, `run_detect_misinformation_rag=false`, `run_clustering=false`.
 5. `barometre`: [`barometre`](#barometre) with `days_back`, `start_date`.
-6. `rrs_climate`: [`rrs-climate`](#rrs-climate) with its defaults (`source=barometre`, clustering on).
-7. `rrs_insecurity`: [`rrs-insecurity`](#rrs-insecurity) with its defaults (`source=barometre`, clustering on).
-8. `rrs_pollution`: [`rrs-pollution`](#rrs-pollution) with its defaults (`source=barometre`, RAG fact-checking and clustering on).
+6. `rrs_climate`: [`rrs-climate`](#rrs-climate) with the RRS window and its defaults (`source=barometre`, clustering on).
+7. `rrs_insecurity`: [`rrs-insecurity`](#rrs-insecurity) with the RRS window and its defaults (`source=barometre`, clustering on).
+8. `rrs_pollution`: [`rrs-pollution`](#rrs-pollution) with the RRS window and its defaults (`source=barometre`, RAG fact-checking and clustering on).
 9. `metabase_sync`: [`metabase-sync`](#metabase-sync) with `apply=true`, `force=true`, last so that the tables its queries read are all built.
 
 ### Failure alert
 
 When a step fails, the flow-level `errors:` block posts a message to Mattermost (not for `metabase_sync`, whose `allowFailure: true` ends the run as WARNING). It is a `ForEach` over the comma-separated URLs of the `MATTERMOST_WEBHOOK_URLS` secret (incoming webhooks, one per channel), with `concurrencyLimit: 0` so that a failing webhook does not block the others. Each iteration POSTs a JSON message (`io.kestra.plugin.core.http.Request`: the notifications plugin is not bundled in the Kestra image) naming the first failed task and links to the execution of the failed subflow in the Kestra UI (`kestra.url`, set in the Kestra compose config, plus the `namespace/flowId` of the step from the flow's `subflows` variable, to update when a step is added). See `infrastructure/Readme.md`, "Failure alerts (Mattermost)". It can be tested end to end in dev (see the dev twins below).
 
-The RRS subflows receive no dates: `rrs-climate` resumes from what is already in the `rrs` DB, `rrs-insecurity` uses its own `days_back` default of 1, and `rrs-pollution`'s `filter_keywords` step likewise resumes from the latest `environmental_health` segment already in `rrs.segments` through now.
+The RRS window: every RRS subflow receives `start_date` = `start_date` (or today) minus `days_back` and `end_date` = `start_date` (or today), inclusive, the same days as `extended-perimeter` and `barometre`. Without these explicit dates `import_segments` resumed from the latest segment in the `rrs` DB while `import_cases` read every case of `task_global_completion`, so a run over several days failed on the `cases` → `segments` foreign key.
 
 ## barometre
 
@@ -259,7 +259,7 @@ Copies the climate chunks and the misinformation cases of a source DB into the R
 | Input | Default | Effect |
 |---|---|---|
 | `source` | `barometre` | `barometre`: OME DB (port 22737), bucket `mediatree`, `SOURCE_COUNTRY_CODE=fra`, Label Studio project 6 / tab 121. `extended`: `extended-perimeter` DB on the RRS host (port 18492), bucket `mediatree-extended-perimeter-prod`, `ext-fra`, project 24 / tab 139. Both are read with the `RRS_BAROMETRE_READ_*` user. |
-| `start_date`, `end_date` | empty | Explicit window for all steps |
+| `start_date`, `end_date` | empty | Explicit window for all steps, both inclusive (the flow adds a day to `END_DATE` for `import_segments` and `import_cases`, whose end is exclusive) |
 | `days_back` | empty | Window for clustering only |
 | `run_clustering` | `true` | `false` skips step 3 |
 

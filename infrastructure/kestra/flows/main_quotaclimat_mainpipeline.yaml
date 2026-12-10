@@ -78,6 +78,8 @@ tasks:
     wait: true
     transmitFailed: true
     inputs:
+      start_date: "{{ (inputs.start_date ?? now()) | dateAdd(inputs.days_back * -1, 'DAYS') | date('yyyy-MM-dd') }}"
+      end_date: "{{ (inputs.start_date ?? now()) | date('yyyy-MM-dd') }}"
       source: extended
       run_clustering: false
 
@@ -89,6 +91,8 @@ tasks:
     wait: true
     transmitFailed: true
     inputs:
+      start_date: "{{ (inputs.start_date ?? now()) | dateAdd(inputs.days_back * -1, 'DAYS') | date('yyyy-MM-dd') }}"
+      end_date: "{{ (inputs.start_date ?? now()) | date('yyyy-MM-dd') }}"
       source: extended
       run_clustering: false
 
@@ -100,6 +104,8 @@ tasks:
     wait: true
     transmitFailed: true
     inputs:
+      start_date: "{{ (inputs.start_date ?? now()) | dateAdd(inputs.days_back * -1, 'DAYS') | date('yyyy-MM-dd') }}"
+      end_date: "{{ (inputs.start_date ?? now()) | date('yyyy-MM-dd') }}"
       source: extended
       run_detect_misinformation_rag: false
       run_clustering: false
@@ -121,6 +127,9 @@ tasks:
     flowId: rrs-climate
     wait: true
     transmitFailed: true
+    inputs:
+      start_date: "{{ (inputs.start_date ?? now()) | dateAdd(inputs.days_back * -1, 'DAYS') | date('yyyy-MM-dd') }}"
+      end_date: "{{ (inputs.start_date ?? now()) | date('yyyy-MM-dd') }}"
 
   - id: rrs_insecurity
     runIf: "{{ inputs.with_rrs }}"
@@ -129,6 +138,9 @@ tasks:
     flowId: rrs-insecurity
     wait: true
     transmitFailed: true
+    inputs:
+      start_date: "{{ (inputs.start_date ?? now()) | dateAdd(inputs.days_back * -1, 'DAYS') | date('yyyy-MM-dd') }}"
+      end_date: "{{ (inputs.start_date ?? now()) | date('yyyy-MM-dd') }}"
 
   - id: rrs_pollution
     runIf: "{{ inputs.with_rrs }}"
@@ -137,6 +149,9 @@ tasks:
     flowId: rrs-pollution
     wait: true
     transmitFailed: true
+    inputs:
+      start_date: "{{ (inputs.start_date ?? now()) | dateAdd(inputs.days_back * -1, 'DAYS') | date('yyyy-MM-dd') }}"
+      end_date: "{{ (inputs.start_date ?? now()) | date('yyyy-MM-dd') }}"
 
   # last: the Metabase queries read tables of all the previous steps
   - id: metabase_sync

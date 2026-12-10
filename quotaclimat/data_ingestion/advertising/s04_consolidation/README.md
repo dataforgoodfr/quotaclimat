@@ -17,7 +17,7 @@ step, each with its own entry point:
   `e03_split_mixed_ads` (mosaics of frames), removed.
 - `e04_split_by_period`: the occurrences of an ad more than about 2 months (`AD_PERIOD`) after its first detection
   go to a new ad, its child, not classified yet, which gets the fingerprints; the detection applies the same rule
-  to the new broadcasts (`entrypoints/ad_s04e03_e04_split.sh`, Scaleway job `ad-s04e03-e04`, see
+  to the new broadcasts (`entrypoints/ad_s04e04_split_by_period.sh`, Scaleway job `ad-s04e04-split-by-period`, see
   [e04_split_by_period/README.md](e04_split_by_period/README.md)).
 
 Their place among the advertising jobs is drawn in `docs/diagrams/advertising/`: `chaine_publicite.html` (run

@@ -63,9 +63,8 @@ Until they are classified, the occurrences moved to the children are not in the 
 poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e04_split_by_period.run
 ```
 
-Scaleway job `ad-s04e03-e04` (`.github/scaleway_jobs.yml`, run by hand; its name dates from when it also ran the
-former mosaic split of the mixed ads), entry point `entrypoints/ad_s04e03_e04_split.sh`, which runs this job only
-(`SPLIT_STEP`, if set, must be `e04`).
+Scaleway job `ad-s04e04-split-by-period` (`.github/scaleway_jobs.yml`, run by hand), entry point
+`entrypoints/ad_s04e04_split_by_period.sh`.
 
 | Variable | Default | |
 |---|---|---|

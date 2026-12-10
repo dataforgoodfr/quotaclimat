@@ -99,7 +99,7 @@ class PackedFingerprints:
     """
     Fingerprints in 3 numpy arrays, for the worker processes.
 
-    Only what the comparison reads is kept (FingerprintsCompare.is_similar and the index):
+    Only what the comparison reads is kept (FingerprintsCompare.is_similar/matching_score and the index):
     the acoustic features and the first 4 values of each pair (f1, f2, dt, t_offset), not the
     peaks. get(i) gives back a Fingerprint whose pairs are a numpy array.
     """

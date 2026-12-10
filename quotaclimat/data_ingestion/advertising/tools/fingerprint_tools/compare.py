@@ -328,11 +328,21 @@ class FingerprintsCompare:
 
         return best_count / (min(len(pairs_a), len(pairs_b)) + 1)
 
+    def matching_score(self, fp_a: Fingerprint, fp_b: Fingerprint) -> float | None:
+        """
+        Score of _score() when the two fingerprints are similar (is_similar), else None.
+
+        The detection keeps it to choose, among the known ads matching a broadcast, the
+        most similar one, without scoring the fingerprints a second time.
+        """
+        if not self._features_compatible(fp_a, fp_b):
+            return None
+        score = self._score(fp_a, fp_b)
+        return score if score >= self.similarity_threshold else None
+
     def is_similar(self, fp_a: Fingerprint, fp_b: Fingerprint) -> bool:
         """Return True if two fingerprints pass the acoustic pre-filter and the similarity threshold."""
-        if not self._features_compatible(fp_a, fp_b):
-            return False
-        return self._score(fp_a, fp_b) >= self.similarity_threshold
+        return self.matching_score(fp_a, fp_b) is not None
 
     def params(self) -> dict:
         return {

@@ -37,7 +37,7 @@ MAX_SCORE = 100
 LABEL_PRIORITY = "prioritaire"
 LABEL_CHECK = "à vérifier"
 LABEL_NO = "non"
-THRESHOLD_PRIORITY = 90
+THRESHOLD_PRIORITY = 80
 THRESHOLD_CHECK = 30
 
 # Share of the claim's words that must be found, close together, in the transcript

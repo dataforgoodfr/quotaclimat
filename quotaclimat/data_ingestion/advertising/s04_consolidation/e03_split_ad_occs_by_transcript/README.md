@@ -67,8 +67,14 @@ add files later).
 - **Groups**: average-linkage hierarchical clustering of the distinct texts (distance `100 - score`), cut at
   `SAME_MIN`. Above `MAX_CLUSTER_TEXTS` distinct texts, the most frequent ones are clustered and the others join the
   group they are closest to on average (or start a new one). Groups are named `A`, `B`... by size.
-- **Confirmed group**: at least `MIN_GROUP_OCCURRENCES` occurrences. A smaller group is not a spot of its own: its
-  occurrences are `isolee`.
+- **Confirmed group**: at least `MIN_GROUP_OCCURRENCES` occurrences, and at least `MIN_GROUP_WORDS` words in its
+  representative (most central) text. A smaller group, or a group of fragments ("bonsoir a tous", a few words of a
+  spot), is not a spot of its own: its occurrences are `isolee`.
+- **`MIN_WORDS` or `MIN_GROUP_WORDS` against the fragments**: raising `MIN_WORDS` leaves every short text out of the
+  comparison (its occurrence follows its period, and an ad with many partial transcripts becomes `non_verifiable`);
+  `MIN_GROUP_WORDS` keeps the short texts, which join the long spot they are part of (`partial_ratio` finds them in
+  it), and only stops a group made of short texts from being a spot. Both are off by default (3 words, no minimum)
+  until compared on a run.
 - **Occurrences without usable text** (`not_covered`, `empty`, too short) follow their period (channel x ISO week):
   `periode_majoritaire` when at least `MAJORITY_MIN_SHARE` of the period's usable texts are in one confirmed group,
   `periode_partagee` when the period has usable texts but no such majority (they stay on the ad), `non_verifiee`
@@ -153,6 +159,7 @@ poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e0
 | `VIDEO_SAME_MIN` | 70 | score above which the video matches a group |
 | `MIN_WORDS` | 3 | words for a text to be usable |
 | `MIN_GROUP_OCCURRENCES` | 3 | occurrences of a confirmed group |
+| `MIN_GROUP_WORDS` | 0 (none) | words of the representative text of a confirmed group |
 | `MIN_CONFIRMED_SHARE` | 0.5 | share of the usable texts in confirmed groups below which the ad is `heterogene` |
 | `MAJORITY_MIN_SHARE` | 0.8 | share of a period's usable texts making a majority |
 | `MIN_USABLE` | 3 | usable texts below which the ad is `non_verifiable` |

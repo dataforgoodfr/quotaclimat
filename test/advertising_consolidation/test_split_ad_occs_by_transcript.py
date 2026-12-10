@@ -14,21 +14,15 @@ import pytest
 from sqlalchemy.orm import Session
 
 from postgres.database_connection import connect_to_db
-from postgres.schemas.advertising.models import (
-    Ad,
-    Ad_Occurrence,
-    AdvertisingBase,
-    Occurrence_Transcript,
-)
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
-    run as job,
-)
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
-    similarity as S,
-)
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
-    transcripts as T,
-)
+from postgres.schemas.advertising.models import (Ad, Ad_Occurrence,
+                                                 AdvertisingBase,
+                                                 Occurrence_Transcript)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
+    run as job
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
+    similarity as S
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
+    transcripts as T
 
 TH = S.Thresholds()
 
@@ -183,6 +177,18 @@ def test_unknown_words_do_not_split_a_spot():
     assert [(g.label, g.nb_occurrences) for g in analysis.confirmed_groups] == [
         ("A", 6)
     ]
+
+
+def test_a_group_of_fragments_is_no_spot_with_min_group_words():
+    texts = (
+        [SPOT_A] * 4 + ["bonsoir a tous"] * 3 + ["time la facturation electronique"] * 3
+    )
+    assert analyse(texts).decision == S.MIXED
+    analysis = analyse(texts, thresholds=S.Thresholds(min_group_words=8))
+    assert analysis.decision == S.COHERENT
+    # the fragments of the spot join it, the greetings of the show are isolated
+    assert analysis.occurrences[-1] == S.OccurrenceResult("A", S.IN_GROUP)
+    assert analysis.occurrences[4].status == S.ISOLATED
 
 
 def test_heterogeneous_ad():

@@ -189,4 +189,5 @@ detect_misinformation/experiments/finetuning/**/models/
 # local outputs of the label_misinformation job and its tests
 detect_misinformation/jobs/label_misinformation/app/s3/json/
 detect_misinformation/jobs/label_misinformation/app/s3/parquet/*/
-split_mixed_ads_reports/
+split_ad_occs_by_transcript_reports/
+.cache/split_ads_export/

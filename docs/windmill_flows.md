@@ -171,10 +171,12 @@ It uses the same key as the `barometre` flows (`f/secrets/SCW_ACCESS`/`SCW_SECRE
 `quotaclimat/data_ingestion/advertising/s04_consolidation/e03_split_ad_occs_by_transcript/run.py` (see its
 README): it stores the transcript of each ad occurrence, read from the bucket `mediatree`, in
 `advertising.occurrence_transcript`, groups the occurrences of each ad by their texts and writes a CSV report to the
-bucket `advertising-detection` (`split_ad_occs_by_transcript/<run id>/`). Analysis only: nothing is split yet.
+bucket `advertising-detection` (`split_ad_occs_by_transcript/<run id>/`). With `split` in `steps`, it plans the
+split of the mixed ads, written only with `apply` (`SPLIT_APPLY`): new ads with a video cut by ffmpeg, hence the
+image `quotaclimat_with_media_tools`. Run `s03_classification` after a split written for real.
 
 The inputs become the job's environment variables (`start_date` → `SPLIT_START_DATE`, `ad_ids` → `AD_IDS`...).
-`image` (default `quotaclimat_base:latest` of the production registry) can name a branch image of the dev registry;
+`image` (default `quotaclimat_with_media_tools:latest` of the production registry) can name a branch image of the dev registry;
 the registry logged into is taken from the image (its first two path segments), with the key `f/secrets/SCW_SECRET`.
 Like every entrypoint, `entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh` applies the Alembic migrations
 (`alembic upgrade head`) before the job: a branch image applies its own migrations to the production database, so

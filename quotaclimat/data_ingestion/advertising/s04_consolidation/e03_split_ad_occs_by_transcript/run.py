@@ -5,8 +5,12 @@
    and stored in advertising.occurrence_transcript (transcripts.py).
 2. Analysis (STEPS contains "analyse"): for each ad with at least MIN_OCCURRENCES broadcasts in the window, the most
    broadcast first, every pair of its transcripts is scored, the transcripts are grouped, the groups compared with
-   the speech-to-text of the ad's video, and the ad gets a decision (similarity.py). Nothing is changed: a CSV
-   report is uploaded to the advertising bucket. See README.md.
+   the speech-to-text of the ad's video, and the ad gets a decision (similarity.py). A CSV report is uploaded to
+   the advertising bucket.
+3. Split (STEPS contains "split", which implies the analysis): each ad decided melangee or video_incoherente gets
+   a plan (split.py): the group of its video stays on it, every other confirmed group goes to a new ad, with a
+   video cut from one of its broadcasts and its fingerprints. Without SPLIT_APPLY=true, only simulated (which
+   broadcast the video would be cut from); with it, written, one transaction per ad. See README.md.
 
 Run: poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript.run
 """
@@ -16,18 +20,38 @@ import logging
 import os
 import time
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from postgres.database_connection import connect_to_db, get_db_session
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
-    similarity as S
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
-    transcripts as T
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    similarity as S,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    split as P,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    transcripts as T,
+)
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript.report import (
-    Report, short, upload)
+    Report,
+    short,
+    upload,
+)
 from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript.selection import (
-    AdInfo, Broadcast, Candidate, Selection, Window, ads_info, broadcasts_of,
-    candidates)
+    AdInfo,
+    Broadcast,
+    Candidate,
+    Selection,
+    Window,
+    ads_info,
+    broadcasts_of,
+    candidates,
+)
+from quotaclimat.data_ingestion.advertising.s05_enrichment.e02_screenshots.run import (
+    upsert_results,
+)
+from quotaclimat.data_ingestion.advertising.tools.ad_split_export import export_new_ad
 from quotaclimat.utils.logger import getLogger
 
 logger = logging.getLogger(__name__)
@@ -44,6 +68,17 @@ DECISION_ORDER = [
 ]
 # Unconfirmed groups written in groupes.csv for an ad, the biggest first
 MAX_UNCONFIRMED_GROUPS = 20
+STEPS = {"extract", "analyse", "split"}
+
+# What the split did to an ad (pubs.csv, action)
+SPLIT_DONE = "decoupee"
+SPLIT_SIMULATED = "simulation"
+SPLIT_NO_VIDEO = "aucune_video"  # no new ad could get a video: nothing changed
+SPLIT_SKIPPED = "ignoree"  # more new ads than MAX_NEW_ADS_PER_AD: to check by hand
+SPLIT_ERROR = "erreur"
+# What the split did to a broadcast (occurrences.csv, action), besides the reasons it stays (split.py)
+OCC_MOVED = "deplacee"
+OCC_TO_MOVE = "a_deplacer"
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -68,20 +103,23 @@ def _env_date(name: str, default: str | None) -> datetime | None:
 
 class Config:
     def __init__(self):
-        if _env_bool("SPLIT_APPLY", False):
-            raise ValueError(
-                "SPLIT_APPLY: the split is not written yet, this job only reports (README.md)"
-            )
         self.steps = {
             s.strip()
             for s in (os.environ.get("STEPS") or "extract,analyse").split(",")
             if s.strip()
         }
-        unknown = self.steps - {"extract", "analyse"}
+        unknown = self.steps - STEPS
         if unknown:
             raise ValueError(
-                f"STEPS: unknown {sorted(unknown)}, extract and/or analyse expected"
+                f"STEPS: unknown {sorted(unknown)}, among {sorted(STEPS)} expected"
             )
+        if "split" in self.steps:
+            # the split acts on the decisions of the analysis
+            self.steps.add("analyse")
+        self.apply = _env_bool("SPLIT_APPLY", False)
+        if self.apply and "split" not in self.steps:
+            raise ValueError("SPLIT_APPLY=true needs the step split in STEPS")
+        self.max_new_ads_per_ad = _env_int("MAX_NEW_ADS_PER_AD", 5)
         self.selection = Selection(
             window=Window(
                 start=_env_date("SPLIT_START_DATE", "2026-01-01"),
@@ -143,6 +181,8 @@ class Config:
             "sources": ",".join(self.sources),
             "margin_ms": self.margin_ms,
             "retry_not_covered": self.retry_not_covered,
+            "apply": self.apply,
+            "max_new_ads_per_ad": self.max_new_ads_per_ad,
             **self.thresholds.as_dict(),
         }
 
@@ -157,7 +197,9 @@ def report_ad(
     ad: AdInfo,
     broadcasts: list[Broadcast],
     analysis: S.AdAnalysis,
+    outcome: "SplitOutcome | None" = None,
 ) -> None:
+    outcome = outcome or SplitOutcome()
     confirmed = analysis.confirmed_groups
     main = analysis.main_group
     second = confirmed[1] if len(confirmed) > 1 else None
@@ -196,6 +238,9 @@ def report_ad(
             "texte_video": short(ad.transcript),
             "texte_groupe_principal": short(main.representative if main else None),
             "texte_groupe_2": short(second.representative if second else None),
+            "action": outcome.action,
+            "nb_nouvelles_pubs": outcome.nb_new_ads,
+            "message": outcome.message,
         }
     )
     if analysis.decision in (S.COHERENT, S.NOT_VERIFIABLE):
@@ -232,6 +277,9 @@ def report_ad(
             }
         )
     for broadcast, result in zip(broadcasts, analysis.occurrences):
+        action, new_ad, new_occurrence = outcome.occurrences.get(
+            broadcast.id, (None, None, None)
+        )
         report.occurrences.append(
             {
                 "ad_id": ad.id,
@@ -243,9 +291,128 @@ def report_ad(
                 "statut_texte": broadcast.status or "non_extrait",
                 "groupe": result.group,
                 "statut": result.status,
+                "action": action,
+                "nouvelle_pub": new_ad,
+                "nouvelle_occurrence": new_occurrence,
                 "texte": short(broadcast.transcript),
             }
         )
+
+
+@dataclass
+class SplitOutcome:
+    action: str | None = None
+    nb_new_ads: int = 0
+    message: str | None = None
+    # broadcast id -> (action, new ad id, new occurrence id)
+    occurrences: dict[str, tuple[str, str | None, str | None]] = field(
+        default_factory=dict
+    )
+
+
+def split_ad(
+    session,
+    report: Report,
+    ad: AdInfo,
+    broadcasts: list[Broadcast],
+    analysis: S.AdAnalysis,
+    config: Config,
+) -> SplitOutcome | None:
+    """Plan of the split of the ad, None when its decision is not one to split. Without SPLIT_APPLY, only finds
+    the broadcast each video would be cut from; with it, exports the videos and writes the split (committed)."""
+    plan = P.build_plan(ad.id, broadcasts, analysis)
+    if plan is None:
+        return None
+    outcome = SplitOutcome(nb_new_ads=len(plan.new_ads))
+    if not plan.new_ads:
+        outcome.action = SPLIT_NO_VIDEO
+        outcome.message = "aucun groupe avec texte à déplacer"
+        return outcome
+    if config.max_new_ads_per_ad and len(plan.new_ads) > config.max_new_ads_per_ad:
+        outcome.action = SPLIT_SKIPPED
+        outcome.message = (
+            f"{len(plan.new_ads)} nouvelles pubs prévues, plus que MAX_NEW_ADS_PER_AD "
+            f"({config.max_new_ads_per_ad}) : à vérifier à la main"
+        )
+        return outcome
+
+    exports = {
+        new_ad.id: export_new_ad(
+            new_ad.id,
+            new_ad.video_candidates,
+            ad.duration_sec,
+            dry_run=not config.apply,
+        )
+        for new_ad in plan.new_ads
+    }
+
+    applied = None
+    if config.apply:
+        try:
+            applied = P.apply_plan(session, plan, exports, report.run_id)
+            if applied.error:
+                session.rollback()
+            else:
+                # the mosaics of the new ads in the same transaction: a stopped job leaves all or nothing
+                upsert_results(
+                    session,
+                    [e.screenshot for e in exports.values() if e and e.screenshot],
+                )
+                session.commit()
+        except Exception as e:
+            session.rollback()
+            logger.exception(f"Split of the ad {ad.id} failed")
+            applied = P.Applied(error=repr(e)[:500])
+
+    left = applied.left if applied and not applied.error else plan.left
+    for broadcast_id, reason in left.items():
+        outcome.occurrences[broadcast_id] = (reason, None, None)
+    for new_ad in plan.new_ads:
+        export = exports.get(new_ad.id)
+        has_video = export is not None and (not config.apply or export.chunks)
+        if applied is None:
+            status = SPLIT_SIMULATED if has_video else P.LEFT_NO_VIDEO
+            for o in new_ad.occurrences:
+                outcome.occurrences[o.id] = (
+                    (OCC_TO_MOVE, new_ad.id, None)
+                    if has_video
+                    else (P.LEFT_NO_VIDEO, None, None)
+                )
+        elif applied.error:
+            status = SPLIT_ERROR
+        else:
+            moved = applied.moved.get(new_ad.id, {})
+            status = "creee" if moved else P.LEFT_NO_VIDEO
+            for old_id, new_id in moved.items():
+                outcome.occurrences[old_id] = (OCC_MOVED, new_ad.id, new_id)
+        report.new_ads.append(
+            {
+                "ancienne_pub": ad.id,
+                "decision": analysis.decision,
+                "groupe": new_ad.group,
+                "nouvelle_pub": new_ad.id,
+                "statut": status,
+                "nb_occurrences": len(new_ad.occurrences),
+                "occurrence_video": export.occurrence.id if export else None,
+                "chaine_video": export.occurrence.channel_name if export else None,
+                "date_video_utc": _iso(export.occurrence.occurrence_date)
+                if export
+                else None,
+                "nb_empreintes": export.nb_fingerprints if export else None,
+                "texte_representatif": short(new_ad.representative),
+            }
+        )
+
+    if applied is None:
+        has_any = any(exports.values())
+        outcome.action = SPLIT_SIMULATED if has_any else SPLIT_NO_VIDEO
+    elif applied.error:
+        outcome.action = SPLIT_ERROR
+        outcome.message = applied.error
+    else:
+        outcome.action = SPLIT_DONE if applied.moved else SPLIT_NO_VIDEO
+        outcome.nb_new_ads = len(applied.moved)
+    return outcome
 
 
 def analyse_batch(
@@ -266,8 +433,13 @@ def analyse_batch(
             ad.transcript,
             config.thresholds,
         )
-        report_ad(report, candidate, ad, broadcasts, analysis)
+        outcome = None
+        if "split" in config.steps:
+            outcome = split_ad(session, report, ad, broadcasts, analysis, config)
+        report_ad(report, candidate, ad, broadcasts, analysis, outcome)
         decisions[analysis.decision] += 1
+        if outcome and outcome.action:
+            decisions[f"action:{outcome.action}"] += 1
     return decisions
 
 
@@ -282,8 +454,9 @@ def _save_report(report: Report, config: Config) -> str:
     if not config.bucket:
         logger.warning(f"ADVERTISING_BUCKET_NAME unset: report only in {directory}")
         return directory
-    from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree import \
-        get_s3_filesystem
+    from quotaclimat.data_ingestion.advertising.tools.mediatree.bucket_mediatree import (
+        get_s3_filesystem,
+    )
 
     return upload(
         get_s3_filesystem(), paths, config.bucket, config.report_prefix, report.run_id
@@ -293,7 +466,9 @@ def _save_report(report: Report, config: Config) -> str:
 def run(config: Config, engine=None) -> dict:
     started = time.monotonic()
     engine = engine or connect_to_db()
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + (
+        "_apply" if config.apply else ""
+    )
     report = Report(run_id, parameters=config.as_dict())
     result: dict = {"run_id": run_id, "parametres": config.as_dict()}
 
@@ -333,7 +508,15 @@ def run(config: Config, engine=None) -> dict:
                 done += len(batch)
                 logger.info(f"{done}/{len(ads)} ad(s) analysed: {dict(decisions)}")
         result["nb_pubs"] = done
-        result["decisions"] = dict(decisions)
+        result["decisions"] = {
+            k: v for k, v in decisions.items() if not k.startswith("action:")
+        }
+        if "split" in config.steps:
+            result["actions"] = {
+                k.removeprefix("action:"): v
+                for k, v in decisions.items()
+                if k.startswith("action:")
+            }
         result["rapport"] = _save_report(report, config)
         logger.info(f"Report: {result['rapport']}")
     return result

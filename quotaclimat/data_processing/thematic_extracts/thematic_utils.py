@@ -65,34 +65,44 @@ def normalize_sql(col: str) -> str:
                     )"""
 
 
-def expressions_pattern(expressions: list[str]) -> str:
-    """Regex (python and duckdb) matching any of the expressions, normalized, as whole expressions.
-    Special characters are escaped ("c.o.p" must not match "cxoxp") and the longest expressions
-    come first: with alternation, the regex keeps the first alternative that matches, so "crue"
-    listed before "crue centennale" would hide the longer expression."""
+def terms_to_regex(expressions: list[str]) -> str:
+    """Turns the terms of a yaml list into a regex."""
     normalized = {normalize_text(e) for e in expressions}
+    # special characters of regex searched as is: "c.o.p" must not match "cxoxp"
     escaped = [re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", e) for e in normalized]
+    # longest first: the regex keeps the first term that matches, "crue" would hide "crue centennale"
     escaped = sorted(escaped, key=lambda e: (-len(e), e))
     return r"(?i)\b(?:" + "|".join(escaped) + r")\b"
 
 
 ### EXCLUSIONS ###
-# An exclusion expression (e.g. "cessez le feu") is replaced by MASK in the normalized text before
+# An exclusion expression (e.g. "cessez le feu") is replaced by " # " in the normalized text before
 # searching the keywords again: a chunk or an article whose keywords only appear inside exclusions is dropped.
-# MASK is not a space: no keyword can be formed by the words around the removed expression.
-MASK = " # "
+# " # " is not a space: no keyword can be formed by the words around the removed expression.
 
 
 def mask_exclusions(text_normalized: str | None, exclusions_regex: str) -> str | None:
-    """Replaces every exclusion of a normalized text by MASK (None stays None)."""
+    """Replaces every exclusion of a normalized text by " # " (None stays None)."""
     if text_normalized is None:
         return None
-    return re.sub(exclusions_regex, MASK, text_normalized)
+    return re.sub(exclusions_regex, " # ", text_normalized)
 
 
-def mask_exclusions_sql(col: str, exclusions_regex: str) -> str:
-    """Duckdb expression replacing every exclusion of a normalized text column by MASK."""
-    return f"regexp_replace({col}, '{exclusions_regex}', '{MASK}', 'g')"
+def has_keyword_outside_exclusions(text: str | None, keywords_regex: str, exclusions_regex: str | None) -> bool:
+    """Keep or not: True if a keyword is still found once the exclusions are masked in the normalized text.
+    A text without any exclusion is kept as is (a chunk of public.keywords can be found by another form
+    of the keyword, e.g. "crues" for "crue")."""
+    text = normalize_text(text)
+    if text is None or not exclusions_regex or not re.search(exclusions_regex, text):
+        return True
+    return bool(re.search(keywords_regex, mask_exclusions(text, exclusions_regex)))
+
+
+def keywords_found(text_normalized: str, keywords_regex: str, exclusions_regex: str | None) -> str:
+    """Distinct keywords found outside the exclusions, sorted, separated by ','."""
+    if exclusions_regex:
+        text_normalized = mask_exclusions(text_normalized, exclusions_regex)
+    return ",".join(sorted(set(re.findall(keywords_regex, text_normalized))))
 
 
 ### YAML CONFIG ###
@@ -125,36 +135,11 @@ def get_core_terms(yml_file: str, thematic: str, language: str) -> list[str]:
 
 ### EXCLUSIONS ###
 def get_exclusions(yml_file: str, thematic: str, language: str) -> list[str]:
-    """Returns the exclusion expressions of a thematic, as declared under
-    [thematic]["keywords"][language]["exclusions"] (shared by audiovisuel and presse).
-    The key is optional: no key or an empty list gives [] (nothing excluded).
-
-    Raises if an exclusion is not a non-empty string, or if it is equal to a keyword of the
-    language ("core_terms") after normalization (every occurrence of that keyword would be masked)."""
+    """Returns [thematic]["keywords"][language]["exclusions"], optional: [] without it."""
     with open(yml_file, "r", encoding="utf-8") as f:
-        kw = yaml.safe_load(f)
-
-    if kw is None:
-        raise ValueError(f"Empty file : {yml_file}")
-    if thematic not in kw:
-        raise KeyError(
-            f"Missing theme '{thematic}' {yml_file}. "
-            f"Available keys : {list(kw.keys())}"
-        )
-    by_language = (kw[thematic].get("keywords") or {}).get(language) or {}
-    exclusions = by_language.get("exclusions") or []
-    if not isinstance(exclusions, list):
-        raise ValueError(f"Exclusions of '{thematic}' / '{language}' must be a list")
-    for e in exclusions:
-        if not isinstance(e, str) or not e.strip():
-            raise ValueError(f"Invalid exclusion {e!r} in '{thematic}' / '{language}': non-empty text expected")
-
-    keywords = {normalize_text(k) for k in (by_language.get("core_terms") or [])}
-    equal_to_keyword = sorted(e for e in exclusions if normalize_text(e) in keywords)
-    if equal_to_keyword:
-        raise ValueError(
-            f"Exclusions of '{thematic}' / '{language}' equal to a keyword: {equal_to_keyword}"
-        )
+        exclusions = yaml.safe_load(f)[thematic]["keywords"][language].get("exclusions") or []
+    if not isinstance(exclusions, list) or not all(isinstance(e, str) for e in exclusions):
+        raise ValueError(f"Exclusions of '{thematic}' / '{language}' must be a list of terms")
     return exclusions
 
 

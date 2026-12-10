@@ -7,18 +7,17 @@ step, each with its own entry point:
   (`entrypoints/ad_s04e01_merge_split_ads.sh`).
 - `e02_manual_corrections`: corrections listed by humans in a Google Sheet, for instance after a check of the
   screenshots (`entrypoints/ad_s04e02_manual_corrections.sh`).
-- `e03_split_mixed_ads`: split of the ads whose occurrences are several different spots, or whose saved video is
-  another spot, told apart by the mosaics of representatives of each channel and week; each spot gets a new ad,
-  not classified yet, with its own video and fingerprints, the old ad keeps what was not moved
-  (`entrypoints/ad_s04e03_e04_split.sh` with `SPLIT_STEP=e03`, see [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md)).
-- `e03_split_ad_occs_by_transcript`: finds the same mixed ads from what is said during each broadcast (mediatree's
-  transcripts, stored per broadcast in `advertising.occurrence_transcript`), grouped by the proximity of their texts;
-  meant to replace `e03_split_mixed_ads`, analysis only for now (CSV report in the advertising bucket, nothing split;
-  Windmill flow `f/advertising/s04_e03_split_ad_occs_by_transcript`, see
-  [e03_split_ad_occs_by_transcript/README.md](e03_split_ad_occs_by_transcript/README.md)).
+- `e03_split_ad_occs_by_transcript`: split of the ads whose occurrences are several different spots, or whose saved
+  video is another spot, told apart by what is said during each broadcast (mediatree's transcripts, stored per
+  broadcast in `advertising.occurrence_transcript`), grouped by the proximity of their texts. The group of the
+  video stays on the ad with its classification, every other spot gets a new ad, not classified yet, with its own
+  video and fingerprints; the old ad is taken out of the detection. Simulated unless `SPLIT_APPLY=true`, CSV report
+  in the advertising bucket (Windmill flow `f/advertising/s04_e03_split_ad_occs_by_transcript`, see
+  [e03_split_ad_occs_by_transcript/README.md](e03_split_ad_occs_by_transcript/README.md)). It replaces the former
+  `e03_split_mixed_ads` (mosaics of frames), removed.
 - `e04_split_by_period`: the occurrences of an ad more than about 2 months (`AD_PERIOD`) after its first detection
   go to a new ad, its child, not classified yet, which gets the fingerprints; the detection applies the same rule
-  to the new broadcasts (`entrypoints/ad_s04e03_e04_split.sh` with `SPLIT_STEP=e04`, see
+  to the new broadcasts (`entrypoints/ad_s04e03_e04_split.sh`, Scaleway job `ad-s04e03-e04`, see
   [e04_split_by_period/README.md](e04_split_by_period/README.md)).
 
 Their place among the advertising jobs is drawn in `docs/diagrams/advertising/`: `chaine_publicite.html` (run
@@ -342,18 +341,13 @@ of each piece, so a piece holding fingerprints copied by a fusion gives only one
 | `POSTGRES_*` | | database |
 | `BUCKET`, `BUCKET_SECRET`, `ADVERTISING_BUCKET_NAME`, `MEDIATREE_BUCKET_NAME` | | buckets of the videos (new ads) |
 
-## e03_split_mixed_ads
-
-See [e03_split_mixed_ads/README.md](e03_split_mixed_ads/README.md). Unlike a `fusion`, the old ad is not soft
-deleted: it keeps its classification and the occurrences that were not moved, and `prediction` lists the new ads
-in a `split_mixed_ad` entry. Like a reverted merge, it loses its fingerprints (`chunks = []`, saved in that entry):
-the detection no longer matches broadcasts to it. Only the occurrences of a group too small to be a spot are soft deleted.
-
 ## e03_split_ad_occs_by_transcript
 
 See [e03_split_ad_occs_by_transcript/README.md](e03_split_ad_occs_by_transcript/README.md). It reads only the
-`mediatree` bucket (never mediatree's API) and writes only `advertising.occurrence_transcript` and its report: no ad
-or occurrence is changed yet.
+`mediatree` bucket (never mediatree's API). Unlike a `fusion`, a split ad is not soft deleted: it keeps its
+classification and the occurrences that were not moved, and `prediction` lists the new ads in a `split_mixed_ad`
+entry. Like a reverted merge, it loses its fingerprints (`chunks = []`, saved in that entry): the detection no longer
+matches broadcasts to it. No occurrence is soft deleted, except the moved ones (replaced on their new ad).
 
 ## duplicate_ads (exploration)
 

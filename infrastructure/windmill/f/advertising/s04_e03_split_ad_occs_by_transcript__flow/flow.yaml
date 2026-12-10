@@ -5,11 +5,15 @@ description: |-
   parquet) between the start and the end of each occurrence are stored in
   advertising.occurrence_transcript (step extract), then the occurrences of
   each ad are grouped by the proximity of their texts and compared with the
-  text of the ad's video (step analyse). Analysis only for now: nothing is
-  split, the decisions (coherente, melangee, video_incoherente, heterogene,
-  non_verifiable) are written as CSV files to the advertising bucket
-  (split_ad_occs_by_transcript/<run id>/). The split itself comes later and
-  replaces the mosaic job e03_split_mixed_ads.
+  text of the ad's video (step analyse). The decisions (coherente, melangee,
+  video_incoherente, heterogene, non_verifiable) are written as CSV files to
+  the advertising bucket (split_ad_occs_by_transcript/<run id>/). The step
+  split plans the split of the melangee and video_incoherente ads (the group
+  of the video stays on the ad, every other spot goes to a new ad with a video
+  cut by ffmpeg and its fingerprints, the ad is taken out of the detection);
+  it is written only with apply, otherwise simulated. Run s03_classification
+  after a split written for real. It replaces the former mosaic job
+  e03_split_mixed_ads.
   Code: quotaclimat/data_ingestion/advertising/s04_consolidation/e03_split_ad_occs_by_transcript/
   (README there). The entrypoint (entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh)
   applies the Alembic migrations first, like every entrypoint: a branch image
@@ -50,14 +54,16 @@ value:
                 "VIDEO_SAME_MIN": String(flow_input.video_same_min ?? 70),
                 "MIN_GROUP_OCCURRENCES": String(flow_input.min_group_occurrences ?? 3),
                 "MIN_WORDS": String(flow_input.min_words ?? 8),
+                "SPLIT_APPLY": String(flow_input.apply ?? false),
+                "MAX_NEW_ADS_PER_AD": String(flow_input.max_new_ads_per_ad ?? 5),
                 "MAX_RUN_DURATION_MIN": "330"
               })
           image:
             type: javascript
-            expr: (flow_input.image ?? "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest")
+            expr: (flow_input.image ?? "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_with_media_tools:latest")
           registry:
             type: javascript
-            expr: (flow_input.image ?? "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest").split("/").slice(0, 2).join("/")
+            expr: (flow_input.image ?? "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_with_media_tools:latest").split("/").slice(0, 2).join("/")
           registry_password_secret:
             type: static
             value: f/secrets/SCW_SECRET
@@ -94,13 +100,16 @@ schema:
     - video_same_min
     - min_group_occurrences
     - min_words
+    - apply
+    - max_new_ads_per_ad
     - image
   properties:
     steps:
       type: string
       description: Comma-separated steps. extract stores the missing transcripts of
         the occurrences of the window (already stored ones are skipped), analyse
-        groups them and writes the report.
+        groups them and writes the report, split (implies analyse) plans the
+        split of the mixed ads, written only with apply.
       default: extract,analyse
     start_date:
       type: string
@@ -161,11 +170,20 @@ schema:
       description: Words for the transcript of an occurrence to be used. A shorter one follows the majority of its
         week; under 8, fragments repeated on a few broadcasts make groups of their own.
       default: 8
+    apply:
+      type: boolean
+      description: Writes the split (needs split in steps). Otherwise the split is
+        only simulated in the report. Try it first on a few ads (ad_ids).
+      default: false
+    max_new_ads_per_ad:
+      type: integer
+      description: An ad with more planned new ads is left alone, to check by hand.
+      default: 5
     image:
       type: string
       description: Image to run. Default, the image built on main; a branch image of
-        the dev registry (quotaclimat_base:<branch>) to try a change before it is
+        the dev registry (quotaclimat_with_media_tools:<branch>) to try a change before it is
         merged. Its migrations are applied to the production database at start,
         so only a branch whose migrations are ready for main.
-      default: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
+      default: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_with_media_tools:latest
   required: []

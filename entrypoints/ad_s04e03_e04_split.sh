@@ -6,29 +6,20 @@ set -e
 echo "Running migrations with alembic if exists"
 poetry run alembic upgrade head
 
-# One Scaleway job (ad-s04e03-e04) for both splits, which share their variables (buckets, database):
-# SPLIT_STEP=e03 (default) for the split of the mixed ads, e04 for the split of the ads by period
-case "${SPLIT_STEP:-e03}" in
-  e03)
-    name="split of the mixed ads"
-    module=quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.run
-    ;;
-  e04)
-    name="split of the ads by period"
-    module=quotaclimat.data_ingestion.advertising.s04_consolidation.e04_split_by_period.run
-    ;;
-  *)
-    echo "Unknown SPLIT_STEP '${SPLIT_STEP}': e03 or e04"
-    exit 1
-    ;;
-esac
+# Scaleway job ad-s04e03-e04 (name kept until it is renamed in Scaleway): split of the ads by period (e04).
+# The split of the mixed ads (e03) is now done from the transcripts, by the Windmill flow
+# f/advertising/s04_e03_split_ad_occs_by_transcript (entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh).
+if [ "${SPLIT_STEP:-e04}" != "e04" ]; then
+  echo "SPLIT_STEP=${SPLIT_STEP}: only e04 is run here; the mixed ads are split by entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh"
+  exit 1
+fi
 
 echo "============================================"
-echo "Starting the ${name} (SPLIT_STEP=${SPLIT_STEP:-e03}, SPLIT_APPLY=${SPLIT_APPLY:-false})"
+echo "Starting the split of the ads by period (SPLIT_APPLY=${SPLIT_APPLY:-false})"
 echo "============================================"
 
-python -m "$module"
+python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e04_split_by_period.run
 
 echo "============================================"
-echo "The ${name} is complete"
+echo "The split of the ads by period is complete"
 echo "============================================"

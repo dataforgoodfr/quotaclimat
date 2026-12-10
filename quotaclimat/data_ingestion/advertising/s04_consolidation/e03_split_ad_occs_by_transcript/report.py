@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 ADS_FILE = "pubs.csv"
 GROUPS_FILE = "groupes.csv"
 OCCURRENCES_FILE = "occurrences.csv"
+NEW_ADS_FILE = "nouvelles_pubs.csv"
 PARAMETERS_FILE = "parametres.csv"
 
 ADS_COLUMNS = [
@@ -35,6 +36,9 @@ ADS_COLUMNS = [
     "texte_video",
     "texte_groupe_principal",
     "texte_groupe_2",
+    "action",
+    "nb_nouvelles_pubs",
+    "message",
 ]
 GROUPS_COLUMNS = [
     "ad_id",
@@ -60,7 +64,23 @@ OCCURRENCES_COLUMNS = [
     "statut_texte",
     "groupe",
     "statut",
+    "action",
+    "nouvelle_pub",
+    "nouvelle_occurrence",
     "texte",
+]
+NEW_ADS_COLUMNS = [
+    "ancienne_pub",
+    "decision",
+    "groupe",
+    "nouvelle_pub",
+    "statut",
+    "nb_occurrences",
+    "occurrence_video",
+    "chaine_video",
+    "date_video_utc",
+    "nb_empreintes",
+    "texte_representatif",
 ]
 
 # Longest text written in a cell
@@ -73,6 +93,7 @@ class Report:
     ads: list[dict] = field(default_factory=list)
     groups: list[dict] = field(default_factory=list)
     occurrences: list[dict] = field(default_factory=list)
+    new_ads: list[dict] = field(default_factory=list)
     parameters: dict = field(default_factory=dict)
 
     def files(self) -> dict[str, tuple[list[str], list[dict]]]:
@@ -80,6 +101,7 @@ class Report:
             ADS_FILE: (ADS_COLUMNS, self.ads),
             GROUPS_FILE: (GROUPS_COLUMNS, self.groups),
             OCCURRENCES_FILE: (OCCURRENCES_COLUMNS, self.occurrences),
+            NEW_ADS_FILE: (NEW_ADS_COLUMNS, self.new_ads),
             PARAMETERS_FILE: (
                 ["parametre", "valeur"],
                 [{"parametre": k, "valeur": v} for k, v in self.parameters.items()],

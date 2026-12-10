@@ -18,7 +18,7 @@ syntax: ## Check the playbook syntax
 check: ## Dry run against the server
 	$(LOAD_ENV); cd ansible; mise exec -- ansible-playbook playbook.yml --check --diff $(if $(tags),--tags $(tags),)
 
-ansible: ## Deploy Postgres and Metabase (make tags=metabase ansible for one role)
+ansible: ## Deploy Postgres, Metabase and the reverse proxy (make tags=metabase ansible for one role)
 	$(LOAD_ENV); cd ansible; mise exec -- ansible-playbook playbook.yml $(if $(tags),--tags $(tags),)
 
 migrate: ## Apply the alembic migrations of the repo to the barometre database

@@ -2,7 +2,7 @@
 
 Standalone deployment of **PostgreSQL + Metabase** on a separate, already provisioned Ubuntu server, with Ansible. It follows `infrastructure/ansible` (same `common` role, copied so that corlab stays independent) and applies the repo's `alembic/` migrations to a `barometre` database.
 
-No Terragrunt/OpenTofu: the server already exists. There is **no reverse proxy** here: Metabase is published on its standard port, and a proxy on a separate machine can be added later (see below).
+No Terragrunt/OpenTofu: the server already exists. Metabase is served at `https://metabase.ondes-durables.fr` through a front proxy on a separate machine (`192.168.0.44`, not managed here), which forwards to a local nginx reverse proxy on port 443.
 
 ## What runs where
 
@@ -10,17 +10,19 @@ No Terragrunt/OpenTofu: the server already exists. There is **no reverse proxy**
 |---|---|---|
 | PostgreSQL 15 | `/opt/services/postgres` | Docker network `corlab-internal` (Metabase connects to `postgres:5432`); published on all interfaces on the standard port `5432`, for external services. Databases: `barometre` (data) and `metabase` (Metabase application DB, own role) |
 | Metabase | `/opt/services/metabase` | Published on all interfaces on the standard port `3000` (plain HTTP); application DB in `metabase` |
+| Reverse proxy (nginx) | `/opt/services/reverse-proxy` | Published on `443` (HTTPS, self-signed certificate); forwards `metabase.ondes-durables.fr` to `metabase:3000`, answers 404 to any other host |
 | Migrations | `/opt/services/migrations` | One-shot image built on the server, runs `alembic upgrade head` on `barometre` |
 
-Open ports (UFW, and the upstream firewall must match): `CORLAB_SSH_PORT` (2251, admin), 5432 (Postgres, external services) and 3000 (Metabase).
+Open ports (UFW, and the upstream firewall must match): `CORLAB_SSH_PORT` (2251, admin), 443 (reverse proxy), 5432 (Postgres, external services) and 3000 (Metabase, direct).
 
 ```
-INTERNET ── 3000 ─▶ Metabase ──(corlab-internal)──▶ PostgreSQL :5432
+INTERNET ─▶ front proxy ── 443 ─▶ nginx ─▶ Metabase
+         ── 3000 ─▶ Metabase ──(corlab-internal)──▶ PostgreSQL :5432
          ── 5432 ───────────────────────────────────▶ PostgreSQL :5432
          ── 2251 ─▶ sshd (Ansible, make psql)
 ```
 
-**Exposure**: Postgres and Metabase are published on all interfaces, with no IP filtering in this repo (Docker publishes ports around UFW, so UFW would not filter them anyway). Access control is the job of the network firewall in front of the server, which also handles the redirection from the separate reverse proxy machine. Use a strong `CORLAB_PG_PASSWORD` and enable `ssl=on` with `hostssl` rules in `pg_hba.conf` (not configured yet): the protocol is plaintext by default, and Metabase is plain HTTP until a proxy terminates TLS.
+**Exposure**: Postgres, Metabase and the reverse proxy are published on all interfaces, with no IP filtering in this repo (Docker publishes ports around UFW, so UFW would not filter them anyway). Access control is the job of the network firewall in front of the server, which also handles the redirection from the front proxy machine. Use a strong `CORLAB_PG_PASSWORD` and enable `ssl=on` with `hostssl` rules in `pg_hba.conf` (not configured yet): the protocol is plaintext by default, and port 3000 is plain HTTP.
 
 ## First-time deployment
 
@@ -55,7 +57,7 @@ CORLAB_BECOME_PASSWORD=          # sudo password, optional (defaults to the SSH 
 
 ## Tags
 
-`make tags=<tag> ansible` with: `user`, `common`, `postgres`, `metabase`. The `migrations` role is tagged `never`: it only runs through `make migrate` (`--tags migrate`). Re-run it after each new migration in `alembic/versions/`.
+`make tags=<tag> ansible` with: `user`, `common`, `postgres`, `metabase`, `reverse_proxy`. The `migrations` role is tagged `never`: it only runs through `make migrate` (`--tags migrate`). Re-run it after each new migration in `alembic/versions/`.
 
 ## Migrations
 
@@ -78,5 +80,5 @@ The alembic migrations create no role. The `postgres` role creates, before the m
 - **Password SSH**: Ansible connects with `CORLAB_SSH_PASSWORD` (public-key auth is disabled in the inventory), which requires `sshpass` on your machine. sshd is not configured by corlab: no `sshd_config` change, no `authorized_keys` change, no sshd restart. `make tunnel`/`make psql` use plain `ssh` and prompt for the password.
 - SSH keys are not managed: Ansible does not touch `authorized_keys`, access stays as it is on the server.
 - `metabase_version` defaults to `latest` (`ansible/roles/metabase/defaults/main.yml`); pin a version before relying on it.
-- **Reverse proxy later**: it will run on a separate machine. Point it at `http://<this-server>:3000`; the network firewall handles the redirection.
+- **Reverse proxy**: the front proxy holds the public Let's Encrypt certificate and forwards `metabase.ondes-durables.fr` and `auth.ondes-durables.fr` to port 443 of this server, keeping the path, the query and the host name. It must connect in HTTPS and not verify the certificate (self-signed, nginx's default behaviour). The client IP is read from `X-Forwarded-For`, trusted only from `front_proxy_ip` (`ansible/roles/reverse_proxy/defaults/main.yml`). Deploy with `make tags=common,metabase,reverse_proxy ansible` (UFW, Metabase `MB_SITE_URL`, nginx).
 - No backups are configured. The Postgres data lives in the Docker volume `postgres_postgres-data`.

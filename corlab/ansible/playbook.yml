@@ -1,5 +1,5 @@
 ---
-- name: Provision corlab server (Postgres + Metabase)
+- name: Provision corlab server (Postgres + Metabase + reverse proxy)
   hosts: corlab
   remote_user: "{{ lookup('env', 'CORLAB_SSH_USER') | default('ubuntu', true) }}"
   become: true
@@ -17,6 +17,10 @@
     # Standard ports published on the host
     postgres_published_port: 5432
     metabase_published_port: 3000
+    reverse_proxy_published_port: 443
+
+    # Public host name of Metabase, forwarded to this server by the front proxy
+    metabase_domain: "{{ lookup('env', 'CORLAB_METABASE_DOMAIN') | default('metabase.ondes-durables.fr', true) }}"
 
     # Postgres (superuser of the instance, owner of the barometre database)
     postgres_user: "{{ lookup('env', 'CORLAB_PG_USER') }}"
@@ -58,6 +62,8 @@
       tags: [postgres]
     - role: metabase
       tags: [metabase]
+    - role: reverse_proxy
+      tags: [reverse_proxy]
     # Not part of a default run (see the role): `make migrate`
     - role: migrations
       tags: [migrate, never]

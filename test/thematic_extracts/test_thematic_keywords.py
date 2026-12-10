@@ -70,7 +70,7 @@ def _s3_df(rows):
     return pd.DataFrame([{"channel_name": c, "start": s, "plaintext": p} for c, s, p in rows])
 
 def _extract(kw, s3):
-    out, _, _ = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
+    out, _, _ = kw_utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
     return out
 
 class RunEnv:
@@ -306,7 +306,7 @@ def test_add_adjacent_plaintexts_day_counts_core_missing_from_s3(caplog):
     s3 = _s3_df([("tf1", T0, "core 10h"), ("tf1", T0 + 2 * MIN, "n"), ("m6", T0, "core m6")])
 
     with caplog.at_level(logging.WARNING):
-        out, n_mismatch, n_missing_s3 = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
+        out, n_mismatch, n_missing_s3 = kw_utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
 
     assert n_missing_s3 == {"tf1": 1}
     assert n_mismatch == {}
@@ -327,7 +327,7 @@ def test_add_adjacent_plaintexts_day_warns_if_core_and_s3_plaintext_differ(caplo
     s3 = _s3_df([("tf1", T0, "plaintext from s3")])
 
     with caplog.at_level(logging.WARNING):
-        out, n_mismatch, _ = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
+        out, n_mismatch, _ = kw_utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
 
     assert "1 plaintext mismatch" in caplog.text
     assert n_mismatch == {"tf1": 1}

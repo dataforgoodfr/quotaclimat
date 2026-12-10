@@ -159,3 +159,108 @@ def check_thematic_keywords(con: duckdb.DuckDBPyConnection, postgres_db: str, de
         logging.info(f"[CHECK] channels with missing adjacents, thematic chunks missing from S3 or plaintext mismatch:\n"
                      f"{with_missing.to_string(index=False)}")
     return report
+
+
+### ADDING ADJACENT PLAINTEXTS ###
+def _normalize_or_none(text) -> str | None:
+    """normalize_text, with None for a missing neighbour (NaN after a merge)."""
+    return utils.normalize_text(text) if isinstance(text, str) else None
+
+
+def add_adjacent_plaintexts_day(keywords_day_df: pd.DataFrame, s3_day_df: pd.DataFrame,
+                                gap: pd.Timedelta) -> tuple[pd.DataFrame, dict[str, int], dict[str, int]]:
+    """One row per thematic chunk (from the keywords table), with the normalized plaintext of the previous
+    and the next chunk of the same channel fetched from S3: the closest one within gap, None if there is none.
+    A neighbour is filled even when it is itself a thematic chunk. start_prev / start_next give the start of
+    that neighbour (NaT if none): they tell which neighbour texts are the same chunk, to count each chunk once.
+    Also returns, per channel, the number of thematic chunks whose plaintext differs from S3
+    and the number of thematic chunks missing from S3."""
+    try:
+        keys = ["channel_name", "start"]
+        # Paris time, same unit on both sides: needed to compare starts and by merge_asof
+        keywords_day_df = keywords_day_df.assign(
+            start=pd.to_datetime(keywords_day_df["start"]).dt.tz_convert("Europe/Paris").dt.as_unit("ns"))
+        s3_day_df = s3_day_df.assign(
+            start=pd.to_datetime(s3_day_df["start"]).dt.tz_convert("Europe/Paris").dt.as_unit("ns"))
+        s3 = s3_day_df[keys + ["plaintext"]].drop_duplicates(subset=keys, keep="last").sort_values("start")
+
+        # id of the keywords table is a hash of channel + start: one row per chunk
+        kw = (keywords_day_df[["id", "channel_title", "plaintext", "keywords_found", "themes"] + keys]
+              .drop_duplicates(subset="id")
+              .sort_values("start"))
+
+        # Previous / next S3 chunk of the same channel, strictly before / after, within gap (bounds included),
+        # with its plaintext and its start (merge_asof keeps only the left start: copied before the merge)
+        for side, direction in (("prev", "backward"), ("next", "forward")):
+            neighbour = pd.merge_asof(
+                kw[["id"] + keys],
+                s3.rename(columns={"plaintext": f"plaintext_{side}"}).assign(**{f"start_{side}": s3["start"]}),
+                on="start", by="channel_name", tolerance=pd.Timedelta(gap),
+                direction=direction, allow_exact_matches=False,
+            ).set_index("id")
+            kw[f"plaintext_{side}"] = kw["id"].map(neighbour[f"plaintext_{side}"])
+            kw[f"start_{side}"] = kw["id"].map(neighbour[f"start_{side}"])
+
+        # Thematic chunks should be in S3. On old days, the keywords table was filled before S3 was written,
+        # with another program window (e.g. fr3-idf JT 12h on 2024-01-07): counted per channel and logged,
+        # kept with the source table plaintext
+        check = kw.merge(s3, on=keys, how="left", suffixes=("_kw", "_s3"), indicator=True)
+        missing_s3 = check[check["_merge"] == "left_only"]
+        if len(missing_s3) == len(kw) and kw["plaintext_prev"].isna().all() and kw["plaintext_next"].isna().all():
+            raise ValueError(
+                f"No chunk in S3 found on {len(kw)} thematic chunks, nor any neighbour: "
+                f"missing channels in S3 or timezone shifting?"
+            )
+        n_missing_s3 = missing_s3["channel_name"].value_counts().to_dict()
+        if missing_s3.empty:
+            logging.info("[ADJACENT_PLAINTEXTS] 0 thematic chunk missing from S3")
+        else:
+            logging.warning(
+                f"[ADJACENT_PLAINTEXTS] {len(missing_s3)} thematic chunks missing from S3, "
+                f"source table plaintext kept. First 5:\n"
+                + "\n".join(f"{row['channel_name']} {row['start']} (source id {row['id']})"
+                            for _, row in missing_s3.head(5).iterrows())
+            )
+
+        # For the same channel and start time, source plaintext should match S3 plaintext.
+        # Mediatree can deliver two versions of the same chunk (a different 30 s segment missing in each):
+        # counted and logged, the source table plaintext is kept
+        found = check[check["_merge"] == "both"]
+        mismatch = found[found["plaintext_kw"] != found["plaintext_s3"]]
+        if mismatch.empty:
+            logging.info("[ADJACENT_PLAINTEXTS] 0 plaintext mismatch between source table and S3")
+        else:
+            examples = []
+            for _, row in mismatch.head(5).iterrows():
+                kw_text, s3_text = row["plaintext_kw"] or "", row["plaintext_s3"] or ""
+                # first character where both plaintexts differ
+                diverge = next((i for i, (a, b) in enumerate(zip(kw_text, s3_text)) if a != b),
+                               min(len(kw_text), len(s3_text)))
+                examples.append(
+                    f"{row['channel_name']} {row['start']} (source id {row['id']}): "
+                    f"diverge at char {diverge}\n"
+                    f"  source table: {kw_text[max(0, diverge - 50):diverge + 100]!r}\n"
+                    f"  S3:           {s3_text[max(0, diverge - 50):diverge + 100]!r}"
+                )
+            logging.warning(
+                f"[ADJACENT_PLAINTEXTS] {len(mismatch)} plaintext mismatch between source table and S3 "
+                f"at the same channel and start time, source table plaintext kept. First 5:\n"
+                + "\n".join(examples)
+            )
+
+        # plaintexts were only needed to compare the source with S3: only the normalized forms are ingested,
+        # like title / snippet / body of the articles
+        out = kw.assign(
+            plaintext_normalized=kw["plaintext"].map(utils.normalize_text),
+            plaintext_normalized_prev=kw["plaintext_prev"].map(_normalize_or_none),
+            plaintext_normalized_next=kw["plaintext_next"].map(_normalize_or_none),
+        )
+        cols = ["id", "channel_name", "channel_title", "start", "keywords_found", "themes",
+                "plaintext_normalized", "plaintext_normalized_prev", "plaintext_normalized_next",
+                "start_prev", "start_next"]
+        n_mismatch = mismatch["channel_name"].value_counts().to_dict()
+        return out.sort_values(keys)[cols].reset_index(drop=True), n_mismatch, n_missing_s3
+
+    except Exception as e:
+        logging.error(f"[ADJACENT_PLAINTEXTS] ERROR ADDING ADJACENT PLAINTEXTS: {e}")
+        raise e

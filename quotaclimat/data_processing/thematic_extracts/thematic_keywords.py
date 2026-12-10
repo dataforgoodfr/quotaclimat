@@ -236,7 +236,7 @@ def run() -> None:
             try:
                 # 3. Adding the plaintexts of neighbour chunks
                 logging.info("[KEYWORDS/S3] Adding previous and next chunk plaintexts to thematic chunks")
-                day_to_ingest_df, n_mismatch_day, n_missing_s3_day = utils.add_adjacent_plaintexts_day(
+                day_to_ingest_df, n_mismatch_day, n_missing_s3_day = kw_utils.add_adjacent_plaintexts_day(
                     keywords_day_df, s3_day_df, utils.GAP)
                 for channel, n in n_mismatch_day.items():
                     n_plaintext_mismatch[channel] = n_plaintext_mismatch.get(channel, 0) + n

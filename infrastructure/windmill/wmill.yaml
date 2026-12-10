@@ -7,10 +7,12 @@
 includes:
   - "f/quotaclimat/**"
   - "f/quotaclimat_dev/**"
+  - "f/advertising/**"
   - "f/corlab/**"
   - "f/rrs/**"
   - "f/rrs_dev/**"
   - "f/shared/**"
+  - "f/thematic_extracts/**"
 excludes: []
 
 # Secrets are pushed by Ansible through the API (tasks/secrets.yml), never from files: variables, resources and

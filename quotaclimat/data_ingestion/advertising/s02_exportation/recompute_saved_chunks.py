@@ -46,7 +46,11 @@ from quotaclimat.data_ingestion.advertising.s02_exportation.ad_bucket import (
     get_margin_from_detection_date,
 )
 from quotaclimat.data_ingestion.advertising.s02_exportation.run import get_s3_filesystem
-from quotaclimat.data_ingestion.advertising.tools.ad_merge import MERGE_STATUS_ACTIVE
+from quotaclimat.data_ingestion.advertising.tools.ad_merge import (
+    MERGE_STATUS_ACTIVE,
+    active_merge_sources,
+)
+from quotaclimat.data_ingestion.advertising.tools.ad_split import is_split_ad
 from quotaclimat.data_ingestion.advertising.tools.fingerprints import fingerprinter
 from quotaclimat.utils.logger import getLogger
 from quotaclimat.utils.sentry import sentry_init
@@ -115,30 +119,32 @@ def is_merged_ad():
     return exists(select(1).where(Ad_Merge.merged_ad_id == Ad.id))
 
 
-def is_source_of_active_merge():
-    """SQL condition: the ad is one of the source ads of an active merge (advertising.ad_merge)."""
-    return exists(
-        select(1).where(
-            Ad_Merge.status == MERGE_STATUS_ACTIVE,
-            Ad_Merge.source_ad_ids.any(Ad.id),
-        )
-    )
-
-
-def needs_processing(fingerprint_hash: str, clean_other_chunks: bool):
-    """SQL condition: the ad has media, is not a merged ad, and either has no chunk with this
-    hash or, with clean_other_chunks, has other chunk entries to remove."""
+def needs_processing(fingerprint_hash: str, clean_other_chunks: bool, merge_sources):
+    """SQL condition: the ad has media, is not a merged ad nor a split one, and either has no chunk with this
+    hash or, with clean_other_chunks, has other chunk entries to remove. merge_sources is active_merge_sources(),
+    outer joined on the ad by the query (see ads_needing_processing)."""
     has_hash = has_chunk_with_hash(fingerprint_hash)
     # a soft deleted ad (merged by hand into another) is no longer matched by the detection: no
     # fingerprints to compute, unless it is a source of an active merge, whose concatenated
     # fingerprints need its own ones (the merge rule wins over the soft deletion)
-    live = Ad.deleted_at.is_(None) | is_source_of_active_merge()
+    live = Ad.deleted_at.is_(None) | merge_sources.c.ad_id.is_not(None)
     if clean_other_chunks:
         # several entries of the current hash stay (fingerprints copied from an ad merged by hand)
         to_do = ~has_hash | has_chunk_with_other_hash(fingerprint_hash)
     else:
         to_do = ~has_hash
-    return live & has_media() & ~is_merged_ad() & to_do
+    # a split ad (e03_split_ad_occs_by_transcript) keeps its occurrences but is out of the detection: no fingerprints
+    return live & has_media() & ~is_merged_ad() & ~is_split_ad() & to_do
+
+
+def ads_needing_processing(query, fingerprint_hash: str, clean_other_chunks: bool):
+    """The query restricted to the ads to process (needs_processing). The sources of the active merges are
+    joined, not searched in the arrays of ad_merge for each soft deleted ad (minutes on the soft deleted ads).
+    """
+    merge_sources = active_merge_sources()
+    return query.outerjoin(merge_sources, merge_sources.c.ad_id == Ad.id).where(
+        needs_processing(fingerprint_hash, clean_other_chunks, merge_sources)
+    )
 
 
 def _live_occurrences():
@@ -180,11 +186,13 @@ def ads_to_process_query(
     own = _live_occurrences()
     through_merges = _occurrences_through_merges(own)
     priority = func.coalesce(own.c.nb, 0) + func.coalesce(through_merges.c.nb, 0)
-    return (
+    query = (
         select(Ad)
         .outerjoin(own, own.c.ad_id == Ad.id)
         .outerjoin(through_merges, through_merges.c.ad_id == Ad.id)
-        .where(needs_processing(fingerprint_hash, clean_other_chunks))
+    )
+    return (
+        ads_needing_processing(query, fingerprint_hash, clean_other_chunks)
         .order_by(priority.desc(), Ad.id)
         .limit(limit)
     )
@@ -321,9 +329,11 @@ def count_ads(session, fingerprint_hash: str, clean_other_chunks: bool) -> dict:
             )
         ),
         "to_process": session.scalar(
-            select(func.count())
-            .select_from(Ad)
-            .where(needs_processing(fingerprint_hash, clean_other_chunks))
+            ads_needing_processing(
+                select(func.count()).select_from(Ad),
+                fingerprint_hash,
+                clean_other_chunks,
+            )
         ),
     }
 

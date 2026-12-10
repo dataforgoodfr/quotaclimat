@@ -39,6 +39,7 @@ def _add_ad(
     nb_deleted=0,
     fragment_type="AD",
     deleted=False,
+    prediction=None,
 ):
     session.add(
         Ad(
@@ -48,6 +49,7 @@ def _add_ad(
             chunks=[{"hash": h, "fingerprints": []} for h in chunk_hashes],
             fragment_type=fragment_type,
             deleted_at=T0 if deleted else None,
+            prediction=prediction,
         )
     )
     session.flush()
@@ -81,16 +83,36 @@ def test_skip_ads_with_current_hash_most_occurrences_first(session):
     _add_ad(session, "ad-no-data", 20, fragment_type="no_data")
     # soft deleted (merged by hand into another): no longer matched by the detection, never taken
     _add_ad(session, "ad-deleted-ad", 0, nb_deleted=30, deleted=True)
+    # split as a mixed ad (e03_split_ad_occs_by_transcript): kept with its occurrences, out of the detection, never taken
+    _add_ad(
+        session,
+        "ad-split",
+        40,
+        prediction=[{"stage": "split_mixed_ad", "new_ad_ids": ["n"]}],
+    )
+    # a new ad of a split: taken as any ad
+    _add_ad(
+        session,
+        "ad-new-of-split",
+        3,
+        prediction=[{"stage": "split_mixed_ad", "split_from": "ad-split"}],
+    )
 
-    assert _ids(session) == ["ad-many", "ad-deleted", "ad-few", "ad-none"]
-    assert _ids(session, limit=2) == ["ad-many", "ad-deleted"]
+    assert _ids(session) == [
+        "ad-many",
+        "ad-new-of-split",
+        "ad-deleted",
+        "ad-few",
+        "ad-none",
+    ]
+    assert _ids(session, limit=2) == ["ad-many", "ad-new-of-split"]
     assert recompute.count_ads(session, HASH, False) == {
-        "total": 8,
+        "total": 10,
         "already_had_chunk": 2,
         "no_data": 1,
         "merged": 0,
         "merges_to_concatenate": 0,
-        "to_process": 4,
+        "to_process": 5,
     }
 
 

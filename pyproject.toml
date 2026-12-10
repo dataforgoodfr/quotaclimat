@@ -1,6 +1,6 @@
 [project]
 name = "quotaclimat"
-version = "2.1.313"
+version = "2.1.328"
 description = ""
 authors = [
     {name = "Rambier Estelle", "email"="estelle.rambier@hotmail.fr"},
@@ -42,6 +42,7 @@ modin = {extras = ["ray"], version = "^0.32.0"}
 openpyxl = "^3.1.5"
 requests = "^2.32.3"
 thefuzz = "^0.22.1"
+rapidfuzz = "^3.14.5"
 dbt-core = "^1.9.2"
 dbt-postgres = "^1.9.0"
 ruff = "^0.13.3"

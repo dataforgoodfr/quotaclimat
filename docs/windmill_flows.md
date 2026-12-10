@@ -10,7 +10,8 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 
 | Folder | Kestra namespace | Contents |
 |---|---|---|
-| `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data` |
+| `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)) |
+| `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
 | `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test` |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `pulsar_themes` |
@@ -74,6 +75,7 @@ A schedule is a file `<name>.schedule.yaml` in the folder of its flow, pushed wi
 | `f/quotaclimat/barometre_catchup_daily` | `f/quotaclimat/barometre_catchup` | 03:00 | `quotaclimat/barometre-catchup` `daily_schedule` |
 | `f/quotaclimat/barometre_i18n_morning` | `f/quotaclimat/barometre_i18n` | 04:07 | `quotaclimat/barometre-i18n` `morning_schedule` |
 | `f/quotaclimat/main_pipeline_afternoon` | `f/quotaclimat/main_pipeline` | 12:30 | `quotaclimat/main-pipeline` `afternoon_schedule` |
+| `f/quotaclimat/mediatree_bucket_retention_daily` | `f/quotaclimat/mediatree_bucket_retention` | 05:17 | none (`enabled: false` until a first run by hand is checked) |
 
 The files hold every field the server stores (`cron_version`, `no_flow_overlap`, `ws_error_handler_muted`): with one missing, each deploy would rewrite the schedule. As with Kestra, a run starts even if the previous one of the same schedule is still running (`no_flow_overlap: false`). Schedules run as the owner of `WINDMILL_TOKEN`.
 
@@ -137,12 +139,49 @@ The task only adds the groups of `windmill_secrets_folder_perms` and keeps the o
 
 ## Adding or changing a flow
 
-1. Edit or add the files under `infrastructure/windmill/f/...`. For a new folder, add its `folder.meta.yaml` (with the same `owners`/`extra_perms` as the other folders) and its line in `wmill.yaml` (`includes`). Read inputs with their default (`(flow_input.x ?? <default>)`, see [Default inputs](#from-kestra-to-windmill)).
+1. Edit or add the files under `infrastructure/windmill/f/...`. A step that runs a job of the repository calls its
+   script of `entrypoints/` (`cd /app && /app/entrypoints/<job>.sh`), which applies the Alembic migrations
+   (`poetry run alembic upgrade head`) before the job, never `python -m` directly. For a new folder, add its `folder.meta.yaml` (with the same `owners`/`extra_perms` as the other folders) and its line in `wmill.yaml` (`includes`). Read inputs with their default (`(flow_input.x ?? <default>)`, see [Default inputs](#from-kestra-to-windmill)).
 2. Check them: `npx windmill-cli@1.864.1 lint` from `infrastructure/windmill/` (same version as the server).
 3. When a Python script or inline step changes its imports, regenerate its `.lock` with `wmill generate-metadata` against a Windmill instance (a local one is enough: `docker run` of the same image), and commit it. Without it, the CLI warns about stale metadata.
 4. `make tags=windmill ansible`.
 
 Keep the Kestra flow in sync while Kestra is kept for a rollback.
+
+## Mediatree bucket retention
+
+`f/quotaclimat/mediatree_bucket_retention` has no Kestra copy. It runs `quotaclimat/data_ingestion/mediatree/bucket_videos/bucket_retention.py` (image `quotaclimat_base`) on the bucket `mediatree-videos-prod`, day folder by day folder (`output/<channel>/YYYY/MM/DD/`, UTC days):
+
+- the files of a day older than `glacier_after_days` (default 90) are moved to the `GLACIER` storage class (copy of each file onto itself, metadata kept; a file already in `GLACIER` is skipped);
+- a day older than `delete_after_days` (default 366) is deleted, every file of its folder.
+
+"Older than" is strict and counted from the date of the folder, not from the upload of the files. Only `output/` is touched. Other inputs:
+
+- `channels`: mediatree's folder names, comma-separated. Default: the TV channels (`arte,bfmtv,fr3-idf,france2,france24,france3,france5,franceinfotv,itele,lci,lcp,m6,novo19,tf1,tmc`, `france3` holding `fr3-idf` for a while); the radios (`europe1`, `france-culture`, `france-info`, `france-inter`, `rfi`, `rmc`, `rtl`, `sudradio`) are left alone. A new TV folder in the bucket is not processed until it is added to this default. Empty for every folder. The result lists the channels processed, those without folder and the folders left alone;
+- `keep_everything_since` (default `2026-09-01`): the days from this date on are never touched, whatever their age. Temporary: to remove in a month or two (empty the default, or drop the input);
+- `dry_run`: logs what would change. The result of the run gives the days, files and GB moved or deleted; a failed day is logged, the others go on, and the run fails at the end.
+
+The advertising jobs no longer see a day in `GLACIER`: `list_available_part_starts` (`bucket_mediatree.py`) leaves its archives out, so manual corrections look for another occurrence and screenshots mark the occurrence `missing_source`.
+
+It uses the same key as the `barometre` flows (`f/secrets/SCW_ACCESS`/`SCW_SECRET`), which must be allowed to delete objects in the bucket. The schedule `mediatree_bucket_retention_daily` is deployed disabled: run the flow by hand with `dry_run`, then on one channel, before setting `enabled: true`.
+
+## Advertising split by transcript
+
+`f/advertising/s04_e03_split_ad_occs_by_transcript` has no Kestra copy and no schedule. It runs
+`quotaclimat/data_ingestion/advertising/s04_consolidation/e03_split_ad_occs_by_transcript/run.py` (see its
+README): it stores the transcript of each ad occurrence, read from the bucket `mediatree`, in
+`advertising.occurrence_transcript`, groups the occurrences of each ad by their texts and writes a CSV report to the
+bucket `advertising-detection` (`split_ad_occs_by_transcript/<run id>/`). With `split` in `steps`, it plans the
+split of the mixed ads, written only with `apply` (`SPLIT_APPLY`): new ads with a video cut by ffmpeg, hence the
+image `quotaclimat_with_media_tools`. Run `s03_classification` after a split written for real.
+
+The inputs become the job's environment variables (`start_date` → `SPLIT_START_DATE`, `ad_ids` → `AD_IDS`...).
+`image` (default `quotaclimat_with_media_tools:latest` of the production registry) can name a branch image of the dev registry;
+the registry logged into is taken from the image (its first two path segments), with the key `f/secrets/SCW_SECRET`.
+Like every entrypoint, `entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh` applies the Alembic migrations
+(`alembic upgrade head`) before the job: a branch image applies its own migrations to the production database, so
+only run a branch whose migrations are ready for main (a later different revision on main would leave the database
+on a head unknown to main). The key `f/secrets/SCW_ACCESS` must be allowed to read the bucket `mediatree`.
 
 ## Running a flow by hand
 

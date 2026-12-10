@@ -164,6 +164,33 @@ class Ad_Merge_Occurrence(AdvertisingBase):
     reverted_at = Column(DateTime(), nullable=True)
 
 
+class Occurrence_Transcript(AdvertisingBase):
+    """What Mediatree's speech-to-text heard during a broadcast: the words of the Mediatree transcripts saved by the
+    main pipeline (mediatree bucket, parquet per channel and Paris day) between its start and its end, with a margin.
+
+    One row per broadcast (channel, start, duration), not per occurrence: an occurrence moved to another ad gets a
+    new id (manual corrections, splits, merges, reprocessed detection) but stays the same broadcast, so its row is
+    found again. The duration is the one of its ad, in milliseconds (round(duration_sec * 1000), computed in SQL):
+    an occurrence moved to an ad of another duration is extracted again. Written by
+    s04_consolidation/e03_split_ad_occs_by_transcript (see its README).
+    """
+
+    __tablename__ = "occurrence_transcript"
+    channel_name = Column(String, primary_key=True)
+    # start of the broadcast, naive UTC, as advertising.ad_occurrence.occurrence_date
+    occurrence_date = Column(DateTime(), primary_key=True)
+    duration_ms = Column(Integer, primary_key=True)
+    # words heard between start - margin and end + margin, in order, as Mediatree wrote them. NULL when not covered
+    transcript = Column(Text, nullable=True)
+    nb_words = Column(Integer, nullable=False, default=0)
+    margin_ms = Column(Integer, nullable=False)
+    # "ok" (words heard), "empty" (transcribed, nothing heard: music, silence) or "not_covered" (no Mediatree
+    # transcript of the whole broadcast: out of the program grid and its 5-minutes margins, or not imported)
+    status = Column(String, nullable=False)
+    created_at = Column(DateTime(), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(), nullable=False, server_default=func.now())
+
+
 class Ad_Screenshot(AdvertisingBase):
     """Screenshots of an ad or of an occurrence, to check visually that the occurrences of an ad
     are the same ad and that its metadata (brand, sector) match what is shown.

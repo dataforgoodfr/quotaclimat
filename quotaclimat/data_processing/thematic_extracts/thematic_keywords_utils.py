@@ -4,7 +4,6 @@ from dotenv import load_dotenv
 import duckdb
 from datetime import date
 import pandas as pd
-import re
 
 import quotaclimat.data_processing.thematic_extracts.thematic_utils as utils
 
@@ -57,16 +56,6 @@ def read_barometre_keywords(con: duckdb.DuckDBPyConnection,
         raise e
 
 
-def has_keyword_outside_exclusions(plaintext: str | None, keywords_regex: str, exclusions_regex: str) -> bool:
-    """True if a keyword is still found once the exclusions are masked in the normalized plaintext.
-    Keywords and exclusions are searched literally, in the forms written in the yaml.
-    A chunk without any exclusion is kept as is."""
-    text = utils.normalize_text(plaintext)
-    if text is None or not re.search(exclusions_regex, text):
-        return True
-    return bool(re.search(keywords_regex, utils.mask_exclusions(text, exclusions_regex)))
-
-
 def drop_chunks_with_only_exclusions(keywords_day_df: pd.DataFrame, keywords: list[str],
                                      exclusions: list[str]) -> pd.DataFrame:
     """Drops the thematic chunks whose plaintext contains an exclusion expression and no keyword
@@ -75,10 +64,10 @@ def drop_chunks_with_only_exclusions(keywords_day_df: pd.DataFrame, keywords: li
     keywords_found and themes are left as read from the keywords table."""
     if not exclusions or keywords_day_df.empty:
         return keywords_day_df
-    keywords_regex = utils.expressions_pattern(keywords)
-    exclusions_regex = utils.expressions_pattern(exclusions)
+    keywords_regex = utils.terms_to_regex(keywords)
+    exclusions_regex = utils.terms_to_regex(exclusions)
     keep = keywords_day_df["plaintext"].map(
-        lambda p: has_keyword_outside_exclusions(p, keywords_regex, exclusions_regex)
+        lambda p: utils.has_keyword_outside_exclusions(p, keywords_regex, exclusions_regex)
     ).astype(bool)
     return keywords_day_df[keep].reset_index(drop=True)
 

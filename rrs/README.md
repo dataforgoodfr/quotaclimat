@@ -80,7 +80,7 @@ rrs/
 │   └── subject/
 │       ├── insecurity.py            # French immigration/insecurity keyword list
 │       ├── environmental_health.py  # French environmental-health keyword list
-│       └── purchase_power.py        # French purchasing-power keyword list, shared by purchase_power (micro) and purchase_power_macro
+│       └── purchase_power.py        # French purchasing-power keyword list
 │
 ├── clustering/
 │   ├── README.md                    # Clustering-specific docs
@@ -137,36 +137,14 @@ Each topic RRS tracks ("subject") is registered in `dictionary/subjects.py` as `
 
 Run `upsert_subjects` before `upsert_dictionary` (the latter's `subject_id` foreign key requires the row to exist).
 
-#### `purchase_power` (micro) and `purchase_power_macro`
+#### `purchase_power`
 
-Purchasing power is split into two subjects, `purchase_power` (code kept for **micro**) and `purchase_power_macro`, each with its own misinformation definition in `misinformation_detection/definitions.py`:
+Purchasing power: the French debate on money (what it costs to live, what people earn or receive, what the State takes in and spends, the economy and the choices proposed to change it). One subject, one misinformation definition in `misinformation_detection/definitions.py` (theme rules, frequent forms of misinformation, what is not misinformation) and one set of clustering prompts.
 
-- **micro** — what a household pays or receives (prices, bills, rent, wages, pensions, benefits, health costs, "end of the month").
-- **macro** — what the State, companies and institutions take in, spend or decide (taxes and levies as policy, debt and deficit, public bodies, trade, company profits, economic policy).
+Keywords are in `dictionary/subject/purchase_power.py`, generated from the `Mots_cles_PouvoirAchat_MEDIATREE_v1` sheet (main terms plus the comma-separated synonyms): 990 keywords, 153 of them `weak`. Each entry has extra keys that `upsert_dictionary.py` ignores (it only reads `keyword`, `high_risk_false_positive` and `validated`):
 
-Both subjects share one keyword file, `dictionary/subject/purchase_power.py`, generated from the `Mots_cles_PouvoirAchat_MEDIATREE_v1` sheet (main terms plus the comma-separated synonyms). Each entry has two extra keys that `upsert_dictionary.py` ignores (it only reads `keyword`, `high_risk_false_positive` and `validated`), both read by `subjects.py` or `analyse_keywords.py`:
-
-- **`scope`** — `"micro"`, `"macro"` or `"both"`. `subjects.py` builds each subject's list from the entries of its own scope plus the `"both"` ones.
 - **`weak`** (optional, `True`) — a generic keyword that is not enough on its own, see "Weak keywords" under `analyse_keywords.py`.
-
-| Scope | Keywords | Share | Weak | Feeds |
-|---|---|---|---|---|
-| micro only | 357 | 36 % | 52 | `purchase_power` |
-| macro only | 557 | 56 % | 93 | `purchase_power_macro` |
-| both | 76 | 8 % | 8 | both subjects |
-| **Total** | **990** | | **153** | |
-
-Resulting dictionaries: `purchase_power` 433 keywords (357 + 76), `purchase_power_macro` 633 (557 + 76). Counts change when the sheet is regenerated; recount with `Counter(k["scope"] for k in purchase_power.keywords)`.
-
-What goes where:
-
-- **micro only** — pump, shop, rent and energy-bill prices; pay slips, `Smic`, net/gross salary; benefits (`RSA`, `APL`, `AAH`); health costs (`franchises médicales`, `reste à charge`); home loans and housing; "end of the month" phrases; consumer and charity organisations.
-- **macro only** — debt, deficit and budget terms; public bodies, rating agencies and international institutions; tax policy (`ISF`, `taxe Zucman`, `flat tax`, `évasion fiscale`); trade and the economy (`balance commerciale`, `Mercosur`); company profits and dividends; employment policy (unemployment rate, `35 heures`, controls on the unemployed); rhetoric about "technocrats", "the caste" and the State.
-- **both** — inflation and price level (`inflation`, `hausse des prix`, `IPC`, `pouvoir d'achat`); VAT and fuel taxes (`TVA`, `CSG`, `TICPE`, `impôt sur le revenu`); price and margin controls (`blocage des prix`, `marges de raffinage`, the `superprofits` family); energy and fuel aid (`chèque énergie`, `bouclier tarifaire`); pension and unemployment-insurance changes (`réforme des retraites`, `revalorisation des pensions`); `aides`.
-
-The split was made by pattern rules and then corrected by hand from the two definitions, so some entries are judgment calls (for example `assurance chômage`, `barème de l'impôt`): the macro definition counts "the share of taxes in the price of a litre" as macro. To move an entry, change its `scope`. The full list is generated from the file: `poetry run python -c "from rrs.dictionary.subject import purchase_power as p; [print(k['scope'], k['keyword']) for k in p.keywords]"`.
-
-Clustering uses the same prompts for both subjects (`clustering/prompts.py` copies the `purchase_power` entries to `purchase_power_macro`).
+- **`scope`** — `"micro"`, `"macro"` or `"both"`, left over from an earlier split of the subject into a household view and a State view. Nothing reads it: all entries feed `purchase_power`. Keep it to split the subject again.
 
 ---
 
@@ -214,7 +192,7 @@ Classifies segments/cases with an LLM (Mistral) against per-subject misinformati
 
 Segments for a subject/date window can come from either the barometre or the extended-perimeter source DB (see "Extended perimeter" below), so `_enrich_with_plaintext` splits the segments by the bucket in their `s3_uri`, reads the plaintext of each bucket on its own DuckDB connection, then re-unions the results. Credentials are picked by bucket name: `BUCKET`/`BUCKET_SECRET` for `BUCKET_NAME` ("mediatree"), `RRS_BUCKET`/`RRS_BUCKET_SECRET` for `EXTENDED_BUCKET_NAME` (e.g. "mediatree-extended-perimeter-prod"); any other bucket falls back to the RRS credentials with a warning.
 
-**Grid scoring (`purchase_power`, `purchase_power_macro`, `misinformation_detection/grid.py`):** there is no reference data (no RAG) for these subjects, so the model never decides that a claim is false. It flags the claims that need an external fact-check, with the question to answer and the kind of source to consult, and Python computes a priority score.
+**Grid scoring (`purchase_power`, `misinformation_detection/grid.py`):** there is no reference data (no RAG) for these subjects, so the model never decides that a claim is false. It flags the claims that need an external fact-check, with the question to answer and the kind of source to consult, and Python computes a priority score.
 
 - **Score 0:** off theme, advert, no precise factual claim, testimony/opinion/forecast/advice/local price, claim corrected in the extract, investigation by the media itself, or nothing worth checking.
 - **Points:** claim quoted from the transcript (approximate match, checked in code) 15, checkable element 15, presented as a general fact 15, central to the extract 15, doubt 40 (strong) or 20 (medium), French or EU law cited in the extract 10 (score capped at 100).

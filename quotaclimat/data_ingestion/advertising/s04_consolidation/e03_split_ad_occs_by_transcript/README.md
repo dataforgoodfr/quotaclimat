@@ -42,7 +42,7 @@ stays when an occurrence moves to another ad (merge, correction, split) or is re
 | `transcript` | words between `start - margin_ms` and `start + duration + margin_ms`, in order, separated by spaces; empty when none |
 | `nb_words` | number of words |
 | `margin_ms` | margin used; a change of `TRANSCRIPT_MARGIN_MS` re-extracts every row |
-| `status` | `ok` (words found), `empty` (covered by a chunk, no word: music, silence), `not_covered` |
+| `status` | `ok` (words found), `empty` (covered by a chunk, no word: music, silence, or words missing from mediatree's transcripts, see Limits), `not_covered` |
 | `created_at`, `updated_at` | |
 
 The text of the whole broadcast is stored rather than the words with their timing: the analysis only needs the text,

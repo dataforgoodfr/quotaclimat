@@ -14,7 +14,7 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
 | `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test` |
-| `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `pulsar_themes` |
+| `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
 | `f/shared` | — | `docker_run` (runs a container) and `mattermost_alert` (failure alert) |
 | `f/secrets` | — | one secret variable per Kestra secret (not in the repository, see [Secrets](#secrets)) |

@@ -69,6 +69,10 @@ class Thresholds:
     min_words: int = 3
     # broadcasts for a group to be confirmed
     min_group_occurrences: int = 3
+    # words of its representative text for a group to be confirmed (0: no minimum): a group of fragments (a
+    # greeting of the show, a few words of a spot) is no spot of its own, while short texts still join the long
+    # spot they are part of
+    min_group_words: int = 0
     # under this share of the usable broadcasts in confirmed groups, the ad is heterogeneous
     min_confirmed_share: float = 0.5
     # share of the usable broadcasts of a period in one group for the broadcasts without text to follow it
@@ -246,8 +250,11 @@ def group_texts(
         groups.sort(key=lambda g: (-g.nb_occurrences, min(g.texts)))
     for group, label in zip(groups, _labels(len(groups))):
         group.label = label
-        group.confirmed = group.nb_occurrences >= thresholds.min_group_occurrences
         _describe(group, distinct)
+        group.confirmed = (
+            group.nb_occurrences >= thresholds.min_group_occurrences
+            and len(group.representative.split()) >= thresholds.min_group_words
+        )
     text_group: list[int | None] = [None] * len(distinct)
     for g_index, group in enumerate(groups):
         for i in group.texts:

@@ -49,6 +49,8 @@ value:
                 "SAME_MIN": String(flow_input.same_min ?? 70),
                 "VIDEO_SAME_MIN": String(flow_input.video_same_min ?? 70),
                 "MIN_GROUP_OCCURRENCES": String(flow_input.min_group_occurrences ?? 3),
+                "MIN_WORDS": String(flow_input.min_words ?? 3),
+                "MIN_GROUP_WORDS": String(flow_input.min_group_words ?? 0),
                 "MAX_RUN_DURATION_MIN": "330"
               })
           image:
@@ -92,6 +94,8 @@ schema:
     - same_min
     - video_same_min
     - min_group_occurrences
+    - min_words
+    - min_group_words
     - image
   properties:
     steps:
@@ -154,6 +158,16 @@ schema:
       type: integer
       description: Occurrences needed for a group to be a confirmed spot.
       default: 3
+    min_words:
+      type: integer
+      description: Words for the transcript of an occurrence to be used. A shorter one follows the majority of its
+        week.
+      default: 3
+    min_group_words:
+      type: integer
+      description: Words of the representative text of a group for it to be a confirmed spot, against the groups of
+        fragments. 0 for no minimum.
+      default: 0
     image:
       type: string
       description: Image to run. Default, the image built on main; a branch image of

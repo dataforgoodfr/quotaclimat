@@ -179,16 +179,15 @@ def test_unknown_words_do_not_split_a_spot():
     ]
 
 
-def test_a_group_of_fragments_is_no_spot_with_min_group_words():
+def test_fragments_make_no_spot_and_follow_their_period():
     texts = (
         [SPOT_A] * 4 + ["bonsoir a tous"] * 3 + ["time la facturation electronique"] * 3
     )
-    assert analyse(texts).decision == S.MIXED
-    analysis = analyse(texts, thresholds=S.Thresholds(min_group_words=8))
+    assert analyse(texts, thresholds=S.Thresholds(min_words=3)).decision == S.MIXED
+    analysis = analyse(texts)
     assert analysis.decision == S.COHERENT
-    # the fragments of the spot join it, the greetings of the show are isolated
-    assert analysis.occurrences[-1] == S.OccurrenceResult("A", S.IN_GROUP)
-    assert analysis.occurrences[4].status == S.ISOLATED
+    assert analysis.nb_usable == 4
+    assert analysis.occurrences[4] == S.OccurrenceResult("A", S.PERIOD_MAJORITY)
 
 
 def test_heterogeneous_ad():

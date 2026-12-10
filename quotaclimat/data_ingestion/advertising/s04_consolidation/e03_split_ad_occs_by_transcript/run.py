@@ -113,7 +113,6 @@ class Config:
             min_group_occurrences=_env_int(
                 "MIN_GROUP_OCCURRENCES", d.min_group_occurrences
             ),
-            min_group_words=_env_int("MIN_GROUP_WORDS", d.min_group_words),
             min_confirmed_share=_env_float(
                 "MIN_CONFIRMED_SHARE", d.min_confirmed_share
             ),

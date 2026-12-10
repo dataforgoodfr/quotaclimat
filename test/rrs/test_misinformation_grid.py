@@ -2,8 +2,10 @@ import asyncio
 
 import pytest
 
-from rrs.misinformation_detection import grid
-from rrs.misinformation_detection.grid import (
+pytest.importorskip("mistralai")  # rrs dependency group, not installed by every CI job
+
+from rrs.misinformation_detection import grid  # noqa: E402
+from rrs.misinformation_detection.grid import (  # noqa: E402
     THRESHOLD_CHECK,
     THRESHOLD_PRIORITY,
     GridResult,

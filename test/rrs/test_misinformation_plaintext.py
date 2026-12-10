@@ -1,6 +1,10 @@
 import pandas as pd
+import pytest
 
-import rrs.misinformation_detection.main as main
+pytest.importorskip("psycopg")  # rrs dependency group, not installed by every CI job
+pytest.importorskip("mistralai")
+
+import rrs.misinformation_detection.main as main  # noqa: E402
 
 
 def test_duplicated_s3_rows_do_not_duplicate_segments(monkeypatch):

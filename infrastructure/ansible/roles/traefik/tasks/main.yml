@@ -5,6 +5,22 @@
     state: directory
     mode: "0755"
 
+- name: Create traefik dynamic configuration directory
+  file:
+    path: "{{ traefik_service_dir }}/dynamic"
+    state: directory
+    mode: "0755"
+
+# One network per SSO service, so that Keycloak and the adapter cannot reach each other by container name: they only
+# meet through Traefik, on the public URL. They must exist before Traefik starts (declared external in its compose).
+- name: Create the Docker networks of the SSO services
+  community.docker.docker_network:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - sso-keycloak
+    - sso-adapter
+
 - name: Copy traefik docker-compose
   copy:
     src: "{{ playbook_dir }}/../compose/traefik/docker-compose.yml"

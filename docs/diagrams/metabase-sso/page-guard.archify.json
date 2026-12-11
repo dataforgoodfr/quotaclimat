@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Metabase SSO: the page guard",
+    "locale": "en",
+    "output": "docs/diagrams/metabase-sso/page-guard.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:dataforgoodfr/quotaclimat.git",
+      "revision": "4e31803fec92778e1127b788d7a8cbbec96a81cd",
+      "link_mode": "local-only"
+    }
+  },
+  "participants": [
+    { "id": "browser", "type": "external", "label": "Browser", "sublabel": "opens a Metabase page" },
+    {
+      "id": "traefik",
+      "type": "security",
+      "label": "Traefik",
+      "sublabel": "router metabase-pages",
+      "sources": [
+        { "path": "infrastructure/compose/traefik/dynamic/metabase.yml.j2", "line": 13, "end_line": 29, "label": "forwardAuth guard and page router" },
+        { "path": "infrastructure/compose/traefik/dynamic/metabase.yml.j2", "line": 38, "end_line": 44, "label": "upstream, Host header off" }
+      ]
+    },
+    {
+      "id": "adapter",
+      "type": "backend",
+      "label": "SSO adapter",
+      "sublabel": "/sso/auth-check",
+      "sources": [
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 374, "end_line": 386, "label": "auth_check" },
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 347, "end_line": 362, "label": "session_is_valid, 30 s memory" }
+      ]
+    },
+    {
+      "id": "metabase",
+      "type": "backend",
+      "label": "Metabase",
+      "sublabel": "serverless container",
+      "sources": [
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 347, "end_line": 362, "label": "asked GET /api/user/current" }
+      ]
+    }
+  ],
+  "segments": [
+    { "from": 150, "to": 440, "label": "Valid session" },
+    { "from": 452, "to": 690, "label": "Stale or missing session" }
+  ],
+  "messages": [
+    {
+      "id": "nav-ok",
+      "from": "browser",
+      "to": "traefik",
+      "y": 160,
+      "label": "page navigation, session cookie",
+      "variant": "default",
+      "note": "A browser marks a page load with Sec-Fetch-Mode: navigate."
+    },
+    { "id": "ask-ok", "from": "traefik", "to": "adapter", "y": 216, "label": "ask /sso/auth-check", "variant": "security" },
+    {
+      "id": "who-ok",
+      "from": "adapter",
+      "to": "metabase",
+      "y": 250,
+      "label": "GET /api/user/current",
+      "variant": "default",
+      "note": "A valid answer is remembered for 30 s."
+    },
+    { "id": "ok-200", "from": "metabase", "to": "adapter", "y": 306, "label": "200", "variant": "return" },
+    { "id": "pass", "from": "adapter", "to": "traefik", "y": 340, "label": "200 OK", "variant": "return" },
+    {
+      "id": "forward",
+      "from": "traefik",
+      "to": "metabase",
+      "y": 374,
+      "label": "forward the page request",
+      "variant": "emphasis",
+      "note": "With the container's own Host header, not the public one."
+    },
+    { "id": "page", "from": "metabase", "to": "browser", "y": 430, "label": "the page", "variant": "return" },
+    { "id": "nav-stale", "from": "browser", "to": "traefik", "y": 470, "label": "page navigation, stale cookie", "variant": "default" },
+    { "id": "ask-stale", "from": "traefik", "to": "adapter", "y": 504, "label": "ask /sso/auth-check", "variant": "security" },
+    { "id": "who-stale", "from": "adapter", "to": "metabase", "y": 538, "label": "GET /api/user/current", "variant": "default" },
+    { "id": "rejected-401", "from": "metabase", "to": "adapter", "y": 572, "label": "401", "variant": "return" },
+    {
+      "id": "redirect",
+      "from": "adapter",
+      "to": "traefik",
+      "y": 606,
+      "label": "302 /sso/login/keycloak",
+      "variant": "return",
+      "note": "A 502 with an explanation instead, if Metabase refuses a session created less than 15 s ago."
+    },
+    { "id": "to-keycloak", "from": "traefik", "to": "browser", "y": 668, "label": "302, then the sign-in sequence", "variant": "return" }
+  ],
+  "activations": [
+    { "participant": "browser", "from": 155, "to": 436, "type": "external" },
+    { "participant": "browser", "from": 465, "to": 674, "type": "external" },
+    { "participant": "traefik", "from": 155, "to": 436, "type": "security" },
+    { "participant": "traefik", "from": 465, "to": 674, "type": "security" },
+    { "participant": "adapter", "from": 211, "to": 346, "type": "backend" },
+    { "participant": "adapter", "from": 499, "to": 612, "type": "backend" },
+    { "participant": "metabase", "from": 245, "to": 312, "type": "backend" },
+    { "participant": "metabase", "from": 369, "to": 436, "type": "backend" },
+    { "participant": "metabase", "from": 533, "to": 578, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Why the guard exists",
+      "items": [
+        "Traefik only sees that a session cookie exists, not whether Metabase still accepts it",
+        "With a stale cookie Metabase would show its own login form from inside the browser, where no request can be redirected",
+        "So Keycloak is made the only way in: no valid session, no page"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Not guarded, on purpose",
+      "items": [
+        "API calls, scripts and images go straight to Metabase: an API call must get its 401, not an HTML redirect",
+        "/public and /embed links are meant for visitors without an account",
+        "Clients that are not browsers (no Sec-Fetch-Mode header), such as scripts with an API key"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Limits",
+      "items": [
+        "If the adapter is down, page navigations fail instead of reaching Metabase",
+        "A session that expires while a page is open is only caught at the next page load",
+        "The adapter keeps its 30 s memory in RAM: a restart only costs one extra question to Metabase"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "realm": "{{ keycloak_realm }}",
+  "enabled": true,
+  "registrationAllowed": false,
+  "verifyEmail": {{ 'true' if brevo_smtp_login else 'false' }},
+  "resetPasswordAllowed": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+{% if brevo_smtp_login %}
+  "smtpServer": {
+    "host": "{{ brevo_smtp_host }}",
+    "port": "{{ brevo_smtp_port }}",
+    "from": "{{ keycloak_from_email }}",
+    "fromDisplayName": "QuotaClimat SSO",
+    "auth": "true",
+    "user": "{{ brevo_smtp_login }}",
+    "password": "{{ brevo_smtp_key }}",
+    "starttls": "true",
+    "ssl": "false"
+  },
+{% endif %}
+  "clients": [
+    {
+      "clientId": "metabase-sso",
+      "name": "Metabase SSO adapter",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "{{ sso_client_secret }}",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "rootUrl": "https://{{ metabase_domain }}",
+      "redirectUris": ["https://{{ metabase_domain }}/sso/callback/keycloak"],
+      "webOrigins": ["https://{{ metabase_domain }}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://{{ metabase_domain }}/sso/"
+      },
+      "defaultClientScopes": ["email", "profile"],
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "full.path": "false",
+            "claim.name": "groups",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ]
+}

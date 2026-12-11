@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Metabase SSO: who talks to whom",
+    "locale": "en",
+    "output": "docs/diagrams/metabase-sso/topology.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:dataforgoodfr/quotaclimat.git",
+      "revision": "4e31803fec92778e1127b788d7a8cbbec96a81cd",
+      "link_mode": "local-only"
+    }
+  },
+  "components": [
+    {
+      "id": "browser",
+      "type": "external",
+      "label": "Browser",
+      "sublabel": "a person signing in",
+      "pos": [40, 250],
+      "size": [130, 60]
+    },
+    {
+      "id": "traefik",
+      "type": "security",
+      "label": "Traefik",
+      "sublabel": "TLS, routing, page guard",
+      "tag": "shared proxy",
+      "pos": [300, 250],
+      "size": [170, 60],
+      "sources": [
+        { "path": "infrastructure/compose/traefik/docker-compose.yml", "line": 36, "end_line": 41, "label": "joins both SSO networks" },
+        { "path": "infrastructure/compose/traefik/dynamic/metabase.yml.j2", "line": 13, "end_line": 37, "label": "guard, page and default routers" },
+        { "path": "infrastructure/ansible/roles/traefik/tasks/main.yml", "line": 16, "end_line": 22, "label": "creates the two networks" }
+      ]
+    },
+    {
+      "id": "adapter",
+      "type": "backend",
+      "label": "SSO adapter",
+      "sublabel": "OIDC login to Metabase session",
+      "tag": "network sso-adapter",
+      "pos": [300, 60],
+      "size": [170, 60],
+      "sources": [
+        { "path": "infrastructure/compose/sso/docker-compose.yml.j2", "line": 74, "end_line": 129, "label": "adapter service" },
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 413, "end_line": 473, "label": "login callback" },
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 374, "end_line": 386, "label": "page guard check" }
+      ]
+    },
+    {
+      "id": "keycloak",
+      "type": "security",
+      "label": "Keycloak",
+      "sublabel": "users, passwords, sessions",
+      "tag": "network sso-keycloak",
+      "pos": [300, 440],
+      "size": [170, 60],
+      "sources": [
+        { "path": "infrastructure/compose/sso/docker-compose.yml.j2", "line": 14, "end_line": 72, "label": "keycloak service" },
+        { "path": "infrastructure/compose/sso/realm.json.j2", "line": 22, "end_line": 50, "label": "client metabase-sso" }
+      ]
+    },
+    {
+      "id": "metabase",
+      "type": "backend",
+      "label": "Metabase",
+      "sublabel": "serverless container",
+      "tag": "Scaleway",
+      "pos": [660, 250],
+      "size": [160, 60],
+      "sources": [
+        { "path": "infrastructure/compose/traefik/dynamic/metabase.yml.j2", "line": 38, "end_line": 44, "label": "upstream address" },
+        { "path": "infrastructure/compose/sso/docker-compose.yml.j2", "line": 85, "end_line": 85, "label": "MB_URL, adapter side" }
+      ]
+    },
+    {
+      "id": "keycloak_db",
+      "type": "database",
+      "label": "Postgres",
+      "sublabel": "keycloak database",
+      "tag": "managed, rdb-poc",
+      "pos": [660, 440],
+      "size": [160, 60],
+      "sources": [
+        { "path": "infrastructure/compose/sso/docker-compose.yml.j2", "line": 22, "end_line": 24, "label": "KC_DB_URL, sslmode=require" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Orchestrator server (Docker)",
+      "wraps": ["traefik", "adapter", "keycloak"],
+      "pad": 26
+    }
+  ],
+  "connections": [
+    { "from": "browser", "to": "traefik", "label": "HTTPS", "variant": "emphasis" },
+    { "from": "traefik", "to": "adapter", "label": "sign-in, sign-out, page check", "variant": "security" },
+    { "from": "adapter", "to": "traefik", "label": "Keycloak public URL", "variant": "default" },
+    { "from": "traefik", "to": "keycloak", "label": "Keycloak address", "variant": "emphasis" },
+    { "from": "traefik", "to": "metabase", "label": "all other requests", "variant": "emphasis" },
+    { "from": "adapter", "to": "metabase", "label": "Metabase API: users, groups, sessions", "variant": "emphasis" },
+    { "from": "keycloak", "to": "keycloak_db", "label": "JDBC over TLS", "variant": "default" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Two separate services",
+      "items": [
+        "Keycloak is on the network sso-keycloak and the adapter on sso-adapter",
+        "Traefik is the only container on both: they cannot reach each other by name",
+        "The adapter reads Keycloak on its public URL, which comes back through Traefik, like an identity provider run by someone else"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "What lives outside the server",
+      "items": [
+        "Metabase is a Scaleway serverless container, reached over HTTPS by the adapter and by Traefik",
+        "Keycloak keeps its data in a database on the managed Postgres instance (rdb-poc)",
+        "The adapter keeps no data of its own: only short-lived memory (tokens, a 30 s cache), hence a single replica"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Rules of the road",
+      "items": [
+        "There is no Google login: a user is a Keycloak user, created by an admin",
+        "The adapter signs a user in only if the email domain is allowed and the email is verified",
+        "Every sign-in grants the Metabase group \"Droit à l'info - publique\" and nothing else, by default"
+      ]
+    }
+  ]
+}

@@ -20,7 +20,7 @@ inputs = {
 
   node_type         = "db-dev-l"
   volume_type       = "sbs_5k"
-  volume_size_in_gb = 100
+  volume_size_in_gb = 150
 
   # Instance root admin (set at instance creation) is admin_paul.
   # Set TF_VAR_postgres_admin_user=admin_paul before plan/import.

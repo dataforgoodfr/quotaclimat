@@ -151,15 +151,16 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
 
 ### ADS ###
 # The S3 transcripts keep the ads. Home version of the stop words of the barometre (stop_word/main.py, no code
-# reused), with its thresholds, on the period of the yaml plus AD_MARGIN_DAYS before and after it (a short period
-# gives too few repetitions), by blocks of 7 days from the start of this window:
+# reused), with its thresholds but AD_MIN_REPETITION, on the period of the yaml plus AD_MARGIN_DAYS before and
+# after it (a short period gives too few repetitions), by blocks of 7 days from the start of this window:
 # 1. the AD_TOP_KEYWORDS terms said the most in the block by each channel, as the barometre;
 # 2. the context of each occurrence of these terms, on every channel (from 35 characters before the term, cut to
 #    79 characters, as SUBSTRING(context, 0, 80)), taken on the normalized plaintext of every distinct chunk of the
 #    block: the thematic chunks, their neighbours and the margins (a neighbour that is a thematic chunk is counted
 #    once);
-# 3. a context said in at least 15 chunks of a block is an ad in the whole period (the barometre removes a stop
-#    word only from the days imported after it is found: no ad of the last week would be removed);
+# 3. a context said in at least AD_MIN_REPETITION chunks of a block (10, the barometre: 15) is an ad in the whole
+#    period (the barometre removes a stop word only from the days imported after it is found: no ad of the last
+#    week would be removed);
 # 4. as the barometre, the ad contexts are removed from plaintext_normalized and from the neighbours,
 #    keywords_found is recomputed and a chunk without any term left outside the exclusions is deleted.
 # The margins (get_margins: same core terms and exclusions, no neighbours) are ingested before the periods, used

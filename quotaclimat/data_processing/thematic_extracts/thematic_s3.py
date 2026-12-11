@@ -10,8 +10,8 @@
 ### their start in start_prev / start_next.
 ### id: same hash as public.keywords.id (sha256 of the UTC start and the channel name).
 ### Ads: the S3 transcripts keep the ads. At the end of each run, they are removed from plaintext_normalized of
-### every period, with a home version of the stop words of the barometre and its thresholds (top 5 terms of each
-### block of 7 days, a context of these terms said in at least 15 chunks of the block, on the period plus one week
+### every period, with a home version of the stop words of the barometre (top 5 terms of each channel in each
+### block of 7 days, a context of these terms said in at least 10 chunks of the block, on the period plus one week
 ### before and after), and the chunks without any term left are deleted (see "ADS" in thematic_s3_utils.py).
 ### The margins (s3_utils.get_margins: thematic chunks only, without neighbours) are ingested first, then the
 ### periods (s3_utils.find_thematic_chunks_and_adjacent); the margins are deleted once the ads are removed

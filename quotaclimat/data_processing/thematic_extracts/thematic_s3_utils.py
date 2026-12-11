@@ -153,10 +153,11 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
 # The S3 transcripts keep the ads. Home version of the stop words of the barometre (stop_word/main.py, no code
 # reused), with its thresholds, on the period of the yaml plus AD_MARGIN_DAYS before and after it (a short period
 # gives too few repetitions), by blocks of 7 days from the start of this window:
-# 1. the AD_TOP_KEYWORDS terms said the most in the block, all channels together (the barometre: per channel);
-# 2. the context of each of their occurrences (from 35 characters before the term, cut to 79 characters, as
-#    SUBSTRING(context, 0, 80)), taken on the normalized plaintext of every distinct chunk of the block: the
-#    thematic chunks, their neighbours and the margins (a neighbour that is a thematic chunk is counted once);
+# 1. the AD_TOP_KEYWORDS terms said the most in the block by each channel, as the barometre;
+# 2. the context of each occurrence of these terms, on every channel (from 35 characters before the term, cut to
+#    79 characters, as SUBSTRING(context, 0, 80)), taken on the normalized plaintext of every distinct chunk of the
+#    block: the thematic chunks, their neighbours and the margins (a neighbour that is a thematic chunk is counted
+#    once);
 # 3. a context said in at least 15 chunks of a block is an ad in the whole period (the barometre removes a stop
 #    word only from the days imported after it is found: no ad of the last week would be removed);
 # 4. as the barometre, the ad contexts are removed from plaintext_normalized and from the neighbours,
@@ -170,7 +171,7 @@ AD_BEFORE_CONTEXT = 35
 AD_AFTER_CONTEXT = 140
 AD_CONTEXT_LENGTH = 79
 AD_MIN_LENGTH_CONTEXT = 20
-AD_MIN_REPETITION = 15
+AD_MIN_REPETITION = 10
 AD_WINDOW_DAYS = 7
 AD_MARGIN_DAYS = 7
 AD_BOUNDARY_SHORT_WORDS = re.compile(r"^\w{1,2}\s+|\s+\w{1,2}\s*$")
@@ -198,18 +199,22 @@ def find_ad_contexts(chunks: pd.DataFrame, first_day: date,
     Returns the ad contexts (week, context, n_chunks)."""
     chunks = chunks.reset_index(drop=True)
     chunks = chunks.assign(week=chunks["start"].map(lambda s: (s.date() - first_day).days // AD_WINDOW_DAYS))
-    # 1. top terms of each block, all channels together
+    # 1. top terms of each channel in each block
     keywords_regex = utils.terms_to_regex(keywords)
     occurrences = pd.DataFrame(
-        [(row.week, keyword) for row in chunks.itertuples()
+        [(row.week, row.channel_name, keyword) for row in chunks.itertuples()
          for keyword in re.findall(keywords_regex, row.plaintext_normalized)],
-        columns=["week", "keyword"],
+        columns=["week", "channel_name", "keyword"],
     )
-    top_keywords = (occurrences.groupby(["week", "keyword"]).size().rename("n_occurrences").reset_index()
-                    .sort_values(["week", "n_occurrences", "keyword"], ascending=[True, False, True])
-                    .groupby("week").head(AD_TOP_KEYWORDS).reset_index(drop=True))
-    # 2. contexts of the top terms of each block, in every chunk of the block
-    top_regex = {week: utils.terms_to_regex(list(terms)) for week, terms in top_keywords.groupby("week")["keyword"]}
+    top_keywords = (occurrences.groupby(["week", "channel_name", "keyword"]).size().rename("n_occurrences")
+                    .reset_index()
+                    .sort_values(["week", "channel_name", "n_occurrences", "keyword"],
+                                 ascending=[True, True, False, True])
+                    .groupby(["week", "channel_name"]).head(AD_TOP_KEYWORDS))
+    # 2. contexts of the top terms of every channel of each block, in every chunk of the block (all channels, as
+    # the barometre: an ad found through one channel is counted on all of them)
+    top_regex = {week: utils.terms_to_regex(sorted(set(terms)))
+                 for week, terms in top_keywords.groupby("week")["keyword"]}
     contexts = pd.DataFrame(
         [(row.week, row.Index, context) for row in chunks.itertuples() if row.week in top_regex
          for _, context in keyword_contexts(row.plaintext_normalized, top_regex[row.week])],

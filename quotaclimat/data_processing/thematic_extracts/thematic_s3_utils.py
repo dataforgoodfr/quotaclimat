@@ -45,51 +45,50 @@ def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, dest
         logging.info(f"[{destination_table}] SELECT GRANTED TO {', '.join(users_to_grant)}")
 
 
-def _find_thematic_chunks(con: duckdb.DuckDBPyConnection, day_df: pd.DataFrame,
-                          keywords: list[str], exclusions: list[str],
-                          channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
-    """Keeps the chunks of day_df (channel_name, start, plaintext, other columns kept as is) whose normalized
-    plaintext contains a keyword outside the exclusions. Returns them with id, channel_title, keywords_found
-    and plaintext_normalized instead of plaintext, and the number of chunks dropped by the exclusions.
-    keywords_found: distinct matches outside exclusions, normalized, sorted, separated by ','."""
-    if not keywords:
-        raise ValueError("keywords is empty")
-    keywords_regex = utils.terms_to_regex(keywords)
-    exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None
-    out = con.sql(f"""
-        SELECT
-            -- same id as public.keywords: sha256 of str(start in UTC) + channel_name
-            sha256(strftime(start AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S') || '+00:00' || channel_name) AS id,
-            *,
-            {utils.normalize_sql("plaintext")} AS txt
-        FROM day_df
-        WHERE regexp_matches({utils.normalize_sql("plaintext")}, '{keywords_regex}')
-        ORDER BY channel_name, start
-    """).df()
-    keep = out["txt"].map(
-        lambda t: utils.has_keyword_outside_exclusions(t, keywords_regex, exclusions_regex)).astype(bool)
-    n_excluded = int((~keep).sum())
-    out = out[keep].reset_index(drop=True)
-    out["keywords_found"] = out["txt"].map(lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex))
-    # txt only serves the search: the text ingested is normalized in Python
-    out["plaintext_normalized"] = out.pop("plaintext").map(utils.normalize_text)
-    # Legacy name, as in read_barometre_keywords
-    out["channel_title"] = out["channel_name"].map(channel_titles).replace("France Info", "France Info TV")
-    return out.drop(columns="txt"), n_excluded
-
-
 def get_margins(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict, s3_bucket_name: str,
                 keywords: list[str], exclusions: list[str],
                 channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
     """Thematic chunks of a margin day (core terms outside the exclusions), without their neighbours: only used
-    to find the ads, then deleted (see ADS). A day missing in S3 gives no chunk, with a warning."""
+    to find the ads, then deleted (see ADS). A day missing in S3 gives no chunk, with a warning.
+    Returns the rows to ingest and the number of chunks dropped by the exclusions."""
+    if not keywords:
+        raise ValueError("keywords is empty")
+    keywords_regex = utils.terms_to_regex(keywords)
+    # the exclusions replaced by ' # ', as utils.mask_exclusions
+    outside_exclusions = (f"regexp_replace(plaintext_normalized, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
+                          if exclusions else "plaintext_normalized")
     try:
-        s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],
+        # read by its name in the SQL below
+        s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
                                            s3_bucket_name)
     except FileNotFoundError:
         logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
         return pd.DataFrame(), 0
-    return _find_thematic_chunks(con, s3_day_df, keywords, exclusions, channel_titles)
+    chunks = con.sql(f"""
+        WITH normalized AS (
+            SELECT channel_name, start, {utils.normalize_sql("plaintext")} AS plaintext_normalized
+            FROM s3_day_df
+        ), with_core_term AS (
+            SELECT *, {outside_exclusions} AS text_outside_exclusions
+            FROM normalized
+            WHERE regexp_matches(plaintext_normalized, '{keywords_regex}')
+        )
+        SELECT
+            -- same id as public.keywords: sha256 of str(start in UTC) + channel_name
+            sha256(strftime(start AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S') || '+00:00' || channel_name) AS id,
+            channel_name, start, plaintext_normalized,
+            -- false: core terms only inside exclusions, the chunk is dropped
+            regexp_matches(text_outside_exclusions, '{keywords_regex}') AS outside_exclusions,
+            -- distinct core terms outside the exclusions, sorted, separated by ','
+            array_to_string(list_sort(list_distinct(
+                regexp_extract_all(text_outside_exclusions, '{keywords_regex}'))), ',') AS keywords_found
+        FROM with_core_term
+    """).df()
+    n_excluded = int((~chunks["outside_exclusions"]).sum())
+    chunks = chunks[chunks["outside_exclusions"]].drop(columns="outside_exclusions")
+    # Legacy name, as in read_barometre_keywords
+    chunks["channel_title"] = chunks["channel_name"].map(channel_titles).replace("France Info", "France Info TV")
+    return chunks, n_excluded
 
 
 def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict,
@@ -97,33 +96,53 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
                                       channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
     """Thematic chunks of a day of a period (core terms outside the exclusions), with the previous and the next
     chunk of the same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms).
-    A day missing in S3 raises."""
+    A day missing in S3 raises. Returns the rows to ingest and the number of chunks dropped by the exclusions."""
+    if not keywords:
+        raise ValueError("keywords is empty")
+    keywords_regex = utils.terms_to_regex(keywords)
+    # the exclusions replaced by ' # ', as utils.mask_exclusions
+    outside_exclusions = (f"regexp_replace(plaintext_normalized, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
+                          if exclusions else "plaintext_normalized")
     # read by its name in the SQL below
     s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
                                        s3_bucket_name)
     gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
-    # neighbours taken on every chunk of the day, before keeping the thematic ones
-    with_adjacent = con.sql(f"""
-        WITH lag_lead AS (
-            SELECT channel_name, start, plaintext,
+    chunks = con.sql(f"""
+        WITH normalized AS (
+            -- neighbours taken on every chunk of the day, before keeping the thematic ones
+            SELECT channel_name, start, {utils.normalize_sql("plaintext")} AS plaintext_normalized,
                 LAG(start) OVER w AS start_prev, LAG(plaintext) OVER w AS plaintext_prev,
                 LEAD(start) OVER w AS start_next, LEAD(plaintext) OVER w AS plaintext_next
             FROM s3_day_df
             WINDOW w AS (PARTITION BY channel_name ORDER BY start)
+        ), with_core_term AS (
+            SELECT *, {outside_exclusions} AS text_outside_exclusions
+            FROM normalized
+            WHERE regexp_matches(plaintext_normalized, '{keywords_regex}')
         )
-        SELECT channel_name, start, plaintext,
+        SELECT
+            -- same id as public.keywords: sha256 of str(start in UTC) + channel_name
+            sha256(strftime(start AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S') || '+00:00' || channel_name) AS id,
+            channel_name, start, plaintext_normalized,
+            -- false: core terms only inside exclusions, the chunk is dropped
+            regexp_matches(text_outside_exclusions, '{keywords_regex}') AS outside_exclusions,
+            -- distinct core terms outside the exclusions, sorted, separated by ','
+            array_to_string(list_sort(list_distinct(
+                regexp_extract_all(text_outside_exclusions, '{keywords_regex}'))), ',') AS keywords_found,
             -- a neighbour further than GAP is not adjacent
             CASE WHEN start - start_prev <= {gap} THEN start_prev END AS start_prev,
-            CASE WHEN start - start_prev <= {gap} THEN plaintext_prev END AS plaintext_prev,
+            CASE WHEN start - start_prev <= {gap} THEN {utils.normalize_sql("plaintext_prev")} END
+                AS plaintext_normalized_prev,
             CASE WHEN start_next - start <= {gap} THEN start_next END AS start_next,
-            CASE WHEN start_next - start <= {gap} THEN plaintext_next END AS plaintext_next
-        FROM lag_lead
+            CASE WHEN start_next - start <= {gap} THEN {utils.normalize_sql("plaintext_next")} END
+                AS plaintext_normalized_next
+        FROM with_core_term
     """).df()
-    out, n_excluded = _find_thematic_chunks(con, with_adjacent, keywords, exclusions, channel_titles)
-    for side in ("prev", "next"):
-        out[f"plaintext_normalized_{side}"] = out.pop(f"plaintext_{side}").map(
-            lambda t: utils.normalize_text(t) if isinstance(t, str) else None)
-    return out, n_excluded
+    n_excluded = int((~chunks["outside_exclusions"]).sum())
+    chunks = chunks[chunks["outside_exclusions"]].drop(columns="outside_exclusions")
+    # Legacy name, as in read_barometre_keywords
+    chunks["channel_title"] = chunks["channel_name"].map(channel_titles).replace("France Info", "France Info TV")
+    return chunks, n_excluded
 
 
 ### ADS ###

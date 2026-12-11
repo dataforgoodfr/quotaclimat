@@ -139,7 +139,7 @@ def run() -> None:
             raise ValueError(
                 f"[RUN] {destination_table} already exists: rerun with MODE=resume or MODE=reset"
             )
-        utils.create_thematic_keywords_table(_con, DRY_RUN, destination_table, POSTGRES_DB, utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
+        kw_utils.create_thematic_keywords_table(_con, DRY_RUN, destination_table, POSTGRES_DB, utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
 
     ### RESUME: the table must exist, restart from its last ingested day
     elif MODE == "resume":
@@ -161,7 +161,7 @@ def run() -> None:
                 raise ValueError(f"[RUN] Failed to clear {destination_table}") from e
         else:
             logging.warning(f"[RUN] MODE=reset but {destination_table} does not exist: creating it")
-            utils.create_thematic_keywords_table(_con, DRY_RUN, destination_table, POSTGRES_DB, utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
+            kw_utils.create_thematic_keywords_table(_con, DRY_RUN, destination_table, POSTGRES_DB, utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
 
     ### Configuring s3 connection
     utils._configure_s3(_con, S3_ENDPOINT_URL, S3_REGION, S3_ACCESS_KEY, S3_SECRET_KEY)
@@ -182,7 +182,7 @@ def run() -> None:
         start_date = period["start"]
         if MODE == "resume":
             # last ingested day of the period is reprocessed: ON CONFLICT DO NOTHING makes it safe
-            max_start = utils.get_max_start_from_thematic_keywords(
+            max_start = kw_utils.get_max_start_from_thematic_keywords(
                 _con, POSTGRES_DB, destination_table, utils.DESTINATION_SCHEMA, period["id"])
             if max_start:
                 start_date = max(start_date, max_start)
@@ -199,15 +199,10 @@ def run() -> None:
                 logging.info(f"[RUN] ------ Processing day {day} ------")
                 logging.info(f"[{SOURCE_TABLE}] {day}: reading source table")
 
-                keywords_day_df = kw_utils.read_barometre_keywords(_con, kw_list,
-                                                             day, day + timedelta(days=1),
-                                                             COUNTRY_CONF["country"], COUNTRY_CONF["channels"],
-                                                             SOURCE_TABLE, POSTGRES_DB)
-                # before S3: a dropped chunk does not need its neighbours
-                n_read = len(keywords_day_df)
-                keywords_day_df = kw_utils.drop_chunks_with_only_exclusions(
-                    keywords_day_df, kw_list, exclusions)
-                n_excluded_day = n_read - len(keywords_day_df)
+                # exclusions applied before S3: a dropped chunk does not need its neighbours
+                keywords_day_df, n_excluded_day = kw_utils.read_barometre_keywords(
+                    _con, kw_list, day, day + timedelta(days=1), COUNTRY_CONF["country"],
+                    COUNTRY_CONF["channels"], SOURCE_TABLE, POSTGRES_DB, exclusions)
                 if n_excluded_day:
                     logging.info(f"[{SOURCE_TABLE}] {day}: {n_excluded_day} chunks dropped "
                                  "(keywords only inside exclusions)")

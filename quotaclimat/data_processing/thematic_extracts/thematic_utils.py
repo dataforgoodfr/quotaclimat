@@ -89,16 +89,6 @@ def mask_exclusions(text_normalized: str | None, exclusions_regex: str) -> str |
     return re.sub(exclusions_regex, " # ", text_normalized)
 
 
-def has_keyword_outside_exclusions(text: str | None, keywords_regex: str, exclusions_regex: str | None) -> bool:
-    """Keep or not: True if a keyword is still found once the exclusions are masked in the normalized text.
-    A text without any exclusion is kept as is (a chunk of public.keywords can be found by another form
-    of the keyword, e.g. "crues" for "crue")."""
-    text = normalize_text(text)
-    if text is None or not exclusions_regex or not re.search(exclusions_regex, text):
-        return True
-    return bool(re.search(keywords_regex, mask_exclusions(text, exclusions_regex)))
-
-
 def keywords_found(text_normalized: str, keywords_regex: str, exclusions_regex: str | None) -> str:
     """Distinct keywords found outside the exclusions, sorted, separated by ','."""
     if exclusions_regex:
@@ -288,61 +278,6 @@ def make_destination_table_name(thematic: str, media_type: str,  country_short: 
         )
     return table_name
 
-
-### DESTINATION ### 
-def get_max_start_from_thematic_keywords(con: duckdb.DuckDBPyConnection, 
-                                        postgres_db: str, 
-                                        destination_table: str,
-                                        schema: str, period: str) -> date:
-    """Get the maximum start date of a period in the destination table, or None if it has no rows."""
-    try:
-        result = con.sql(
-            f"SELECT CAST(MAX(start) AT TIME ZONE 'Europe/Paris' AS DATE) "
-            f"FROM {postgres_db}.{schema}.{destination_table} WHERE period = '{period}'"
-        ).fetchone()
-        return result[0] if result and result[0] else None
-    except Exception as e:
-        logging.error(f"[{destination_table}] ERROR GETTING MAX START DATE: {e}")
-        raise e
-    
-
-def create_thematic_keywords_table(con: duckdb.DuckDBPyConnection, 
-                                    dry_run: bool,
-                                    destination_table: str, 
-                                    postgres_db: str, schema: str,
-                                    users_to_grant: list[str] | None = None) -> None:
-    """The database is already attached by configure_barometre_source: we only prepare the table."""
-    try:
-        logging.info(f"[{destination_table}] CONFIGURATION: Using {postgres_db}")
-        if not dry_run:
-            con.execute(f"""
-                CREATE TABLE IF NOT EXISTS {postgres_db}.{schema}.{destination_table} (
-                    id VARCHAR NOT NULL,
-                    channel_name VARCHAR NOT NULL,
-                    channel_title VARCHAR,
-                    period VARCHAR NOT NULL,
-                    start TIMESTAMPTZ NOT NULL,
-                    keywords_found VARCHAR,
-                    themes VARCHAR,
-                    plaintext_normalized VARCHAR NOT NULL,
-                    plaintext_normalized_prev VARCHAR,
-                    plaintext_normalized_next VARCHAR,
-                    start_prev TIMESTAMPTZ,
-                    start_next TIMESTAMPTZ,
-                    country VARCHAR NOT NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                    PRIMARY KEY (id)
-                )
-            """)
-            logging.info(f"[{destination_table}] TABLE CREATED OR ALREADY EXISTED")
-            if users_to_grant:
-                con.execute(f"CALL postgres_execute('{postgres_db}', 'GRANT SELECT ON {schema}.{destination_table} TO {', '.join(users_to_grant)}')")
-                logging.info(f"[{destination_table}] SELECT GRANTED TO {', '.join(users_to_grant)}")
-
-    except Exception as e:
-        logging.error(f"[{destination_table}] ERROR CONNECTING:")
-        logging.error(e)
-        raise e
 
 ### S3 ###
 def _configure_s3(con: duckdb.DuckDBPyConnection, 

@@ -15,17 +15,35 @@ def read_barometre_keywords(con: duckdb.DuckDBPyConnection,
                             keywords_to_look_for: list[str],
                             start_date: date, end_date: date,
                             country: str, channels: list[str] | None,
-                            source_table: str, postgres_db: str) -> pd.DataFrame:
+                            source_table: str, postgres_db: str,
+                            exclusions: list[str] | None = None) -> tuple[pd.DataFrame, int]:
     """Reads barometre.keywords to retrieve (start, channel) of every thematic chunk to keep,
-    on every channel of the country, or only on channels when given"""
+    on every channel of the country, or only on channels when given.
+    exclusions: a chunk whose normalized plaintext contains an exclusion expression and no keyword outside
+    exclusions (e.g. "feu" only in "cessez le feu") is dropped. The keywords are then searched in the forms
+    written in the yaml ("crue" does not find "crues"): a chunk without any exclusion is kept as is.
+    keywords_found and themes are left as read from the keywords table.
+    Returns the chunks and the number of chunks dropped by the exclusions."""
     keywords_list = keywords_to_look_for
     kewords_sql = ", ".join("'" + m.replace("'", "''") + "'" for m in keywords_list)
     # no channels: IN (k.channel_name) keeps every channel (channel_name is NOT NULL)
     channels_sql = ("k.channel_name" if channels is None
                     else ", ".join("'" + c.replace("'", "''") + "'" for c in channels))
+    if exclusions:
+        exclusions_regex = utils.terms_to_regex(exclusions)
+        # no exclusion in the text, or a keyword left once the exclusions are replaced by ' # '
+        # (see EXCLUSIONS in thematic_utils.py); a NULL plaintext is kept
+        outside_exclusions = f"""COALESCE(
+            NOT regexp_matches(txt, '{exclusions_regex}')
+            OR regexp_matches(regexp_replace(txt, '{exclusions_regex}', ' # ', 'g'),
+                              '{utils.terms_to_regex(keywords_list)}'),
+            TRUE)"""
+    else:
+        outside_exclusions = "TRUE"
     try:
         out = con.sql(f"""
             WITH exploded AS (
+                -- one row per (chunk, keyword) of the day and channels
                 SELECT k.id, k.channel_name, k.channel_title,
                     k.start as start,
                     k.plaintext,
@@ -37,18 +55,29 @@ def read_barometre_keywords(con: duckdb.DuckDBPyConnection,
                     AND k.country = '{country}'
                     AND k.channel_name IN ({channels_sql})
             )
-            SELECT e.id, e.channel_name, e.channel_title, e.start, e.plaintext,
-                string_agg(DISTINCT e.kwt.keyword, ',' ORDER BY e.kwt.keyword) AS keywords_found,
-                string_agg(DISTINCT e.kwt.theme, ',' ORDER BY e.kwt.theme) AS themes
-            FROM exploded e
-            WHERE e.kwt.keyword IN ({kewords_sql})
-            GROUP BY e.id, e.channel_name, e.channel_title, e.start, e.plaintext
-            ORDER BY e.start, e.channel_name
+            , thematic AS (
+                -- one row per chunk with a searched keyword, its keywords and themes listed
+                SELECT e.id, e.channel_name, e.channel_title, e.start, e.plaintext,
+                    string_agg(DISTINCT e.kwt.keyword, ',' ORDER BY e.kwt.keyword) AS keywords_found,
+                    string_agg(DISTINCT e.kwt.theme, ',' ORDER BY e.kwt.theme) AS themes,
+                    -- normalized plaintext, only used for the exclusions
+                    {utils.normalize_sql("e.plaintext")} AS txt
+                FROM exploded e
+                WHERE e.kwt.keyword IN ({kewords_sql})
+                GROUP BY e.id, e.channel_name, e.channel_title, e.start, e.plaintext
+            )
+            SELECT id, channel_name, channel_title, start, plaintext, keywords_found, themes,
+                -- false: keywords only inside exclusions, the chunk is dropped
+                {outside_exclusions} AS outside_exclusions
+            FROM thematic
+            ORDER BY start, channel_name
         """).df()
-        
+        n_excluded = int((~out["outside_exclusions"]).sum())
+        out = out[out["outside_exclusions"]].drop(columns="outside_exclusions").reset_index(drop=True)
+
         ## Legacy name
         out["channel_title"] = out["channel_title"].replace("France Info", "France Info TV")
-        return out
+        return out, n_excluded
     
     except Exception as e:
         logging.error(f"[{source_table}] ERROR READING KEYWORDS TABLE:")
@@ -56,109 +85,60 @@ def read_barometre_keywords(con: duckdb.DuckDBPyConnection,
         raise e
 
 
-def drop_chunks_with_only_exclusions(keywords_day_df: pd.DataFrame, keywords: list[str],
-                                     exclusions: list[str]) -> pd.DataFrame:
-    """Drops the thematic chunks whose plaintext contains an exclusion expression and no keyword
-    outside exclusions (e.g. "feu" only in "cessez le feu"). keywords: the "core_terms" keywords
-    of the yaml, searched in the forms written there ("crue" does not find "crues").
-    keywords_found and themes are left as read from the keywords table."""
-    if not exclusions or keywords_day_df.empty:
-        return keywords_day_df
-    keywords_regex = utils.terms_to_regex(keywords)
-    exclusions_regex = utils.terms_to_regex(exclusions)
-    keep = keywords_day_df["plaintext"].map(
-        lambda p: utils.has_keyword_outside_exclusions(p, keywords_regex, exclusions_regex)
-    ).astype(bool)
-    return keywords_day_df[keep].reset_index(drop=True)
-
-
-### CHECKING RESULTS
-def check_thematic_keywords(con: duckdb.DuckDBPyConnection, postgres_db: str, destination_table: str,
-                   schema: str, dry_run: bool, source_table: str,
-                   n_plaintext_mismatch: dict[str, int] | None = None,
-                   n_missing_s3: dict[str, int] | None = None,
-                   n_excluded: int = 0) -> pd.DataFrame | None:
-    """Per channel report on the destination table (one row per thematic chunk):
-    - missing_prev / missing_next: thematic chunks without previous / next chunk plaintext (no S3 chunk within gap)
-    - n_missing_adj (missing_prev + missing_next) / pct_missing_adj: out of the 2 sides of every thematic chunk.
-      Program edges are legitimate misses (~105 per day in France, every news program edge for Belgian TV)
-    - n_missing_s3: thematic chunks of this run missing from S3 (counted per channel by add_adjacent_plaintexts_day),
-      only this run: a resumed run does not count the days ingested before
-    - n_plaintext_mismatch: thematic chunks of this run whose plaintext differs from S3 (counted per channel by
-      add_adjacent_plaintexts_day), only this run as well
-    - n_excluded: thematic chunks of this run dropped by the exclusions (keywords only inside exclusions)
-    These counts are logged even in dry run, with a per channel table for the S3 ones. The table report needs the rows
-    of this run in the table: skipped in dry run (returns None)"""
-    logging.info(f"[CHECK] {n_excluded} thematic chunks dropped during this run (keywords only inside exclusions)")
-    n_plaintext_mismatch = n_plaintext_mismatch or {}
-    if n_plaintext_mismatch:
-        logging.warning(
-            f"[CHECK] {sum(n_plaintext_mismatch.values())} plaintext mismatch between {source_table} and S3 during this run, "
-            f"{source_table} plaintext kept: see the [ADJACENT_PLAINTEXTS] warnings of each day"
-        )
-    else:
-        logging.info(f"[CHECK] 0 plaintext mismatch between {source_table} and S3 during this run")
-    n_missing_s3 = n_missing_s3 or {}
-    if n_missing_s3:
-        logging.warning(
-            f"[CHECK] {sum(n_missing_s3.values())} thematic chunks of {source_table} missing from S3 during this run, "
-            f"{source_table} plaintext kept: see the [ADJACENT_PLAINTEXTS] warnings of each day"
-        )
-    else:
-        logging.info(f"[CHECK] 0 thematic chunk of {source_table} missing from S3 during this run")
-    if n_missing_s3 or n_plaintext_mismatch:
-        # per channel table, also in dry run (the table report below needs ingested rows)
-        s3_df = (pd.DataFrame({"n_missing_s3": pd.Series(n_missing_s3, dtype="int64"),
-                               "n_plaintext_mismatch": pd.Series(n_plaintext_mismatch, dtype="int64")})
-                 .fillna(0).astype(int).rename_axis("channel_name").reset_index()
-                 .sort_values(["n_missing_s3", "n_plaintext_mismatch", "channel_name"],
-                              ascending=[False, False, True]))
-        logging.warning(f"[CHECK] S3 differences per channel during this run:\n{s3_df.to_string(index=False)}")
-    if dry_run:
-        logging.info(f"[CHECK] DRY_RUN: nothing ingested, no check on {destination_table}")
-        return None
-
+### DESTINATION ###
+def get_max_start_from_thematic_keywords(con: duckdb.DuckDBPyConnection, 
+                                        postgres_db: str, 
+                                        destination_table: str,
+                                        schema: str, period: str) -> date:
+    """Get the maximum start date of a period in the destination table, or None if it has no rows."""
     try:
-        report = con.sql(f"""
-            WITH per_channel AS (
-                SELECT channel_name,
-                    count(*) AS n_chunks,
-                    count(*) FILTER (WHERE plaintext_normalized_prev IS NULL) AS missing_prev,
-                    count(*) FILTER (WHERE plaintext_normalized_next IS NULL) AS missing_next
-                FROM {postgres_db}.{schema}.{destination_table}
-                GROUP BY channel_name
-            )
-            SELECT channel_name, n_chunks,
-                missing_prev, missing_next,
-                missing_prev + missing_next AS n_missing_adj,
-                round(100.0 * (missing_prev + missing_next) / (2 * n_chunks), 2) AS pct_missing_adj
-            FROM per_channel
-            ORDER BY n_missing_adj DESC, channel_name
-        """).df()
+        result = con.sql(
+            f"SELECT CAST(MAX(start) AT TIME ZONE 'Europe/Paris' AS DATE) "
+            f"FROM {postgres_db}.{schema}.{destination_table} WHERE period = '{period}'"
+        ).fetchone()
+        return result[0] if result and result[0] else None
     except Exception as e:
-        logging.error(f"[{destination_table}] ERROR CHECKING TABLE: {e}")
+        logging.error(f"[{destination_table}] ERROR GETTING MAX START DATE: {e}")
         raise e
 
-    report["n_missing_s3"] = report["channel_name"].map(n_missing_s3).fillna(0).astype(int)
-    report["n_plaintext_mismatch"] = report["channel_name"].map(n_plaintext_mismatch).fillna(0).astype(int)
-    total = report.drop(columns=["channel_name", "pct_missing_adj"]).sum()
-    pct_total = (round(100 * total["n_missing_adj"] / (2 * total["n_chunks"]), 2)
-                 if total["n_chunks"] else None)
-    logging.info(
-        f"[CHECK] {destination_table}: {total['n_chunks']} thematic chunks on {len(report)} channels\n"
-        f"thematic chunks without neighbour plaintext: {total['missing_prev']} before, {total['missing_next']} after\n"
-        f"missing neighbours: {total['n_missing_adj']} / {2 * total['n_chunks']} sides ({pct_total} %). Up to ~105 per day (France) can be program edges, "
-        f"and chunks can be missing in S3.\n"
-        f"thematic chunks missing from S3 (this run): {total['n_missing_s3']}\n"
-        f"plaintext mismatch with S3 (this run): {total['n_plaintext_mismatch']}\n"
-        f"thematic chunks dropped, keywords only inside exclusions (this run): {n_excluded}"
-    )
-    with_missing = report[(report["n_missing_adj"] > 0) | (report["n_missing_s3"] > 0)
-                          | (report["n_plaintext_mismatch"] > 0)]
-    if not with_missing.empty:
-        logging.info(f"[CHECK] channels with missing adjacents, thematic chunks missing from S3 or plaintext mismatch:\n"
-                     f"{with_missing.to_string(index=False)}")
-    return report
+
+def create_thematic_keywords_table(con: duckdb.DuckDBPyConnection, 
+                                    dry_run: bool,
+                                    destination_table: str, 
+                                    postgres_db: str, schema: str,
+                                    users_to_grant: list[str] | None = None) -> None:
+    """The database is already attached by configure_barometre_source: we only prepare the table."""
+    try:
+        logging.info(f"[{destination_table}] CONFIGURATION: Using {postgres_db}")
+        if not dry_run:
+            con.execute(f"""
+                CREATE TABLE IF NOT EXISTS {postgres_db}.{schema}.{destination_table} (
+                    id VARCHAR NOT NULL,
+                    channel_name VARCHAR NOT NULL,
+                    channel_title VARCHAR,
+                    period VARCHAR NOT NULL,
+                    start TIMESTAMPTZ NOT NULL,
+                    keywords_found VARCHAR,
+                    themes VARCHAR,
+                    plaintext_normalized VARCHAR NOT NULL,
+                    plaintext_normalized_prev VARCHAR,
+                    plaintext_normalized_next VARCHAR,
+                    start_prev TIMESTAMPTZ,
+                    start_next TIMESTAMPTZ,
+                    country VARCHAR NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (id)
+                )
+            """)
+            logging.info(f"[{destination_table}] TABLE CREATED OR ALREADY EXISTED")
+            if users_to_grant:
+                con.execute(f"CALL postgres_execute('{postgres_db}', 'GRANT SELECT ON {schema}.{destination_table} TO {', '.join(users_to_grant)}')")
+                logging.info(f"[{destination_table}] SELECT GRANTED TO {', '.join(users_to_grant)}")
+
+    except Exception as e:
+        logging.error(f"[{destination_table}] ERROR CONNECTING:")
+        logging.error(e)
+        raise e
 
 
 ### ADDING ADJACENT PLAINTEXTS ###
@@ -264,3 +244,92 @@ def add_adjacent_plaintexts_day(keywords_day_df: pd.DataFrame, s3_day_df: pd.Dat
     except Exception as e:
         logging.error(f"[ADJACENT_PLAINTEXTS] ERROR ADDING ADJACENT PLAINTEXTS: {e}")
         raise e
+
+
+### CHECKING RESULTS
+def check_thematic_keywords(con: duckdb.DuckDBPyConnection, postgres_db: str, destination_table: str,
+                   schema: str, dry_run: bool, source_table: str,
+                   n_plaintext_mismatch: dict[str, int] | None = None,
+                   n_missing_s3: dict[str, int] | None = None,
+                   n_excluded: int = 0) -> pd.DataFrame | None:
+    """Per channel report on the destination table (one row per thematic chunk):
+    - missing_prev / missing_next: thematic chunks without previous / next chunk plaintext (no S3 chunk within gap)
+    - n_missing_adj (missing_prev + missing_next) / pct_missing_adj: out of the 2 sides of every thematic chunk.
+      Program edges are legitimate misses (~105 per day in France, every news program edge for Belgian TV)
+    - n_missing_s3: thematic chunks of this run missing from S3 (counted per channel by add_adjacent_plaintexts_day),
+      only this run: a resumed run does not count the days ingested before
+    - n_plaintext_mismatch: thematic chunks of this run whose plaintext differs from S3 (counted per channel by
+      add_adjacent_plaintexts_day), only this run as well
+    - n_excluded: thematic chunks of this run dropped by the exclusions (keywords only inside exclusions)
+    These counts are logged even in dry run, with a per channel table for the S3 ones. The table report needs the rows
+    of this run in the table: skipped in dry run (returns None)"""
+    logging.info(f"[CHECK] {n_excluded} thematic chunks dropped during this run (keywords only inside exclusions)")
+    n_plaintext_mismatch = n_plaintext_mismatch or {}
+    if n_plaintext_mismatch:
+        logging.warning(
+            f"[CHECK] {sum(n_plaintext_mismatch.values())} plaintext mismatch between {source_table} and S3 during this run, "
+            f"{source_table} plaintext kept: see the [ADJACENT_PLAINTEXTS] warnings of each day"
+        )
+    else:
+        logging.info(f"[CHECK] 0 plaintext mismatch between {source_table} and S3 during this run")
+    n_missing_s3 = n_missing_s3 or {}
+    if n_missing_s3:
+        logging.warning(
+            f"[CHECK] {sum(n_missing_s3.values())} thematic chunks of {source_table} missing from S3 during this run, "
+            f"{source_table} plaintext kept: see the [ADJACENT_PLAINTEXTS] warnings of each day"
+        )
+    else:
+        logging.info(f"[CHECK] 0 thematic chunk of {source_table} missing from S3 during this run")
+    if n_missing_s3 or n_plaintext_mismatch:
+        # per channel table, also in dry run (the table report below needs ingested rows)
+        s3_df = (pd.DataFrame({"n_missing_s3": pd.Series(n_missing_s3, dtype="int64"),
+                               "n_plaintext_mismatch": pd.Series(n_plaintext_mismatch, dtype="int64")})
+                 .fillna(0).astype(int).rename_axis("channel_name").reset_index()
+                 .sort_values(["n_missing_s3", "n_plaintext_mismatch", "channel_name"],
+                              ascending=[False, False, True]))
+        logging.warning(f"[CHECK] S3 differences per channel during this run:\n{s3_df.to_string(index=False)}")
+    if dry_run:
+        logging.info(f"[CHECK] DRY_RUN: nothing ingested, no check on {destination_table}")
+        return None
+
+    try:
+        report = con.sql(f"""
+            WITH per_channel AS (
+                SELECT channel_name,
+                    count(*) AS n_chunks,
+                    count(*) FILTER (WHERE plaintext_normalized_prev IS NULL) AS missing_prev,
+                    count(*) FILTER (WHERE plaintext_normalized_next IS NULL) AS missing_next
+                FROM {postgres_db}.{schema}.{destination_table}
+                GROUP BY channel_name
+            )
+            SELECT channel_name, n_chunks,
+                missing_prev, missing_next,
+                missing_prev + missing_next AS n_missing_adj,
+                round(100.0 * (missing_prev + missing_next) / (2 * n_chunks), 2) AS pct_missing_adj
+            FROM per_channel
+            ORDER BY n_missing_adj DESC, channel_name
+        """).df()
+    except Exception as e:
+        logging.error(f"[{destination_table}] ERROR CHECKING TABLE: {e}")
+        raise e
+
+    report["n_missing_s3"] = report["channel_name"].map(n_missing_s3).fillna(0).astype(int)
+    report["n_plaintext_mismatch"] = report["channel_name"].map(n_plaintext_mismatch).fillna(0).astype(int)
+    total = report.drop(columns=["channel_name", "pct_missing_adj"]).sum()
+    pct_total = (round(100 * total["n_missing_adj"] / (2 * total["n_chunks"]), 2)
+                 if total["n_chunks"] else None)
+    logging.info(
+        f"[CHECK] {destination_table}: {total['n_chunks']} thematic chunks on {len(report)} channels\n"
+        f"thematic chunks without neighbour plaintext: {total['missing_prev']} before, {total['missing_next']} after\n"
+        f"missing neighbours: {total['n_missing_adj']} / {2 * total['n_chunks']} sides ({pct_total} %). Up to ~105 per day (France) can be program edges, "
+        f"and chunks can be missing in S3.\n"
+        f"thematic chunks missing from S3 (this run): {total['n_missing_s3']}\n"
+        f"plaintext mismatch with S3 (this run): {total['n_plaintext_mismatch']}\n"
+        f"thematic chunks dropped, keywords only inside exclusions (this run): {n_excluded}"
+    )
+    with_missing = report[(report["n_missing_adj"] > 0) | (report["n_missing_s3"] > 0)
+                          | (report["n_plaintext_mismatch"] > 0)]
+    if not with_missing.empty:
+        logging.info(f"[CHECK] channels with missing adjacents, thematic chunks missing from S3 or plaintext mismatch:\n"
+                     f"{with_missing.to_string(index=False)}")
+    return report

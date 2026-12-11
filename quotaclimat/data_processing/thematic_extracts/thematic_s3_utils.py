@@ -16,7 +16,7 @@ CHANNEL_TITLES = {"france": FRANCE.titles, "belgiumfr": BELGIUM.titles, "belgium
 
 def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, destination_table: str,
                              postgres_db: str, schema: str, users_to_grant: list[str] | None = None) -> None:
-    """Same table as utils.create_thematic_keywords_table, without themes (only known in public.keywords).
+    """Same table as thematic_keywords_utils.create_thematic_keywords_table, without themes (only known in public.keywords).
     The database is already attached by configure_barometre_source."""
     if dry_run:
         return
@@ -66,9 +66,11 @@ def get_margins(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict, s
         return pd.DataFrame(), 0
     chunks = con.sql(f"""
         WITH normalized AS (
+            -- every chunk of the day, normalized once (search and stored text)
             SELECT channel_name, start, {utils.normalize_sql("plaintext")} AS plaintext_normalized
             FROM s3_day_df
         ), with_core_term AS (
+            -- chunks with a core term, exclusions included; exclusions masked by ' # '
             SELECT *, {outside_exclusions} AS text_outside_exclusions
             FROM normalized
             WHERE regexp_matches(plaintext_normalized, '{keywords_regex}')
@@ -109,13 +111,15 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
     gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
     chunks = con.sql(f"""
         WITH normalized AS (
-            -- neighbours taken on every chunk of the day, before keeping the thematic ones
+            -- every chunk of the day, normalized once (search and stored text), with its neighbours taken
+            -- before keeping the thematic ones
             SELECT channel_name, start, {utils.normalize_sql("plaintext")} AS plaintext_normalized,
                 LAG(start) OVER w AS start_prev, LAG(plaintext) OVER w AS plaintext_prev,
                 LEAD(start) OVER w AS start_next, LEAD(plaintext) OVER w AS plaintext_next
             FROM s3_day_df
             WINDOW w AS (PARTITION BY channel_name ORDER BY start)
         ), with_core_term AS (
+            -- chunks with a core term, exclusions included; exclusions masked by ' # '
             SELECT *, {outside_exclusions} AS text_outside_exclusions
             FROM normalized
             WHERE regexp_matches(plaintext_normalized, '{keywords_regex}')

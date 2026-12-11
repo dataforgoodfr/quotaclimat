@@ -52,9 +52,9 @@ def _add_kw(con, id_, channel, start, plaintext, pairs, country="france"):
          json.dumps([{"keyword": k, "theme": t} for k, t in pairs]), country, TITLES.get(channel)],
     )
 
-def _read(con, keywords):
+def _read(con, keywords, exclusions=None):
     return kw_utils.read_barometre_keywords(
-        con, keywords, D1, D2, "france", None, f"{SCHEMA}.keywords", DB
+        con, keywords, D1, D2, "france", None, f"{SCHEMA}.keywords", DB, exclusions
     )
 
 def _kw_df(rows):
@@ -133,7 +133,7 @@ class RunEnv:
         return pd.DataFrame(rows, columns=["channel_name", "start", "plaintext"])
 
     def create_destination(self):
-        utils.create_thematic_keywords_table(
+        kw_utils.create_thematic_keywords_table(
             self.con, False, self.destination_table, DB, DESTINATION_SCHEMA)
 
     def insert_sentinel(self, id_="sentinel"):
@@ -177,7 +177,8 @@ def test_read_barometre_keywords_dedups_keywords_and_themes(con):
         ("crue", "adaptation_climatique_solutions_indirectes"),
     ])
 
-    out = _read(con, ["inondation", "crue"]).set_index("id")
+    out, _ = _read(con, ["inondation", "crue"])
+    out = out.set_index("id")
 
     assert out.loc["a", "keywords_found"] == "inondation"
     assert out.loc["a", "themes"] == "changement_climatique_constat,changement_climatique_constat_indirectes"
@@ -187,17 +188,20 @@ def test_read_barometre_keywords_dedups_keywords_and_themes(con):
     assert out.loc["c", "themes"] == "adaptation_climatique_solutions_indirectes,changement_climatique_constat"
 
 
-def test_drop_chunks_with_only_exclusions():
-    """Verify that a chunk with an exclusion and a keyword is kept, and one with only an exclusion is dropped."""
-    chunks = pd.DataFrame([
-        {"id": "kept", "plaintext": "le cessez-le-feu et un feu de forêt"},
-        {"id": "dropped", "plaintext": "le cessez-le-feu tient"},
-        {"id": "dropped_twice", "plaintext": "le cessez-le-feu tient mais le cessez-le-feu reste fragile"},
-    ])
+def test_read_barometre_keywords_drops_chunks_with_only_exclusions(con):
+    """Verify that a chunk with an exclusion and a keyword is kept, one with only an exclusion is dropped,
+    and one without any exclusion is kept even if its keyword has another form ("feux")."""
+    feu = [("feu", "changement_climatique_constat")]
+    _add_kw(con, "kept", "tf1", "2025-03-10 10:00:00", "le cessez-le-feu et un feu de forêt", feu)
+    _add_kw(con, "dropped", "tf1", "2025-03-10 11:00:00", "le cessez-le-feu tient", feu)
+    _add_kw(con, "dropped_twice", "tf1", "2025-03-10 12:00:00",
+            "le cessez-le-feu tient mais le cessez-le-feu reste fragile", feu)
+    _add_kw(con, "other_form", "tf1", "2025-03-10 13:00:00", "des feux de forêt", feu)
 
-    out = kw_utils.drop_chunks_with_only_exclusions(chunks, ["feu"], ["cessez le feu"])
+    out, n_excluded = _read(con, ["feu"], ["cessez le feu"])
 
-    assert list(out["id"]) == ["kept"]
+    assert sorted(out["id"]) == ["kept", "other_form"]
+    assert n_excluded == 2
 
 
 # ───────────────────────── add_adjacent_plaintexts_day ─────────────────────────

@@ -16,6 +16,7 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test` |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
+| `f/thematic_extracts` | — | `thematic_articles` (press, `print_media_db`) and `thematic_keywords` (audiovisual, `barometre`): light thematic tables of the schema `thematic_extracts`, configured by `thematic_jobs_config.yml` (Windmill only, no schedule, run by hand; entrypoints `entrypoints/thematic_articles.sh`, migrations of `alembic_factiva.ini`, and `entrypoints/thematic_keywords.sh`) |
 | `f/shared` | — | `docker_run` (runs a container) and `mattermost_alert` (failure alert) |
 | `f/secrets` | — | one secret variable per Kestra secret (not in the repository, see [Secrets](#secrets)) |
 

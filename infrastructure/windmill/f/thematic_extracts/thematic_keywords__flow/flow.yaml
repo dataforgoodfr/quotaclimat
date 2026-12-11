@@ -1,6 +1,8 @@
 summary: quotaclimat/thematic_keywords_flow
 description: Creates a light thematic table from
   scaleway_postgres.public.keyword and s3 in schema thematic_extracts.
+  The entrypoint (entrypoints/thematic_keywords.sh) applies the Alembic
+  migrations of the barometre first, then runs the job.
 value:
   modules:
     - id: run_thematic_keywords
@@ -11,9 +13,9 @@ value:
           entrypoint:
             type: static
             value:
-              - python
-              - -m
-              - quotaclimat.data_processing.thematic_extracts.thematic_keywords
+              - /bin/sh
+              - -c
+              - cd /app && /app/entrypoints/thematic_keywords.sh
           env:
             type: javascript
             expr: |-

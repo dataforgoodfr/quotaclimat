@@ -76,7 +76,7 @@ A schedule is a file `<name>.schedule.yaml` in the folder of its flow, pushed wi
 | `f/quotaclimat/barometre_catchup_daily` | `f/quotaclimat/barometre_catchup` | 03:00 | `quotaclimat/barometre-catchup` `daily_schedule` |
 | `f/quotaclimat/barometre_i18n_morning` | `f/quotaclimat/barometre_i18n` | 04:07 | `quotaclimat/barometre-i18n` `morning_schedule` |
 | `f/quotaclimat/main_pipeline_afternoon` | `f/quotaclimat/main_pipeline` | 12:30 | `quotaclimat/main-pipeline` `afternoon_schedule` |
-| `f/quotaclimat/mediatree_bucket_retention_daily` | `f/quotaclimat/mediatree_bucket_retention` | 05:17 | none (`enabled: false` until a first run by hand is checked) |
+| `f/quotaclimat/mediatree_bucket_retention_daily` | `f/quotaclimat/mediatree_bucket_retention` | 05:17 | none (Windmill only) |
 
 The files hold every field the server stores (`cron_version`, `no_flow_overlap`, `ws_error_handler_muted`): with one missing, each deploy would rewrite the schedule. As with Kestra, a run starts even if the previous one of the same schedule is still running (`no_flow_overlap: false`). Schedules run as the owner of `WINDMILL_TOKEN`.
 
@@ -166,7 +166,9 @@ Keep the Kestra flow in sync while Kestra is kept for a rollback.
 
 The advertising jobs no longer see a day in `GLACIER`: `list_available_part_starts` (`bucket_mediatree.py`) leaves its archives out, so manual corrections look for another occurrence and screenshots mark the occurrence `missing_source`.
 
-It uses the same key as the `barometre` flows (`f/secrets/SCW_ACCESS`/`SCW_SECRET`), which must be allowed to delete objects in the bucket. The schedule `mediatree_bucket_retention_daily` is deployed disabled: run the flow by hand with `dry_run`, then on one channel, before setting `enabled: true`.
+It uses the same key as the `barometre` flows (`f/secrets/SCW_ACCESS`/`SCW_SECRET`), which must be allowed to delete objects in the bucket. The schedule `mediatree_bucket_retention_daily` runs it every day with the defaults: once the backlog is caught up, a run only handles the few days that crossed 90 or 366 days since the day before.
+
+The first run on a bucket that was never cleaned is long (about 1.1 TB/h moved to `GLACIER`, measured on `franceinfotv`), close to the 6 h timeout of the jobs for every TV channel: catch it up by hand, a few channels per run (`channels`), after a `dry_run`, and check a channel with a new `dry_run` (nothing left to move or delete). The run can be restarted: the files already in `GLACIER` are skipped. To pause the schedule, set `enabled: false` in its file and deploy.
 
 ## Advertising split by transcript
 

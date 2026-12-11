@@ -193,9 +193,9 @@ def keyword_contexts(text_normalized: str, keywords_regex: str) -> list[tuple[st
 
 
 def find_ad_contexts(chunks: pd.DataFrame, first_day: date,
-                     keywords: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+                     keywords: list[str]) -> pd.DataFrame:
     """chunks: start (Paris time), plaintext_normalized, one row per distinct chunk. See ADS.
-    Returns the top terms (week, keyword, n_occurrences) and the ad contexts (week, context, n_chunks)."""
+    Returns the ad contexts (week, context, n_chunks)."""
     chunks = chunks.reset_index(drop=True)
     chunks = chunks.assign(week=chunks["start"].map(lambda s: (s.date() - first_day).days // AD_WINDOW_DAYS))
     # 1. top terms of each block, all channels together
@@ -220,7 +220,7 @@ def find_ad_contexts(chunks: pd.DataFrame, first_day: date,
               .groupby(["week", "context"])["chunk"].nunique().rename("n_chunks").reset_index())
     ad_contexts = (counts[counts["n_chunks"] >= AD_MIN_REPETITION]
                    .sort_values(["week", "n_chunks"], ascending=[True, False]).reset_index(drop=True))
-    return top_keywords, ad_contexts
+    return ad_contexts
 
 
 def remove_ads(text_normalized: str, ad_contexts: list[str]) -> str:
@@ -243,7 +243,7 @@ def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema
     Then 5. deletes the margin chunks, except the ones inside a period of the yaml."""
     table = f"{postgres_db}.{schema}.{destination_table}"
     keywords_regex = utils.terms_to_regex(keywords)
-    exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None
+    exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None #to clean up keywords found
     columns = ["channel_name", "start", "plaintext_normalized"]
     text_columns = ["plaintext_normalized", "plaintext_normalized_prev", "plaintext_normalized_next"]
     for period in periods:
@@ -266,14 +266,14 @@ def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema
             logging.warning(f"[ADS] Period {period['id']}: {n_days} days, its last block is shorter than "
                             f"{AD_WINDOW_DAYS} days and reaches {AD_MIN_REPETITION} repetitions less easily")
 
-        ### 2. Ad contexts, found on every distinct chunk once: the thematic chunks (margins included) and their
+        ### 2. Ad contexts found on every distinct chunk once: the thematic chunks (margins included) and their
         # neighbours (a neighbour can itself be a thematic chunk), all as (channel_name, start, text)
         distinct_chunks = pd.concat([
             chunks[columns],
             chunks[["channel_name", "start_prev", "plaintext_normalized_prev"]].set_axis(columns, axis=1),
             chunks[["channel_name", "start_next", "plaintext_normalized_next"]].set_axis(columns, axis=1),
         ]).dropna(subset=["plaintext_normalized"]).drop_duplicates(subset=["channel_name", "start"])
-        top_keywords, ad_contexts = find_ad_contexts(distinct_chunks, first_day, keywords)
+        ad_contexts = find_ad_contexts(distinct_chunks, first_day, keywords)
 
         ### 3. Texts of the table without the ads
         # a context that is an ad in one block is removed from the whole period

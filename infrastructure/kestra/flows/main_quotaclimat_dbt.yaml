@@ -33,7 +33,10 @@ inputs:
     description: "When true, rebuilds the incremental models of models/dashboards, models/homepage and emission_jour from the whole keywords table (about 35 minutes), instead of the last weeks only."
 
 tasks:
+  # A failed dbt run makes the task fail (DBT_EXIT_ON_ERROR), after the other dbt runs; allowFailure: curated still
+  # runs and the calling flows go on, as before, the execution ends in WARNING.
   - id: dbt_run_transformations
+    allowFailure: true
     shmSize: 6gb
     type: io.kestra.plugin.docker.Run
     containerImage: "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest"
@@ -65,6 +68,7 @@ tasks:
       LABELSTUDIO_INGESTION_POSTGRES_PASSWORD: "{{ secret('POSTGRES_PASSWORD_READ') }}"
       LABELSTUDIO_POSTGRES_HOST: "{{ secret('POSTGRES_HOST') }}"
       LABELSTUDIO_POSTGRES_PORT: 22737
+      DBT_EXIT_ON_ERROR: "true"
       POSTGRES_USER: "{{ secret('POSTGRES_USER') }}"
       POSTGRES_HOST: "{{ secret('POSTGRES_HOST') }}"
       POSTGRES_PASSWORD: "{{ secret('POSTGRES_PASSWORD') }}"

@@ -12,6 +12,9 @@ description: |-
   The incremental models of models/dashboards and models/homepage recompute only
   the last weeks (1 by default: from the Monday of the previous week). With full_refresh they are rebuilt from the whole
   keywords table (dbt.sh does it by itself on the first day of each month).
+  A failed dbt run makes the first step fail (DBT_EXIT_ON_ERROR), after the other
+  dbt runs; continue_on_error: curated still runs and the calling flows go on, as
+  before, the failure only shows on the step.
 value:
   modules:
   - id: dbt_run_transformations
@@ -39,6 +42,7 @@ value:
             POSTGRES_DB: barometre
             POSTGRES_PORT: 22737
             LABELSTUDIO_POSTGRES_PORT: 22737
+            DBT_EXIT_ON_ERROR: "true"
         secret_env:
           type: static
           value:
@@ -65,6 +69,7 @@ value:
           type: static
           value: true
       tag_override: dbt_serial
+    continue_on_error: true
   - id: curated_and_metabase_docs
     summary: curated and metabase docs
     value:

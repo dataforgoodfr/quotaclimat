@@ -29,6 +29,8 @@ Both read `POSTGRES_HOST`/`POSTGRES_PORT`/`POSTGRES_USER`/`POSTGRES_PASSWORD`/`P
 
 Every model runs with `SET LOCAL work_mem = '128MB'` (`+pre-hook` of `dbt_project.yml`, dbt var `dbt_work_mem`): the database default (12 MB in prod, `infrastructure/live/barometre/template/database.tf`) is sized for its 200 connections and makes the large models spill their sorts and hashes to disk. `SET LOCAL` only applies to the transaction of the model; the other connections keep the default.
 
+Every model also runs without parallel query (`SET LOCAL max_parallel_workers_per_gather = 0`, dbt var `dbt_max_parallel_workers_per_gather`). A parallel hash join keeps its hash table in the dynamic shared memory of the server (`/dev/shm`), in segments of `work_mem` x `hash_mem_multiplier` (2), so 256 MB, more than the managed Postgres has: `analytics.publicites` failed with `could not resize shared memory segment ... No space left on device` from December 2026. Without parallel query the hash tables stay in the memory of the process. Little is lost in prod: at most 1 parallel worker per query (`max_parallel_workers_per_gather = 1` on the server), and the 4 dbt threads already use the 4 vCPUs of the node. The `shm_size` of the dbt container (Windmill/Kestra) has no effect on it: it is the client's, not the server's.
+
 ## Models
 
 ### `homepage/`

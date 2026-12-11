@@ -117,6 +117,8 @@ The queue is per step, not per run: for two runs A and B started together, the o
 
 Inputs of `f/quotaclimat/dbt` (default `false`, applied with `?? false`): `only_analytics` runs `dbt.sh analytics` and `full_refresh` runs `dbt.sh full-refresh`. By default the incremental models of `models/dashboards`, `models/homepage` and `emission_jour` recompute only the weeks since the Monday of the previous week (env `DBT_LOOKBACK_WEEKS`); `full_refresh` rebuilds them from the whole `keywords` table (about 35 minutes), as `dbt.sh` does by itself on the first day of each month. See [`kestra_flows.md`](kestra_flows.md#4-dbt_run_transformations-models).
 
+Its first step sets `DBT_EXIT_ON_ERROR=true` and has `continue_on_error: true`: a failed `dbt run` marks the step as failed (after the other `dbt run`s), while `curated_and_metabase_docs` still runs and the calling flows go on, as before. Look at the step, not at the flow's status, to see a dbt failure.
+
 ## Secrets
 
 The flows read the secrets as `f/secrets/<NAME>`, the names of the Kestra secrets. To add one:

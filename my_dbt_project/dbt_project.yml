@@ -41,8 +41,15 @@ models:
     # models (ad_occurrence_tunnels, publicites, emission_jour...) spill to disk. SET LOCAL: the transaction of
     # the model only, the other connections keep the default. Prod node db-dev-l (8 GB): 4 dbt threads x a few
     # sorts / hashes each stay within the memory left by shared_buffers.
+    # No parallel query (max_parallel_workers_per_gather = 0): a parallel hash join keeps its hash table in the
+    # dynamic shared memory of the server (/dev/shm), sized by work_mem x hash_mem_multiplier (2) = 256 MB per
+    # segment, more than the managed Postgres (Scaleway) has: "could not resize shared memory segment ... No space
+    # left on device" (analytics.publicites, December 2026). Without it, the hash tables stay in the memory of the
+    # process. Little is lost: 1 parallel worker at most per query in prod, and the 4 dbt threads already use the
+    # 4 vCPUs of the node.
     +pre-hook:
       - "SET LOCAL work_mem = '{{ var('dbt_work_mem', '128MB') }}'"
+      - "SET LOCAL max_parallel_workers_per_gather = {{ var('dbt_max_parallel_workers_per_gather', 0) }}"
     # Config indicated by + and applies to all files under models/example/
     analytics:
       +grants: &analytics_grants

@@ -20,6 +20,9 @@ PRICING = {
     "mistral-large-2411": (2.00, 6.00),
 }
 
+# Fixed seed so that re-running the same segments gives answers as close as possible.
+RANDOM_SEED = 42
+
 
 class MisinfoResult(BaseModel):
     analysis: str
@@ -37,15 +40,18 @@ async def classify_one(
     text: str,
     model: str,
     user_prefix: str = "Analyse cet extrait et détecte une éventuelle désinformation :\n\n",
+    output_format: type[BaseModel] = MisinfoResult,
+    seed: int = RANDOM_SEED,
 ) -> tuple[MisinfoResult, int, int]:
     """Classify a single text.  Returns (result, input_tokens_est, output_tokens_est)."""
     async with semaphore:
         logging.info(f"[{index + 1}/{total}] Classifying...")
-        async with RunContext(model=model, output_format=MisinfoResult) as run_ctx:
+        async with RunContext(model=model, output_format=output_format) as run_ctx:
             run_result = await client.beta.conversations.run_async(
                 run_ctx=run_ctx,
                 instructions=system_prompt,
                 inputs=[{"role": "user", "content": f"{user_prefix}{text}"}],
+                completion_args={"temperature": 0, "random_seed": seed},
             )
         output_text = run_result.output_entries[0].content if run_result.output_entries else ""
         input_tokens = len(system_prompt + text) // 4

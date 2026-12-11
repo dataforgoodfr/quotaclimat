@@ -23,7 +23,7 @@ For each perimeter, the pipeline then works as follows:
 
 Both `rrs-insecurity` and `rrs-pollution` read the full `segments`/`cases` table for a subject/date window regardless of which perimeter (baromètre or extended) wrote each row, since nothing in those tables says which one did, so their misinformation-detection step always configures S3 credentials for **both** buckets (see their sections below).
 
-[`main-pipeline`](#main-pipeline) chains the two projects every day. It runs the extended perimeter first, then the baromètre, and after each one it runs the three RRS subjects. At the end, it updates the Metabase questions whose SQL is versioned in `metabase/` ([`metabase-sync`](#metabase-sync)).
+[`main-pipeline`](#main-pipeline) chains the two projects every day. It runs the extended perimeter first, then the baromètre, and after each one it runs the four RRS subjects. At the end, it updates the Metabase questions whose SQL is versioned in `metabase/` ([`metabase-sync`](#metabase-sync)).
 
 Each flow has its own diagram. Read it top to bottom: every horizontal lane is one Kestra task, in execution order. Inside a lane, the left side shows what the task reads, the middle shows the code it runs, and the right side shows what it writes. When a store written by one step is read by the next, it appears in both lanes (for example `S3: mediatree` at the end of step 1 and at the start of step 2).
 
@@ -31,11 +31,12 @@ Each flow has its own diagram. Read it top to bottom: every horizontal lane is o
 |---|---|---|---|
 | [`main-pipeline`](#main-pipeline) | `quotaclimat` | `main_quotaclimat_mainpipeline.yaml` | cron 01:10 and 12:30 |
 | [`extended-perimeter`](#extended-perimeter) | `rrs` | `main_rrs_extendedperimeter.yaml` | `main-pipeline` step 1 |
-| [`barometre`](#barometre) | `quotaclimat` | `main_quotaclimat_barometre.yaml` | `main-pipeline` step 5 |
-| [`rrs-climate`](#rrs-climate) | `rrs` | `main_rrs_climate.yaml` | `main-pipeline` steps 2 and 6 |
-| [`rrs-insecurity`](#rrs-insecurity) | `rrs` | `main_rrs_insecurity.yaml` | `main-pipeline` steps 3 and 7 |
-| [`rrs-pollution`](#rrs-pollution) | `rrs` | `main_rrs_pollution.yaml` | `main-pipeline` steps 4 and 8 |
-| [`metabase-sync`](#metabase-sync) | `quotaclimat` | `main_quotaclimat_metabasesync.yaml` | `main-pipeline` step 9, or by hand |
+| [`barometre`](#barometre) | `quotaclimat` | `main_quotaclimat_barometre.yaml` | `main-pipeline` step 6 |
+| [`rrs-climate`](#rrs-climate) | `rrs` | `main_rrs_climate.yaml` | `main-pipeline` steps 2 and 7 |
+| [`rrs-insecurity`](#rrs-insecurity) | `rrs` | `main_rrs_insecurity.yaml` | `main-pipeline` steps 3 and 8 |
+| [`rrs-pollution`](#rrs-pollution) | `rrs` | `main_rrs_pollution.yaml` | `main-pipeline` steps 4 and 9 |
+| [`rrs-purchase-power`](#rrs-purchase-power) | `rrs` | `main_rrs_purchasepower.yaml` | `main-pipeline` steps 5 and 10 |
+| [`metabase-sync`](#metabase-sync) | `quotaclimat` | `main_quotaclimat_metabasesync.yaml` | `main-pipeline` step 11, or by hand |
 | [`dbt`](#dbt) | `quotaclimat` | `main_quotaclimat_dbt.yaml` | step 4 of `barometre` and `barometre-catchup`, `dbt-analytics` |
 | [`dbt-analytics`](#dbt-analytics) | `quotaclimat` | `main_quotaclimat_dbtanalytics.yaml` | by hand |
 | [`export-report-data`](#export-report-data) | `quotaclimat` | `main_quotaclimat_exportreportdata.yaml` | by hand |
@@ -62,14 +63,14 @@ Except for the subflow calls (`main-pipeline`, `dbt` calls), every task is an `i
 |---|---|---|
 | `namespace-barometre/quotaclimat_base:latest` | this repo (`Dockerfile`) | ingest, keyword detection, dbt in `barometre*` and `extended-perimeter` |
 | `misinformation/label-misinformation:latest` | [`dataforgoodfr/climateguard`](https://github.com/dataforgoodfr/climateguard) (`jobs/label_misinformation`) | `detect_misinformation` in `barometre`, `barometre-catchup`, `barometre-i18n`, `extended-perimeter` |
-| `rrs-prod/rrs-base:prod` | this repo (`rrs/Dockerfile`) | every task of `rrs-climate`, `rrs-insecurity` and `rrs-pollution` |
+| `rrs-prod/rrs-base:prod` | this repo (`rrs/Dockerfile`) | every task of `rrs-climate`, `rrs-insecurity`, `rrs-pollution` and `rrs-purchase-power` |
 | `rrs-prod/rrs-pulsar:prod` | this repo (`rrs/Dockerfile.pulsar`) | `pulsar-themes` |
 
 ### Date window
 
 `barometre`, `barometre-catchup`, `barometre-i18n` and `extended-perimeter` take `days_back` and an optional `start_date`. Kestra converts `start_date` (or `now()` when it is empty) to an epoch in `START_DATE`, and passes `days_back` as `NUMBER_OF_PREVIOUS_DAYS`. The Python jobs process the `days_back` days before `START_DATE`. Because Kestra always sets `START_DATE`, the fallback in `api_import.py` that looks for gaps in the `keywords` table is never used by these flows.
 
-The RRS flows (`rrs-climate`, `rrs-insecurity`, `rrs-pollution`, `pulsar-themes`) take `start_date`/`end_date` as `YYYY-MM-DD` strings and `days_back`. When nothing is set, each script picks its own window (described per step below).
+The RRS flows (`rrs-climate`, `rrs-insecurity`, `rrs-pollution`, `rrs-purchase-power`, `pulsar-themes`) take `start_date`/`end_date` as `YYYY-MM-DD` strings, both inclusive (a flow adds a day to `END_DATE` for the scripts whose end is exclusive: `import_segments`, `import_cases`, `filter_keywords`), and `days_back`. When nothing is set, each script picks its own window (described per step below).
 
 ### Technologies
 
@@ -106,26 +107,28 @@ The orchestrator of the daily chain. It runs no code of its own: each task is an
 
 | Input | Default | Effect |
 |---|---|---|
-| `with_rrs` | `true` | `false` skips steps 1-4 and 6-8 (`runIf`), so only `barometre` and `metabase-sync` run |
-| `days_back` | `1` | Passed to `extended-perimeter` and `barometre` |
-| `start_date` | today | Passed to `extended-perimeter` and `barometre` as `YYYY-MM-DD` |
+| `with_rrs` | `true` | `false` skips steps 1-5 and 7-10 (`runIf`), so only `barometre` and `metabase-sync` run |
+| `days_back` | `1` | Passed to `extended-perimeter` and `barometre`; sets the start of the RRS window |
+| `start_date` | today | Passed to `extended-perimeter` and `barometre` as `YYYY-MM-DD`; end of the RRS window |
 
 Steps:
 1. `extended_perimeter`: [`extended-perimeter`](#extended-perimeter) with `days_back`, `start_date`.
-2. `rrs_climate_extended`: [`rrs-climate`](#rrs-climate) with `source=extended`, `run_clustering=false`.
-3. `rrs_insecurity_extended`: [`rrs-insecurity`](#rrs-insecurity) with `source=extended`, `run_clustering=false`.
-4. `rrs_pollution_extended`: [`rrs-pollution`](#rrs-pollution) with `source=extended`, `run_detect_misinformation_rag=false`, `run_clustering=false`.
-5. `barometre`: [`barometre`](#barometre) with `days_back`, `start_date`.
-6. `rrs_climate`: [`rrs-climate`](#rrs-climate) with its defaults (`source=barometre`, clustering on).
-7. `rrs_insecurity`: [`rrs-insecurity`](#rrs-insecurity) with its defaults (`source=barometre`, clustering on).
-8. `rrs_pollution`: [`rrs-pollution`](#rrs-pollution) with its defaults (`source=barometre`, RAG fact-checking and clustering on).
-9. `metabase_sync`: [`metabase-sync`](#metabase-sync) with `apply=true`, `force=true`, last so that the tables its queries read are all built.
+2. `rrs_climate_extended`: [`rrs-climate`](#rrs-climate) with the RRS window (see below), `source=extended`, `run_clustering=false`.
+3. `rrs_insecurity_extended`: [`rrs-insecurity`](#rrs-insecurity) with the RRS window, `source=extended`, `run_clustering=false`.
+4. `rrs_pollution_extended`: [`rrs-pollution`](#rrs-pollution) with the RRS window, `source=extended`, `run_detect_misinformation_rag=false`, `run_clustering=false`.
+5. `rrs_purchase_power_extended`: [`rrs-purchase-power`](#rrs-purchase-power) with the RRS window, `source=extended`, `run_clustering=false`.
+6. `barometre`: [`barometre`](#barometre) with `days_back`, `start_date`.
+7. `rrs_climate`: [`rrs-climate`](#rrs-climate) with the RRS window and its defaults (`source=barometre`, clustering on).
+8. `rrs_insecurity`: [`rrs-insecurity`](#rrs-insecurity) with the RRS window and its defaults (`source=barometre`, clustering on).
+9. `rrs_pollution`: [`rrs-pollution`](#rrs-pollution) with the RRS window and its defaults (`source=barometre`, RAG fact-checking and clustering on).
+10. `rrs_purchase_power`: [`rrs-purchase-power`](#rrs-purchase-power) with the RRS window and its defaults (`source=barometre`, clustering on).
+11. `metabase_sync`: [`metabase-sync`](#metabase-sync) with `apply=true`, `force=true`, last so that the tables its queries read are all built.
 
 ### Failure alert
 
 When a step fails, the flow-level `errors:` block posts a message to Mattermost (not for `metabase_sync`, whose `allowFailure: true` ends the run as WARNING). It is a `ForEach` over the comma-separated URLs of the `MATTERMOST_WEBHOOK_URLS` secret (incoming webhooks, one per channel), with `concurrencyLimit: 0` so that a failing webhook does not block the others. Each iteration POSTs a JSON message (`io.kestra.plugin.core.http.Request`: the notifications plugin is not bundled in the Kestra image) naming the first failed task and links to the execution of the failed subflow in the Kestra UI (`kestra.url`, set in the Kestra compose config, plus the `namespace/flowId` of the step from the flow's `subflows` variable, to update when a step is added). See `infrastructure/Readme.md`, "Failure alerts (Mattermost)". It can be tested end to end in dev (see the dev twins below).
 
-The RRS subflows receive no dates: `rrs-climate` resumes from what is already in the `rrs` DB, `rrs-insecurity` uses its own `days_back` default of 1, and `rrs-pollution`'s `filter_keywords` step likewise resumes from the latest `environmental_health` segment already in `rrs.segments` through now.
+The RRS window: every RRS subflow receives `start_date` = `start_date` (or today) minus `days_back` and `end_date` = `start_date` (or today), inclusive, the same days as `extended-perimeter` and `barometre`. Without these explicit dates `import_segments` resumed from the latest segment in the `rrs` DB while `import_cases` read every case of `task_global_completion`, so a run over several days failed on the `cases` → `segments` foreign key.
 
 ## barometre
 
@@ -245,7 +248,7 @@ The same four steps and the same code as [`barometre`](#barometre), run for the 
 | `ingest_data_to_s3` | Bucket `mediatree-corlab-prod`, written with `CORLAB_SCW_ACCESS`/`CORLAB_SCW_SECRET`. Objects get a `country=corlab/` prefix. |
 | `detect_keywords` | Writes to the Corlab Postgres (`CORLAB_PG_HOST`, port 6436) with `CORLAB_PG_USER`, the owner of the database, because `alembic upgrade head` needs DDL rights. `CORLAB_PERIMETER=true` loads only the Corlab program grid into `program_metadata`. |
 | `detect_misinformation` | `misinformation-corlab-prod` bucket, Mistral (`mistral-small-2603`, `MISTRAL_API_KEY`) as in `barometre`, reads the Label Studio database with the same read user, looks back `days_back` days (not `+1`). |
-| `dbt_run_transformations` | `CORLAB_PERIMETER=true`: Label Studio ingestion reads only the Corlab project (id 25, `db_config_corlab_perimeter`; the other countries' annotations stay out), and dbt grants `select` to the prod roles (`rrs-read-dev`, `rrs-read-prod`, `climateguard-reader-user`, `metabase-analytics-prod`). No `EXTERNAL_SOURCES_DRIVE_FOLDER`, so the Google Sheets download is skipped. |
+| `dbt_run_transformations` | `CORLAB_PERIMETER=true`: Label Studio ingestion reads only the Corlab project (id 25, `db_config_corlab_perimeter`; the other countries' annotations stay out). It reads the Label Studio database of the orchestrator with the read-only user (`LABELSTUDIO_INGESTION_POSTGRES_USER/PASSWORD` = `POSTGRES_USER_READ`/`POSTGRES_PASSWORD_READ`, `LABELSTUDIO_POSTGRES_HOST` = `POSTGRES_HOST`, port 22737) and writes to the Corlab Postgres. dbt grants `select` to the prod roles (`rrs-read-dev`, `rrs-read-prod`, `climateguard-reader-user`, `metabase-analytics-prod`). No `EXTERNAL_SOURCES_DRIVE_FOLDER`, so the Google Sheets download is skipped. |
 | `curated_and_metabase_docs` | Not run. |
 
 ## rrs-climate
@@ -259,7 +262,7 @@ Copies the climate chunks and the misinformation cases of a source DB into the R
 | Input | Default | Effect |
 |---|---|---|
 | `source` | `barometre` | `barometre`: OME DB (port 22737), bucket `mediatree`, `SOURCE_COUNTRY_CODE=fra`, Label Studio project 6 / tab 121. `extended`: `extended-perimeter` DB on the RRS host (port 18492), bucket `mediatree-extended-perimeter-prod`, `ext-fra`, project 24 / tab 139. Both are read with the `RRS_BAROMETRE_READ_*` user. |
-| `start_date`, `end_date` | empty | Explicit window for all steps |
+| `start_date`, `end_date` | empty | Explicit window for all steps, both inclusive (the flow adds a day to `END_DATE` for `import_segments` and `import_cases`, whose end is exclusive) |
 | `days_back` | empty | Window for clustering only |
 | `run_clustering` | `true` | `false` skips step 3 |
 
@@ -314,6 +317,16 @@ Insecurity/immigration has no keyword pipeline in the OME, so this flow detects 
 ### 3. `clustering`
 
 Same code as [`rrs-climate` step 3](#3-clustering-narratives-only-when-run_clustering) with `SUBJECT=insecurity`. Since `days_back` is always set here, it clusters the cases of the `DAYS_PRIOR` window instead of looking for unprocessed days.
+
+## rrs-purchase-power
+
+*(No diagram yet — see "Updating the diagrams" below to add one.)*
+
+Purchase power (`purchase_power`: what it costs to live, what people earn or receive, what the State takes in and spends) follows the same three steps as [`rrs-insecurity`](#rrs-insecurity), with the same inputs (`source`, `days_back` defaulting to 1, `start_date`, `end_date`, `run_clustering`), secrets and `rrs-base` image, and `SUBJECT=purchase_power`. It runs in `main-pipeline` (steps 5 and 10) and can also be run by hand (`rrs-dev` namespace for tests). The image must contain the purchase power code (dictionary, definition, grid).
+
+- **`analyse_keywords`:** same code as insecurity with the purchase power dictionary (990 keywords, 153 `weak`). Matching is by lemma (`MATCH_MODE`, default `lemma`): a `weak` keyword is not enough on its own.
+- **`detect_misinformation`:** unlike insecurity, the model gives no verdict. It answers a grid of questions (theme, advert, type of claim, corrected in the extract, checkable element, general fact, doubt, French or EU law cited) and the code computes a priority score from 0 to 100 (`misinformation_detection/grid.py`). Each on-theme segment is graded twice, and a third time if the two labels differ (`GRID_RUNS`, default 3, is the maximum number of passes). Only the `prioritaire` segments (score of 90 or more) are upserted into `cases`, with `[priorité=…/100 passages=…]` and the question to check in `model_reason`; none of the labels means misinformation. See `rrs/README.md`, "Grid scoring".
+- **`clustering`:** same code as [`rrs-climate` step 3](#3-clustering-narratives-only-when-run_clustering) with `SUBJECT=purchase_power`, on the cases of the `DAYS_PRIOR` window. It groups the claims to fact-check, not confirmed misinformation.
 
 ## rrs-pollution
 

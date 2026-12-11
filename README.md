@@ -1,6 +1,7 @@
 # L’Observatoire des médias sur l’écologie (OME) ![badge](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/polomarcus/579237daab71afbb359338e2706b7f36/raw/test.json)
 
 
+
 ![](quotaclimat/utils/coverquotaclimat.png)
 The OME is run by a consortium of organisations comprising [Data for Good](https://dataforgood.fr/), [Eleven Strategy](https://eleven-strategy.fr/), [Expertises Climat](https://expertisesclimat.fr/), [Mediatree](https://mediatree.fr/), [Pour plus de climat dans les médias](https://climatmedias.org/), [QuotaClimat](https://quotaclimat.org/) and [éclaircies](https://eclaircies.co/). 
 
@@ -257,7 +258,7 @@ Every log line of a channel starts with its name (`tf1 | INFO - ...`, `set_log_p
 
 There is no default value: without channels, or without a start date for a channel that has no occurrence, the job fails before processing anything. When the week to process is not complete in Mediatree's bucket yet, the job stops without doing anything, so a scheduled catch-up stops by itself. Mediatree delivers a day about 24 hours after it ends, and the last Sunday show (with its margin) can end on Monday morning: a week is processed from the Monday after it, midnight Paris time, plus `MEDIATREE_DATA_DELAY_HOURS` (default 30, so from Tuesday 6 a.m.). The check also applies with `START_DATE`: a week processed with its last day missing would not be taken again, the next run starting from the Monday after its last occurrence.
 
-The chunks of the week are first compared with the ads already in `advertising.ad` (`e03_already_identified_advertising.py`). Only the ads detected less than 3 months before the Monday of the processed week are searched for (`KNOWN_AD_MAX_AGE`): first detection or last occurrence not deleted, on any channel. An older ad that is broadcast again is detected as a new ad.
+The chunks of the week are first compared with the ads already in `advertising.ad` (`e03_already_identified_advertising.py`). Only the ads detected less than 3 months before the Monday of the processed week are searched for (`KNOWN_AD_MAX_AGE`): first detection or last occurrence not deleted, on any channel. An older ad that is broadcast again is detected as a new ad. A broadcast is matched to an ad when every chunk of the ad matches the next chunks of the week (from the start of the ad, or from its middle at the start of a recording). When several ads match the same broadcast (two spots of an advertiser sharing their music or voice, for instance), the ads (`fragment_type` `advertising` or `AD`) win over the other content, a match from the start of an ad over one from its middle, then the ad covering the most chunks of the week (the longer version of a spot over the shorter version that is its beginning), then the most similar one: mean score of its matched chunks (`FingerprintsCompare.matching_score`, the score compared with the similarity threshold, kept from the comparison rather than computed again). A broadcast matched to an ad more than `AD_PERIOD` (61 days) after its first detection goes to the child of the ad, a new ad created at its first such broadcast with the fingerprints of the ad, then exported and classified like any new ad (`database_storage`, `tools/ad_period.py`, see `s04_consolidation/e04_split_by_period/README.md`).
 
 The comparisons of fingerprints of `chunk_identification` (a task per page of 1000 ads of the database) and `chunk_grouping` (a task per range of 500 chunks of the week, candidate search and comparison) run in the `AUDIO_WORKERS` processes (`s01_detection/tools/parallel.py`). The fingerprints of the week are given to them once, packed in numpy arrays (with the fork start method, the workers share them without copy). The garbage collector is frozen (`gc.freeze()`, `frozen_gc` of `parallel.py`) while a pool of workers lives, the audio processing pool included: otherwise the full collections of each worker write in the Python objects inherited from the main process (the chunks of the week), and each worker gets its own copy of them. `fragment_classification` stays in one process: its merges of groups that follow each other (`Classification: merging <n> couples of groups` in the logs) only visit the fragments of the two groups.
 
@@ -315,6 +316,16 @@ The `apt-get install` layers take the current month as `APT_REFRESH` build argum
 The version bump on `main` changes `pyproject.toml` at every merge. So that it doesn't invalidate the cache of `poetry install`, the Dockerfiles install the dependencies from a copy of `pyproject.toml` whose version is replaced by `0.0.0` (`deps` stage); the image keeps the real `pyproject.toml`.
 
 In the runtime stage of the Dockerfiles, everything after the venv is a `COPY --link` and there is no `RUN`: each of these layers is built on its own, so a deployment that only changes the code doesn't download the venv layer from the cache, it only pushes the new code layers. The `poetry install` layer drops Poetry's download cache (`rm -rf $POETRY_CACHE_DIR`), and Poetry itself is installed into the venv in the `builder` stage (the entrypoints use `poetry run`).
+
+### Manual build, without GitHub Actions
+When GitHub Actions cannot run (e.g. the GitHub account is locked for billing), [.github/scripts/manual_build_and_push.sh](.github/scripts/manual_build_and_push.sh) builds both images from a fresh clone of `main` as it is on GitHub (never a branch, nor your own checkout: only the files tracked by git), for `linux/amd64`, checks that every file of `/app` (the venv aside) is tracked by git, and pushes them tagged with the short commit SHA and `latest`. Log in to the registry first (`scw registry login`).
+
+```bash
+./.github/scripts/manual_build_and_push.sh --no-push   # build and check only
+./.github/scripts/manual_build_and_push.sh             # push to namespace-barometre as quotaclimat_base_manual / quotaclimat_with_media_tools_manual
+```
+
+By default the images go to the production registry (`namespace-barometre`, which holds only images of `main`) under other names (`--suffix _manual`), so nothing runs them unless pointed at `quotaclimat_base_manual:latest`. Production names need `--suffix '' --prod-names`; the Scaleway jobs then follow with `update_scaleway_jobs.sh <registry> <sha>`. With `--prod-names`, `latest` is only tagged with `--latest`: Windmill runs `quotaclimat_base:latest`, so it puts the image in production at the next `main-pipeline`. `--no-latest` leaves `latest` out in every case. Unlike the workflow, the script doesn't bump the version in `pyproject.toml` (nothing reads it) and doesn't run the tests.
 
 Learn [more here.](https://www.scaleway.com/en/docs/tutorials/use-container-registry-github-actions/)
 
@@ -534,17 +545,19 @@ For what each flow does step by step (code run, data read and written, technolog
 
 The diagram covers all prod flows in `infrastructure/kestra/flows/` (dev flows mirror them). It is generated with [Archify](https://github.com/tt-a1i/archify) from `docs/diagrams/kestra_flows.archify.json`; to update it, edit that file (or ask an agent with the Archify skill to regenerate it) and re-export the HTML to `docs/diagrams/kestra_flows.html` and the PNG to `docs/images/kestra_flows.png`.
 
-The `main-pipeline` flow (`main_quotaclimat_mainpipeline.yaml`) runs twice a day, at 01:10 and 12:30 (Europe/Paris), and is the only trigger of this chain. The `with_rrs` input (boolean, default `true`) skips steps 1-4 and 6-8 when set to `false`, so only `barometre` runs. Each step is a `Subflow` task with `wait: true` and `transmitFailed: true`, so a failed step stops the rest of the run:
+The `main-pipeline` flow (`main_quotaclimat_mainpipeline.yaml`) runs twice a day, at 01:10 and 12:30 (Europe/Paris), and is the only trigger of this chain. The `with_rrs` input (boolean, default `true`) skips steps 1-5 and 7-10 when set to `false`, so only `barometre` runs. Each step is a `Subflow` task with `wait: true` and `transmitFailed: true`, so a failed step stops the rest of the run:
 1. `extended-perimeter`
 2. `rrs-climate` with `source=extended`, `run_clustering=false`
 3. `rrs-insecurity` with `source=extended`, `run_clustering=false`
 4. `rrs-pollution` with `source=extended`, `run_detect_misinformation_rag=false`, `run_clustering=false`
-5. `barometre`
-6. `rrs-climate` on the `barometre` source (with clustering)
-7. `rrs-insecurity` on the `barometre` source (with clustering)
-8. `rrs-pollution` on the `barometre` source (with RAG fact-checking and clustering)
+5. `rrs-purchase-power` with `source=extended`, `run_clustering=false`
+6. `barometre`
+7. `rrs-climate` on the `barometre` source (with clustering)
+8. `rrs-insecurity` on the `barometre` source (with clustering)
+9. `rrs-pollution` on the `barometre` source (with RAG fact-checking and clustering)
+10. `rrs-purchase-power` on the `barometre` source (with clustering)
 
-`barometre`, `rrs-climate`, `rrs-insecurity` and `rrs-pollution` have no schedule or flow trigger of their own anymore; run them manually or through `main-pipeline`. See `rrs/README.md` for how RRS reads the extended source.
+`barometre`, `rrs-climate`, `rrs-insecurity`, `rrs-pollution` and `rrs-purchase-power` have no schedule or flow trigger of their own anymore; run them manually or through `main-pipeline`. See `rrs/README.md` for how RRS reads the extended source.
 
 The dev environment has the same structure (`main-pipeline` in `quotaclimat-dev`, with the other flows in `rrs-dev`: `main_quotaclimatdev_mainpipeline.yaml`, `main_rrsdev_climate.yaml`, `main_rrsdev_insecurity.yaml`, `main_rrsdev_pollution.yaml`, `main_rrsdev_extendedperimeter.yaml`) plus `main_quotaclimatdev_barometre.yaml` (`quotaclimat-dev`), using the `_DEV` secrets and `-dev` buckets. The dev `main-pipeline` has no schedule: run it manually.
 
@@ -576,6 +589,23 @@ Env variables used :
 * MIN_REPETITION (integer) : default 15 - Number of minimum repetition of a stop word
 * CONTEXT_TOTAL_LENGTH (integer) : default 80 - the length of the advertising context (sentence) saved
 * FILTER_DAYS_STOP_WORD (integer): default 30 - number of days to filter the last stop words saved from - to speed up update execution
+* AD_STOP_WORDS (boolean): default true - also saves stop word candidates from the ads detected by the advertising pipeline (see below)
+* AD_STOP_WORD_MIN_REPETITION (integer): default 2 - number of broadcasts of an ad where the same context must be said
+* AD_STOP_WORD_CONTENT_TYPES (list): default `AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER` - content types of the ads read
+* AD_STOP_WORD_VALIDATED (boolean): default true - `validated` of the stop words saved from the ads (false: saved for a human review)
+
+A stop word is compared with the text without case, punctuation or spacing (`detect_keywords.remove_stopword`): the transcription format of Mediatree changed in August 2026 (capitals, punctuation, `l 'isolation` instead of `l' isolation`), and the stop words saved before and after must match both formats.
+
+### Stop word candidates from the ad detection
+The job also reads the words of the subtitles (`keywords.srt`) said during the classified ads of the advertising pipeline (`advertising.ad_occurrence` of the content types `AD_STOP_WORD_CONTENT_TYPES`) and saves the context of each keyword said in them (`CONTEXT_TOTAL_LENGTH` characters, cut inside the ad) when it was said in at least `AD_STOP_WORD_MIN_REPETITION` broadcasts (`stop_word/ad_stop_words.py`). They are saved with `validated = true` (an ad detected and classified is not reviewed again), `source = 'ad_detection'` and their `ad_id`: the next imports and updates leave them out of the keywords, like the other stop words. To list them: `SELECT * FROM stop_word WHERE source = 'ad_detection';`, to refuse one, see "Remove a stop word" below. A context already in the table is never overwritten, so a stop word refused by hand stays refused.
+
+## Keywords said during the ads ("hors pub" columns)
+The ads found by the advertising pipeline (weekly detection, then the classification) are left out of new "hors pub" columns of the barometer, built by dbt; the historical columns keep the method of the years before, to compare with them. From the dbt var `ad_keyword_start_date` (default 2026-01-01), with the ads of the content types `ad_keyword_content_types` (default `AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER`):
+* their airtime leaves the denominator (`ad_airtime_intervals`, `ad_airtime_program_day`, `emission_jour.pub_heures`);
+* the keywords said during them leave the numerator (`keywords_hors_pub`, recomputed from `keywords.keywords_with_timestamp`; `public.keywords` is not changed);
+* the "hors pub" columns: `sum_duration_minutes_hors_pub` and `% ... hors pub` of `core_query_environmental_shares`, `avg_hors_pub` of `homepage_environment_by_media_by_month`, `..._hors_pub_heures` of `emission_jour` and `..._hors_pub_...` of `curated.emission_jour`.
+
+These models are rebuilt in full at each run (the incremental ones in their window, in full on the first day of each month): an ad classified or corrected late changes the figures at the next run, with no reprocessing of the keywords. See `my_dbt_project/README.md`. The stop words saved from the ads (above) change the historical columns too, for the segments imported or updated after they are saved.
  
 ## Remove a stop word
 To remove a false positive, we set to false the `validated` attribute :

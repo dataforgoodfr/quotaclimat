@@ -23,7 +23,7 @@ Run each with `poetry run python -m quotaclimat.data_ingestion.advertising.s03_c
 - **Selects** the ads with `prediction_status IS NULL` (and not `fragment_type='no_data'`), the newest first; `CHANNEL` keeps those broadcast on one channel.
 - **Sends** the video (a presigned URL) and the prompt `prompts/ad_type.yaml`: its system prompt lists the sectors of the taxonomy (`{{ sector_list }}`), its user prompt gives the transcript (`{{ transcript }}`).
 - **The answer** must fit `build_ad_classification_model(taxonomy.SECTORS)` (`classification_schema.py`). The schema is sent to the endpoint, which constrains the answer to it (guided decoding), and the answer is then validated with pydantic: `sector_code` is one of the taxonomy's sectors; sector, brand and product are emptied unless `content_type` is `AD`; `cut_off_point` only when `completeness` is `CUT_OFF`. Guided decoding doesn't rule out an invalid answer (truncated, or broken by the thinking), hence `ad_type_parse_error`.
-- **Writes**, in `prediction`, one entry with the stamp of the run, the answer and the error, and:
+- **Writes**, in `prediction`, one entry with the stamp of the run, the answer and the error (it replaces the former entries, except those of the splits, `ad_period` and `split_mixed_ad`, see `s04_consolidation/e04_split_by_period`), and:
 
 | Outcome | Writes |
 |---|---|

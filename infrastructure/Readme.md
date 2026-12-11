@@ -86,6 +86,8 @@ Make sure `mise` is activated in your shell profile:
 eval "$(mise activate zsh)"   # Add to ~/.zshrc
 ```
 
+Keep `mise` up to date (`brew upgrade mise` or `mise self-update`): Ansible is installed with the options of the mise registry, which recent versions need. Check that it is installed with `mise which ansible-playbook` (run from `infrastructure/`).
+
 ## Setting up your workspace
 
 ### 1. Scaleway credentials
@@ -106,6 +108,11 @@ make sync-secrets
 ```
 
 This fetches all secrets from the relevant Vaultwarden collection and writes them to `.env.secrets`. Both `tg-*` and `ansible` targets source this file automatically.
+
+The notes are copied as they are and loaded by bash with `set -u`. A value containing `$` (bcrypt hashes of `TRAEFIK_DASHBOARD_AUTH`/`KESTRA_BASIC_AUTH`, passwords) goes between single quotes, in the Vaultwarden note as in `.env.secrets`: between double quotes, bash expands `$2y...` as a variable and the `make` command stops with `unbound variable` (exit code 127).
+```bash
+export KESTRA_BASIC_AUTH='admin:$$2y$$05$$...'   # not "admin:$$2y..."
+```
 
 For manual setup, copy the template and fill values from Vaultwarden:
 ```bash

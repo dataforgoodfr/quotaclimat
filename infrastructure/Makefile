@@ -19,10 +19,13 @@ sync-secrets:
 
 # --- Terraform / Terragrunt ---
 
+# The env files are optional, but an error while loading one is shown and stops the
+# command (e.g. a "$" in a double-quoted value: bash expands it, and -u then exits
+# with code 127). Hiding it used to leave a bare "Error 127".
 define TG_CMD
-	@source .env 2>/dev/null || true && \
-	source .env.secrets 2>/dev/null || true && \
-	source live/$(target)/$(env)/.env.secrets 2>/dev/null || true && \
+	@{ [ ! -f .env ] || source .env; } && \
+	{ [ ! -f .env.secrets ] || source .env.secrets; } && \
+	{ [ ! -f live/$(target)/$(env)/.env.secrets ] || source live/$(target)/$(env)/.env.secrets; } && \
 	mise exec -- terragrunt $(1) --terragrunt-working-dir live/$(target)/$(env)
 endef
 
@@ -72,7 +75,7 @@ tg-output:
 # --- Ansible ---
 
 define ANSIBLE_CMD
-	@source .env.secrets 2>/dev/null || true && \
+	@{ [ ! -f .env.secrets ] || source .env.secrets; } && \
 	cd ansible && \
 	mise exec -- ansible-playbook playbook.yml $(1)
 endef

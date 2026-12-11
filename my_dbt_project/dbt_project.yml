@@ -130,3 +130,33 @@ vars:
     - dict_tier3_no_kw
     - subcat_done
     - merge_inherited
+  # Keywords said during an ad (ad_keyword_overlap, ad_keyword_overlap_channel_week): content types of
+  # advertising.ad.fragment_type (written by the classification, see CONTENT_TYPES in
+  # quotaclimat/data_ingestion/advertising/tools/prediction_status.py) whose occurrences are compared with the
+  # keywords, OTHER left out...
+  ad_keyword_content_types:
+    - AD
+    - SPONSORSHIP
+    - CHANNEL_PROMO
+    - BUMPER
+  # ...and the fragment types written by the detection before the classification (content type not known yet)
+  ad_keyword_unclassified_types:
+    - advertising
+    - jingle
+  # Classification of the ads (ad_coverage): content types written by the classification as the fragment_type of
+  # an ad (CONTENT_TYPES in quotaclimat/data_ingestion/advertising/tools/prediction_status.py), and minimal share
+  # (from 0 to 100) of the occurrences of a channel and week with one of them for the week to count as classified
+  ad_classification_content_types:
+    - AD
+    - BUMPER
+    - CHANNEL_PROMO
+    - SPONSORSHIP
+    - OTHER
+  ad_classified_min_pct: 90
+  # "Hors pub" columns of the barometer (the historical columns are unchanged): the ads of the content types
+  # ad_keyword_content_types from ad_keyword_start_date leave the airtime analysed (ad_airtime_intervals,
+  # ad_airtime_program_day, emission_jour.pub_heures) and their keywords the counts (keywords_hors_pub).
+  # false: no ad interval, the "hors pub" columns equal the historical ones
+  ad_airtime_excluded: true
+  # Duration of the windows of the keyword counts (detect_keywords.py), recomputed by keywords_hors_pub
+  keyword_window_sec: 20

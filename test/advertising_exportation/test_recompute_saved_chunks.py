@@ -83,7 +83,7 @@ def test_skip_ads_with_current_hash_most_occurrences_first(session):
     _add_ad(session, "ad-no-data", 20, fragment_type="no_data")
     # soft deleted (merged by hand into another): no longer matched by the detection, never taken
     _add_ad(session, "ad-deleted-ad", 0, nb_deleted=30, deleted=True)
-    # split by e03_split_mixed_ads: kept with its occurrences, out of the detection, never taken
+    # split as a mixed ad (e03_split_ad_occs_by_transcript): kept with its occurrences, out of the detection, never taken
     _add_ad(
         session,
         "ad-split",

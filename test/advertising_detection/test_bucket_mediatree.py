@@ -26,10 +26,11 @@ def archive(mediatree_channel, day, hour):
 class FakeS3:
     """Only the listing part of s3fs used by bucket_mediatree."""
 
-    def __init__(self, keys):
+    def __init__(self, keys, glacier=()):
         self.keys = keys
+        self.glacier = set(glacier)
 
-    async def _ls(self, path, refresh=False):
+    async def _ls(self, path, refresh=False, detail=False):
         path = path.rstrip("/")
         children = {
             path + "/" + key[len(path) + 1 :].split("/")[0]
@@ -38,6 +39,14 @@ class FakeS3:
         }
         if not children:
             raise FileNotFoundError(path)
+        if detail:
+            return [
+                {
+                    "name": child,
+                    "StorageClass": "GLACIER" if child in self.glacier else "STANDARD",
+                }
+                for child in sorted(children)
+            ]
         return sorted(children)
 
     async def _exists(self, path):
@@ -70,6 +79,18 @@ class TestFallbackFolder:
 
     def test_available_part_starts_use_the_fallback(self):
         fs = FakeS3([archive("france3", DAY, 7)])
+        result = asyncio.run(list_available_part_starts(fs, "fr3-idf", DAY))
+        assert result == {datetime(2026, 10, 5, 7, tzinfo=ZoneInfo("UTC"))}
+
+    def test_available_part_starts_leave_out_glacier(self):
+        cold = archive("tf1", DAY, 6)
+        fs = FakeS3([cold, archive("tf1", DAY, 7)], glacier=[cold])
+        result = asyncio.run(list_available_part_starts(fs, "tf1", DAY))
+        assert result == {datetime(2026, 10, 5, 7, tzinfo=ZoneInfo("UTC"))}
+
+    def test_day_all_in_glacier_reads_the_fallback(self):
+        cold = archive("fr3-idf", DAY, 6)
+        fs = FakeS3([cold, archive("france3", DAY, 7)], glacier=[cold])
         result = asyncio.run(list_available_part_starts(fs, "fr3-idf", DAY))
         assert result == {datetime(2026, 10, 5, 7, tzinfo=ZoneInfo("UTC"))}
 

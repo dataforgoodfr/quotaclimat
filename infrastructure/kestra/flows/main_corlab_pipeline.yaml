@@ -194,6 +194,10 @@ tasks:
       DBT_ENV: prod
       DBT_PROFILES_DIR: /app/my_dbt_project/dbt
       DBT_PROJECT_DIR: /app/my_dbt_project
+      LABELSTUDIO_INGESTION_POSTGRES_USER: "{{ secret('POSTGRES_USER_READ') }}"
+      LABELSTUDIO_INGESTION_POSTGRES_PASSWORD: "{{ secret('POSTGRES_PASSWORD_READ') }}"
+      LABELSTUDIO_POSTGRES_HOST: "{{ secret('POSTGRES_HOST') }}"
+      LABELSTUDIO_POSTGRES_PORT: 22737
       LOGLEVEL: INFO
       MODIN_CPUS: 2
       MODIN_ENGINE: python

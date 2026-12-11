@@ -65,7 +65,7 @@ def load_env() -> None:
     COUNTRY_CONF = utils.COUNTRIES[COUNTRY]
 
     ### FLAGS
-    DRY_RUN = (os.getenv("DRY_RUN") or "").strip().lower() in ("1", "true", "yes", "y", "oui")
+    DRY_RUN = os.getenv("DRY_RUN") == "true"
     MODE = (os.getenv("MODE") or "new").strip().lower()
     if MODE not in MODES:
         raise ValueError(f"MODE must be one of {list(MODES)}, got: {MODE!r}")
@@ -97,7 +97,7 @@ def run() -> None:
     periods = utils.get_periods(THEMATIC_YML, THEMATIC, COUNTRY)
     logging.info("[RUN] Periods: " + ", ".join(f"{p['id']} ({p['start']} -> {p['end']})" for p in periods))
 
-    kw_list = utils.get_keywords(THEMATIC_YML, THEMATIC, COUNTRY_CONF["language"])
+    kw_list = utils.get_core_terms(THEMATIC_YML, THEMATIC, COUNTRY_CONF["language"])
     if not kw_list:
         raise ValueError(f"No keywords found for '{THEMATIC}' in {THEMATIC_YML}.")
     exclusions = utils.get_exclusions(THEMATIC_YML, THEMATIC, COUNTRY_CONF["language"])

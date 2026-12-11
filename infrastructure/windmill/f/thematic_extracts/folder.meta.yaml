@@ -1,0 +1,8 @@
+summary: "Thematic extracts scripts : reading postgres, s3 and writing light tables in posgres (audio and print)"
+display_name: thematic_extracts
+owners:
+  - g/Admins
+extra_perms:
+  g/Admins: true
+  g/Devs: true
+  g/Operators: false

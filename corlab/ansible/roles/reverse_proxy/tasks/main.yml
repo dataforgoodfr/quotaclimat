@@ -1,0 +1,66 @@
+---
+- name: Create reverse proxy directories
+  file:
+    path: "{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ reverse_proxy_service_dir }}", mode: "0755" }
+    - { path: "{{ reverse_proxy_service_dir }}/conf.d", mode: "0755" }
+    - { path: "{{ reverse_proxy_service_dir }}/certs", mode: "0700" }
+
+# The public (Let's Encrypt) certificate is held by the front proxy. This self-signed one only
+# encrypts the hop between the two machines, and is kept once generated.
+- name: Generate the self-signed certificate
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -newkey
+      - rsa:2048
+      - -nodes
+      - -days
+      - "3650"
+      - -subj
+      - "/CN={{ metabase_domain }}"
+      - -addext
+      - "subjectAltName=DNS:{{ metabase_domain }}"
+      - -keyout
+      - "{{ reverse_proxy_service_dir }}/certs/server.key"
+      - -out
+      - "{{ reverse_proxy_service_dir }}/certs/server.crt"
+    creates: "{{ reverse_proxy_service_dir }}/certs/server.crt"
+
+- name: Template nginx configuration
+  template:
+    src: "{{ playbook_dir }}/../compose/reverse_proxy/nginx.conf.j2"
+    dest: "{{ reverse_proxy_service_dir }}/conf.d/default.conf"
+    mode: "0644"
+  register: nginx_conf
+
+- name: Template reverse proxy docker-compose
+  template:
+    src: "{{ playbook_dir }}/../compose/reverse_proxy/docker-compose.yml.j2"
+    dest: "{{ reverse_proxy_service_dir }}/docker-compose.yml"
+    mode: "0644"
+
+- name: Start the reverse proxy
+  community.docker.docker_compose_v2:
+    project_src: "{{ reverse_proxy_service_dir }}"
+    state: present
+
+- name: Reload nginx when its configuration changed
+  ansible.builtin.command: docker exec reverse-proxy sh -c "nginx -t && nginx -s reload"
+  when: nginx_conf is changed
+
+- name: Check Metabase answers through the reverse proxy
+  ansible.builtin.uri:
+    url: https://127.0.0.1/api/health
+    headers:
+      Host: "{{ metabase_domain }}"
+    validate_certs: false
+  register: proxy_health
+  until: proxy_health.status == 200
+  retries: 10
+  delay: 3

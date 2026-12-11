@@ -14,7 +14,13 @@ from dotenv import load_dotenv
 from mistralai.client import Mistral
 from rrs.dictionary.upsert_subjects import subject_id as make_subject_id
 from rrs.misinformation_detection.classifier import PRICING, MisinfoResult, classify_one
-from rrs.misinformation_detection.definitions import build_system_prompt
+from rrs.misinformation_detection.definitions import build_grid_prompt, build_system_prompt
+from rrs.misinformation_detection.grid import (
+    DEFAULT_GRID_RUNS,
+    GRID_SUBJECTS,
+    LABEL_PRIORITY,
+    classify_with_grid,
+)
 from rrs.utils.generate_id import get_consistent_hash
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -193,6 +199,12 @@ def _enrich_with_plaintext(segments: pd.DataFrame) -> pd.DataFrame:
         )
 
     texts = pd.concat(texts, ignore_index=True)
+    # The parquet files can hold the same (channel, start) more than once: keep one
+    # text per segment so that no segment is classified (and saved) twice
+    n_texts = len(texts)
+    texts = texts.drop_duplicates(subset="segment_id")
+    if n_texts > len(texts):
+        logging.info(f"Dropped {n_texts - len(texts)} duplicated text row(s) from S3.")
     enriched = segments.merge(texts, on="segment_id", how="left")
     missing = enriched["plaintext"].isna().sum()
     if missing:
@@ -212,7 +224,9 @@ async def classify_segments(
     if not api_key:
         raise EnvironmentError("MISTRAL_API_KEY environment variable is not set")
 
-    system_prompt = build_system_prompt(subject)
+    use_grid = subject in GRID_SUBJECTS
+    system_prompt = build_grid_prompt(subject) if use_grid else build_system_prompt(subject)
+    grid_runs = int(os.getenv("GRID_RUNS") or DEFAULT_GRID_RUNS)
     client = Mistral(api_key=api_key)
     semaphore = asyncio.Semaphore(concurrency)
 
@@ -220,8 +234,15 @@ async def classify_segments(
         return None
 
     texts = df["plaintext"].tolist()
+    def classify(i, text):
+        if use_grid:
+            return classify_with_grid(
+                client, semaphore, system_prompt, i, len(df), text, model, runs=grid_runs
+            )
+        return classify_one(client, semaphore, system_prompt, i, len(df), text, model)
+
     tasks = [
-        classify_one(client, semaphore, system_prompt, i, len(df), str(t), model)
+        classify(i, str(t))
         if not (pd.isna(t) or str(t).strip() == "")
         else _skip()
         for i, t in enumerate(texts)
@@ -229,7 +250,7 @@ async def classify_segments(
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    labels, scores, justifications, analyses = [], [], [], []
+    labels, scores, justifications, analyses, run_scores, laws = [], [], [], [], [], []
     total_input = total_output = 0
     for i, result in enumerate(results):
         if result is None:
@@ -237,18 +258,26 @@ async def classify_segments(
             scores.append(None)
             justifications.append(None)
             analyses.append(None)
+            run_scores.append(None)
+            laws.append(None)
         elif isinstance(result, Exception):
             logging.error(f"  Error on row {i}: {result}")
             labels.append("error")
             scores.append(None)
             justifications.append(str(result))
             analyses.append(None)
+            run_scores.append(None)
+            laws.append(None)
         else:
             misinfo, in_tok, out_tok = result
             labels.append(misinfo.label)
             scores.append(misinfo.score)
             justifications.append(misinfo.justification)
             analyses.append(misinfo.analysis)
+            run_scores.append(
+                "|".join(map(str, misinfo.run_scores)) if use_grid else None
+            )
+            laws.append(misinfo.law if use_grid else None)
             total_input += in_tok
             total_output += out_tok
 
@@ -271,10 +300,24 @@ async def classify_segments(
     out["score"] = scores
     out["justification"] = justifications
     out["analysis"] = analyses
+    if use_grid:
+        out["run_scores"] = run_scores
+        out["law"] = laws
     return out
 
 
 # ── DB persistence ───────────────────────────────────────────────────────────
+
+def _model_reason(row: pd.Series) -> str:
+    """Justification prefixed by the grid score, or by the model's confidence."""
+    if pd.isna(row["score"]):
+        return row["justification"]
+    if isinstance(row.get("run_scores"), str):
+        prefix = f"[priorité={row['score']:.0f}/100 passages={row['run_scores']}]"
+    else:
+        prefix = f"[confidence={row['score']:.2f}]"
+    return f"{prefix} {row['justification']}"
+
 
 def save_cases_to_db(result: pd.DataFrame) -> None:
     """Upsert misinformation classification results into the RRS cases table."""
@@ -286,12 +329,7 @@ def save_cases_to_db(result: pd.DataFrame) -> None:
         lambda r: get_consistent_hash(f"{r['segment_id']}_{r['subject_id']}"), axis=1
     )
     cases["model_score"] = cases["label"]
-    cases["model_reason"] = cases.apply(
-        lambda r: f"[confidence={r['score']:.2f}] {r['justification']}"
-        if r["score"] is not None
-        else r["justification"],
-        axis=1,
-    )
+    cases["model_reason"] = cases.apply(_model_reason, axis=1)
     cases["text"] = cases["plaintext"]
     cases["url_labelstudio"] = None
     cases["is_labeled"] = False
@@ -412,8 +450,12 @@ def main():
         )
     )
 
-    misinfo = result[result["label"] == "oui"].copy()
-    logging.info(f"{len(misinfo)}/{len(result)} segment(s) classified as misinformation — saving to DB.")
+    # Grid subjects have no misinformation verdict: only the top priority claims to
+    # fact-check are saved, the "à vérifier" ones stay in the CSV
+    saved_label = LABEL_PRIORITY if args.subject in GRID_SUBJECTS else "oui"
+    misinfo = result[result["label"] == saved_label].copy()
+    logging.info(f"Labels: {result['label'].value_counts().to_dict()}")
+    logging.info(f"{len(misinfo)}/{len(result)} segment(s) labelled '{saved_label}' — saving to DB.")
     save_cases_to_db(misinfo)
 
     if args.output:

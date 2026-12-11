@@ -14,39 +14,55 @@ from quotaclimat.data_processing.mediatree.i8n.country import BELGIUM, BELGIUM_F
 CHANNEL_TITLES = {"france": FRANCE.titles, "belgiumfr": BELGIUM.titles, "belgiumnl": BELGIUM_FLANDERS.titles}
 
 
-def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, s3_day_df: pd.DataFrame,
-                                      keywords: list[str], exclusions: list[str],
-                                      channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
-    """Keeps the S3 chunks of the day whose normalized plaintext contains a keyword outside the exclusions,
-    with the previous and the next chunk of the same channel (within GAP, None / NaT otherwise).
-    Returns the rows to ingest and the number of chunks dropped by the exclusions.
-    keywords_found: distinct matches outside exclusions, normalized, sorted, separated by ','. themes: NULL."""
+def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, destination_table: str,
+                             postgres_db: str, schema: str, users_to_grant: list[str] | None = None) -> None:
+    """Same table as utils.create_thematic_keywords_table, without themes (only known in public.keywords).
+    The database is already attached by configure_barometre_source."""
+    if dry_run:
+        return
+    con.execute(f"""
+        CREATE TABLE IF NOT EXISTS {postgres_db}.{schema}.{destination_table} (
+            id VARCHAR NOT NULL,
+            channel_name VARCHAR NOT NULL,
+            channel_title VARCHAR,
+            period VARCHAR NOT NULL,
+            start TIMESTAMPTZ NOT NULL,
+            keywords_found VARCHAR,
+            plaintext_normalized VARCHAR NOT NULL,
+            plaintext_normalized_prev VARCHAR,
+            plaintext_normalized_next VARCHAR,
+            start_prev TIMESTAMPTZ,
+            start_next TIMESTAMPTZ,
+            country VARCHAR NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            PRIMARY KEY (id)
+        )
+    """)
+    logging.info(f"[{destination_table}] TABLE CREATED OR ALREADY EXISTED")
+    if users_to_grant:
+        con.execute(f"CALL postgres_execute('{postgres_db}', "
+                    f"'GRANT SELECT ON {schema}.{destination_table} TO {', '.join(users_to_grant)}')")
+        logging.info(f"[{destination_table}] SELECT GRANTED TO {', '.join(users_to_grant)}")
+
+
+def _find_thematic_chunks(con: duckdb.DuckDBPyConnection, day_df: pd.DataFrame,
+                          keywords: list[str], exclusions: list[str],
+                          channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
+    """Keeps the chunks of day_df (channel_name, start, plaintext, other columns kept as is) whose normalized
+    plaintext contains a keyword outside the exclusions. Returns them with id, channel_title, keywords_found
+    and plaintext_normalized instead of plaintext, and the number of chunks dropped by the exclusions.
+    keywords_found: distinct matches outside exclusions, normalized, sorted, separated by ','."""
     if not keywords:
         raise ValueError("keywords is empty")
     keywords_regex = utils.terms_to_regex(keywords)
     exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None
-    gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
     out = con.sql(f"""
-        WITH with_adjacent AS (
-            -- neighbours taken on every chunk of the day, before keeping the thematic ones
-            SELECT channel_name, start, plaintext,
-                LAG(start) OVER w AS start_prev, LAG(plaintext) OVER w AS plaintext_prev,
-                LEAD(start) OVER w AS start_next, LEAD(plaintext) OVER w AS plaintext_next
-            FROM s3_day_df
-            WINDOW w AS (PARTITION BY channel_name ORDER BY start)
-        )
         SELECT
             -- same id as public.keywords: sha256 of str(start in UTC) + channel_name
             sha256(strftime(start AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S') || '+00:00' || channel_name) AS id,
-            channel_name, start, plaintext,
-            {utils.normalize_sql("plaintext")} AS txt,
-            NULL::VARCHAR AS themes,
-            -- a neighbour further than GAP is not adjacent
-            CASE WHEN start - start_prev <= {gap} THEN start_prev END AS start_prev,
-            CASE WHEN start - start_prev <= {gap} THEN plaintext_prev END AS plaintext_prev,
-            CASE WHEN start_next - start <= {gap} THEN start_next END AS start_next,
-            CASE WHEN start_next - start <= {gap} THEN plaintext_next END AS plaintext_next
-        FROM with_adjacent
+            *,
+            {utils.normalize_sql("plaintext")} AS txt
+        FROM day_df
         WHERE regexp_matches({utils.normalize_sql("plaintext")}, '{keywords_regex}')
         ORDER BY channel_name, start
     """).df()
@@ -55,18 +71,59 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, s3_day_df:
     n_excluded = int((~keep).sum())
     out = out[keep].reset_index(drop=True)
     out["keywords_found"] = out["txt"].map(lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex))
-    # txt only serves the search: the texts ingested are normalized in Python
-    out["plaintext_normalized"] = out["plaintext"].map(utils.normalize_text)
-    for side in ("prev", "next"):
-        out[f"plaintext_normalized_{side}"] = out[f"plaintext_{side}"].map(
-            lambda t: utils.normalize_text(t) if isinstance(t, str) else None)
+    # txt only serves the search: the text ingested is normalized in Python
+    out["plaintext_normalized"] = out.pop("plaintext").map(utils.normalize_text)
     # Legacy name, as in read_barometre_keywords
     out["channel_title"] = out["channel_name"].map(channel_titles).replace("France Info", "France Info TV")
-    cols = ["id", "channel_name", "channel_title", "start", "keywords_found", "themes",
-            "plaintext_normalized", "plaintext_normalized_prev", "plaintext_normalized_next",
-            "start_prev", "start_next"]
-    return out[cols], n_excluded
+    return out.drop(columns="txt"), n_excluded
 
+
+def get_margins(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict, s3_bucket_name: str,
+                keywords: list[str], exclusions: list[str],
+                channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
+    """Thematic chunks of a margin day (core terms outside the exclusions), without their neighbours: only used
+    to find the ads, then deleted (see ADS). A day missing in S3 gives no chunk, with a warning."""
+    try:
+        s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],
+                                           s3_bucket_name)
+    except FileNotFoundError:
+        logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
+        return pd.DataFrame(), 0
+    return _find_thematic_chunks(con, s3_day_df, keywords, exclusions, channel_titles)
+
+
+def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict,
+                                      s3_bucket_name: str, keywords: list[str], exclusions: list[str],
+                                      channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
+    """Thematic chunks of a day of a period (core terms outside the exclusions), with the previous and the next
+    chunk of the same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms).
+    A day missing in S3 raises."""
+    # read by its name in the SQL below
+    s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
+                                       s3_bucket_name)
+    gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
+    # neighbours taken on every chunk of the day, before keeping the thematic ones
+    with_adjacent = con.sql(f"""
+        WITH lag_lead AS (
+            SELECT channel_name, start, plaintext,
+                LAG(start) OVER w AS start_prev, LAG(plaintext) OVER w AS plaintext_prev,
+                LEAD(start) OVER w AS start_next, LEAD(plaintext) OVER w AS plaintext_next
+            FROM s3_day_df
+            WINDOW w AS (PARTITION BY channel_name ORDER BY start)
+        )
+        SELECT channel_name, start, plaintext,
+            -- a neighbour further than GAP is not adjacent
+            CASE WHEN start - start_prev <= {gap} THEN start_prev END AS start_prev,
+            CASE WHEN start - start_prev <= {gap} THEN plaintext_prev END AS plaintext_prev,
+            CASE WHEN start_next - start <= {gap} THEN start_next END AS start_next,
+            CASE WHEN start_next - start <= {gap} THEN plaintext_next END AS plaintext_next
+        FROM lag_lead
+    """).df()
+    out, n_excluded = _find_thematic_chunks(con, with_adjacent, keywords, exclusions, channel_titles)
+    for side in ("prev", "next"):
+        out[f"plaintext_normalized_{side}"] = out.pop(f"plaintext_{side}").map(
+            lambda t: utils.normalize_text(t) if isinstance(t, str) else None)
+    return out, n_excluded
 
 
 ### ADS ###
@@ -81,7 +138,9 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, s3_day_df:
 #    word only from the days imported after it is found: no ad of the last week would be removed);
 # 4. as the barometre, the ad contexts are removed from plaintext_normalized and from the neighbours,
 #    keywords_found is recomputed and a chunk without any term left outside the exclusions is deleted.
-# The margins are read from S3 only to find the ads, not written; a margin day missing in S3 is logged and skipped.
+# The margins (get_margins: same core terms and exclusions, no neighbours) are ingested before the periods, used
+# to find the ads, then deleted, except the chunks inside a period of the yaml; a margin day missing in S3 is
+# logged and skipped.
 # Nothing is written to the stop_word table of the barometre.
 AD_TOP_KEYWORDS = 5
 AD_BEFORE_CONTEXT = 35
@@ -152,42 +211,29 @@ def remove_ads(text_normalized: str, ad_contexts: list[str]) -> str:
     return text
 
 
-def read_margin_chunks(con: duckdb.DuckDBPyConnection, days: list[date], country_conf: dict,
-                       s3_bucket_name: str, keywords: list[str], exclusions: list[str],
-                       channel_titles: dict[str, str]) -> pd.DataFrame:
-    """Thematic chunks of the margin days (channel_name, start, plaintext_normalized), only used to find the ads.
-    A day missing in S3 is logged and skipped."""
-    margin_chunks = []
-    for day in days:
-        try:
-            s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],
-                                               s3_bucket_name)
-        except FileNotFoundError:
-            logging.warning(f"[ADS] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
-            continue
-        chunks, _ = find_thematic_chunks_and_adjacent(con, s3_day_df, keywords, exclusions, channel_titles)
-        margin_chunks.append(chunks)
-    columns = ["channel_name", "start", "plaintext_normalized"]
-    return pd.concat(margin_chunks)[columns] if margin_chunks else pd.DataFrame(columns=columns)
-
-
 def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema: str, destination_table: str,
-                        periods: list[dict], keywords: list[str], exclusions: list[str], country_conf: dict,
-                        s3_bucket_name: str, channel_titles: dict[str, str]) -> None:
-    """Removes the ads of every period of the table.
-    For each period: 1. reads its chunks and neighbours from the table, 2. reads the margins from S3,
-    3. finds the ad contexts on all of them, 4. removes these contexts from the texts of the table,
-    5. updates the rows with an ad, deletes the ones without any term left."""
+                        periods: list[dict], keywords: list[str], exclusions: list[str]) -> None:
+    """Removes the ads of every period of the table, then the margins outside every period of the yaml.
+    For each period: 1. reads from the table the chunks of the period and its margins, with their neighbours,
+    2. finds the ad contexts on all of them, 3. removes these contexts from the texts of the table,
+    4. updates the rows with an ad, deletes the ones without any term left.
+    Then 5. deletes the margin chunks, except the ones inside a period of the yaml."""
     table = f"{postgres_db}.{schema}.{destination_table}"
     keywords_regex = utils.terms_to_regex(keywords)
     exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None
     columns = ["channel_name", "start", "plaintext_normalized"]
     text_columns = ["plaintext_normalized", "plaintext_normalized_prev", "plaintext_normalized_next"]
     for period in periods:
-        ### 1. Chunks of the period, with their neighbours
+        ### 1. Chunks of the period and its margins (by their start: a margin day inside another period
+        # keeps the id of that period), with their neighbours
+        # first_day: start of the first block of 7 days
+        first_day = period["start"] - timedelta(days=AD_MARGIN_DAYS)
+        last_day = period["end"] + timedelta(days=AD_MARGIN_DAYS)  # excluded
         chunks = con.execute(f"""
             SELECT id, channel_name, start, start_prev, start_next, {', '.join(text_columns)}
-            FROM {table} WHERE period = '{period['id']}'
+            FROM {table}
+            WHERE start >= TIMESTAMP '{first_day}' AT TIME ZONE 'Europe/Paris'
+                AND start < TIMESTAMP '{last_day}' AT TIME ZONE 'Europe/Paris'
         """).df()
         if chunks.empty:
             logging.info(f"[ADS] Period {period['id']}: no chunk in {destination_table}")
@@ -197,25 +243,16 @@ def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema
             logging.warning(f"[ADS] Period {period['id']}: {n_days} days, its last block is shorter than "
                             f"{AD_WINDOW_DAYS} days and reaches {AD_MIN_REPETITION} repetitions less easily")
 
-        ### 2. Margins: AD_MARGIN_DAYS before the period and AD_MARGIN_DAYS from its end (excluded), read from S3
-        # first_day: start of the first block of 7 days
-        first_day = period["start"] - timedelta(days=AD_MARGIN_DAYS)
-        margin_days = ([first_day + timedelta(days=i) for i in range(AD_MARGIN_DAYS)]
-                       + [period["end"] + timedelta(days=i) for i in range(AD_MARGIN_DAYS)])
-        margins = read_margin_chunks(con, margin_days, country_conf, s3_bucket_name, keywords, exclusions,
-                                     channel_titles)
-
-        ### 3. Ad contexts, found on every distinct chunk once: the thematic chunks, their neighbours
-        # (a neighbour can itself be a thematic chunk) and the margins, all as (channel_name, start, text)
+        ### 2. Ad contexts, found on every distinct chunk once: the thematic chunks (margins included) and their
+        # neighbours (a neighbour can itself be a thematic chunk), all as (channel_name, start, text)
         distinct_chunks = pd.concat([
             chunks[columns],
             chunks[["channel_name", "start_prev", "plaintext_normalized_prev"]].set_axis(columns, axis=1),
             chunks[["channel_name", "start_next", "plaintext_normalized_next"]].set_axis(columns, axis=1),
-            margins,
         ]).dropna(subset=["plaintext_normalized"]).drop_duplicates(subset=["channel_name", "start"])
         top_keywords, ad_contexts = find_ad_contexts(distinct_chunks, first_day, keywords)
 
-        ### 4. Texts of the table without the ads
+        ### 3. Texts of the table without the ads
         # a context that is an ad in one block is removed from the whole period
         contexts = ad_contexts["context"].unique().tolist()
         # the chunk and its neighbours without the ads (a missing neighbour stays None)
@@ -231,7 +268,7 @@ def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema
         to_update = with_ads[with_ads["keywords_found"] != ""]
         to_delete = with_ads[with_ads["keywords_found"] == ""]
 
-        ### 5. Writing, in one transaction per period (nothing written if one statement fails)
+        ### 4. Writing, in one transaction per period (nothing written if one statement fails)
         # to_update and to_delete are read by DuckDB from the local DataFrames of the same name
         con.begin()
         try:
@@ -251,3 +288,12 @@ def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema
         except Exception:
             con.rollback()
             raise
+
+    ### 5. Margins deleted, except the chunks inside a period of the yaml
+    in_a_period = " OR ".join(
+        f"(start >= TIMESTAMP '{p['start']}' AT TIME ZONE 'Europe/Paris' "
+        f"AND start < TIMESTAMP '{p['end']}' AT TIME ZONE 'Europe/Paris')"
+        for p in periods)
+    n_margins = con.execute(f"SELECT count(*) FROM {table} WHERE NOT ({in_a_period})").fetchone()[0]
+    con.execute(f"DELETE FROM {table} WHERE NOT ({in_a_period})")
+    logging.info(f"[ADS] {n_margins} margin chunks deleted")

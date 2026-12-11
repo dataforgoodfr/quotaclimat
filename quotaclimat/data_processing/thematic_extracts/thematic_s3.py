@@ -5,7 +5,7 @@
 ### Unlike thematic_keywords.py, chunks are not read from public.keywords: the terms do not need to be keywords
 ### of the main dictionary. Terms are searched like the press job (thematic_articles.py): normalized on both sides
 ### (lower, French accents and œ/æ removed, apostrophes and hyphen replaced by a space), whole expressions.
-### Same table structure as thematic_keywords.py (create_thematic_keywords_table), themes always NULL:
+### Same table structure as thematic_keywords.py, without themes (s3_utils.create_thematic_s3_table):
 ### neighbour plaintexts (closest chunk of the same channel within GAP) in plaintext_normalized_prev / _next,
 ### their start in start_prev / start_next.
 ### id: same hash as public.keywords.id (sha256 of the UTC start and the channel name).
@@ -13,6 +13,9 @@
 ### every period, with a home version of the stop words of the barometre and its thresholds (top 5 terms of each
 ### block of 7 days, a context of these terms said in at least 15 chunks of the block, on the period plus one week
 ### before and after), and the chunks without any term left are deleted (see "ADS" in thematic_s3_utils.py).
+### The margins (s3_utils.get_margins: thematic chunks only, without neighbours) are ingested first, then the
+### periods (s3_utils.find_thematic_chunks_and_adjacent); the margins are deleted once the ads are removed
+### (s3_utils.remove_ads_in_table), except their chunks inside a period of the yaml.
 ### Removing the ads deletes the text used to find them: a run is never resumed, rerun it with MODE=reset.
 
 ### given following environment variables
@@ -94,6 +97,17 @@ def load_env() -> None:
 
 
 def run() -> None:
+    ### Steps:
+    ### 1. destination table created (MODE=new) or emptied (MODE=reset)
+    ### 2. for each day to read, the margins of every period first, then the days of every period:
+    ###    2.1 reading every channel of the country in S3
+    ###    2.2 keeping the thematic chunks (core terms outside the exclusions), with their neighbours for the days
+    ###        of the periods (s3_utils.get_margins / s3_utils.find_thematic_chunks_and_adjacent)
+    ###    2.3 ingesting them in the destination table
+    ### 3. on the whole table (s3_utils.remove_ads_in_table):
+    ###    3.1 for each period, ad contexts found on the period and its margins, removed from the texts and the
+    ###        neighbours, chunks without any term left deleted
+    ###    3.2 margins deleted, except their chunks inside a period of the yaml
     logging.info(
         "[PARAMS]\n"
         f"THEMATIC = {THEMATIC}\n"
@@ -102,6 +116,7 @@ def run() -> None:
     )
     logging.warning(f"[PARAMS] DRY_RUN={DRY_RUN}\n")
 
+    ### Set up destination table, periods, core_terms, exclusions, channels to look for
     destination_table =utils.make_destination_table_name(THEMATIC, MEDIA_TYPE, COUNTRY_CONF["country_short"])
     logging.info(f"[RUN] MODE={MODE} on {destination_table}")
 
@@ -121,12 +136,13 @@ def run() -> None:
                                      POSTGRES_USER, POSTGRES_PASSWORD,
                                      POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB)
 
+    ### Two modes: new creates a new table, resume clears it and stats over
     table_exists = utils.destination_table_exists(_con, destination_table, POSTGRES_DB, utils.DESTINATION_SCHEMA)
     if MODE == "new":
         if table_exists:
             raise ValueError(f"[RUN] {destination_table} already exists: rerun with MODE=reset")
-        utils.create_thematic_keywords_table(_con, DRY_RUN, destination_table, POSTGRES_DB,
-                                             utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
+        s3_utils.create_thematic_s3_table(_con, DRY_RUN, destination_table, POSTGRES_DB,
+                                          utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
     elif MODE == "reset":
         if table_exists:
             logging.warning(f"[RUN] Reset mode. Destination table {destination_table} will be cleared.")
@@ -136,107 +152,124 @@ def run() -> None:
                 raise ValueError(f"[RUN] Failed to clear {destination_table}") from e
         else:
             logging.warning(f"[RUN] MODE=reset but {destination_table} does not exist: creating it")
-            utils.create_thematic_keywords_table(_con, DRY_RUN, destination_table, POSTGRES_DB,
-                                                 utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
+            s3_utils.create_thematic_s3_table(_con, DRY_RUN, destination_table, POSTGRES_DB,
+                                              utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
 
     utils._configure_s3(_con, S3_ENDPOINT_URL, S3_REGION, S3_ACCESS_KEY, S3_SECRET_KEY)
 
     counter_to_ingest = 0
     n_excluded = 0  # thematic chunks dropped: keywords only inside exclusions
-    ingested = 0
+    ingested = 0 # only in DRY_RUN = False
     stopped_day = None
 
-    ### For each period, for each day:
-    ### 1. reading every channel of the country in S3
-    ### 2. keeping the chunks with a keyword outside exclusions, with the plaintexts of their neighbours (+/- GAP)
-    ### 3. ingesting the result in destination table
+    ### Days to read: first the margins of the periods (only used to find the ads, deleted after, see ADS), then
+    ### the days of the periods. In case of two close periods close, a margin day inside a period is read as a day 
+    ### of that period, a day in the margins of two periods is read once.
+    margin = timedelta(days=s3_utils.AD_MARGIN_DAYS)
+    # {day: period whose margin it is}, e.g. {date(2026, 11, 9): {"id": "202611_black_friday", "start": ..., "end": ...}}
+    margin_days = {}
     for period in periods:
-        start_date = period["start"]
-        end_date = period["end"]  # excluded
-        logging.info(f"[RUN] ====== Period {period['id']}: from {start_date} to {end_date} (excluded) ======")
-        days = [start_date + timedelta(days=i) for i in range((end_date - start_date).days)]
-        for day in days:
-            logging.info(f"[RUN] ------ Processing day {day} ------")
-            try:
-                # 1. Reading S3
-                s3_day_df = utils.read_day_from_s3(_con, day, COUNTRY_CONF["channels"],
-                                                      COUNTRY_CONF["country"], S3_BUCKET_NAME)
-                # 2. Thematic chunks and their neighbours
-                day_to_ingest_df, n_excluded_day = s3_utils.find_thematic_chunks_and_adjacent(
-                    _con, s3_day_df, kw_list, exclusions, channel_titles)
+        for i in range(s3_utils.AD_MARGIN_DAYS):
+            for day in (period["start"] - margin + timedelta(days=i), period["end"] + timedelta(days=i)):
+                if not any(p["start"] <= day < p["end"] for p in periods):
+                    margin_days.setdefault(day, period)
+    # [(day, its period, function reading its chunks)]: the margins sorted by date, then the days of each period
+    days_to_read = (
+        [(day, period, s3_utils.get_margins) for day, period in sorted(margin_days.items())]
+        + [(period["start"] + timedelta(days=i), period, s3_utils.find_thematic_chunks_and_adjacent)
+           for period in periods for i in range((period["end"] - period["start"]).days)]
+    )
+
+    ### For each day:
+    ### 1. reading every channel of the country in S3, keeping the chunks with a keyword outside exclusions,
+    ###    with the plaintexts of their neighbours (+/- GAP) for the days of the periods
+    ### 2. ingesting the result in destination table
+    ### A margin day goes through the same steps, without neighbours; missing in S3, it is skipped instead of
+    ### stopping the run, and its excluded chunks are not counted.
+    for day, period, find_chunks in days_to_read:
+        is_margin = find_chunks is s3_utils.get_margins
+        logging.info(f"[RUN] ------ Processing day {day} ({'margin of ' if is_margin else ''}{period['id']}) ------")
+        try:
+            # 1. Thematic chunks (and their neighbours)
+            day_to_ingest_df, n_excluded_day = find_chunks(_con, day, COUNTRY_CONF, S3_BUCKET_NAME, kw_list,
+                                                           exclusions, channel_titles)
+            if not is_margin:
                 n_excluded += n_excluded_day
-                if n_excluded_day:
-                    logging.info(f"[S3] {day}: {n_excluded_day} chunks dropped (keywords only inside exclusions)")
-            except Exception:
-                logging.exception(f"[S3] {day}: failed")
-                stopped_day = day
-                break
+            if n_excluded_day:
+                logging.info(f"[S3] {day}: {n_excluded_day} chunks dropped (keywords only inside exclusions)")
+        except Exception:
+            logging.exception(f"[S3] {day}: failed")
+            stopped_day = day
+            break
 
-            if day_to_ingest_df.empty:
-                logging.info(f"[S3] {day}: no chunk found")
+        if day_to_ingest_df.empty:
+            logging.info(f"[S3] {day}: no chunk found")
+            continue
+        logging.info(f"[S3] {day}: {len(day_to_ingest_df)} chunks found")
+
+        try:
+            day_to_ingest_df = day_to_ingest_df.assign(country=COUNTRY_CONF["country"], period=period["id"])
+
+            counter_to_ingest += len(day_to_ingest_df)
+            n_expected_day = day_to_ingest_df["id"].nunique()
+
+            if DRY_RUN:
                 continue
-            logging.info(f"[S3] {day}: {len(day_to_ingest_df)} chunks found")
 
+            # 2. Ingesting into destination table
+            _con.begin()
             try:
-                day_to_ingest_df = day_to_ingest_df.assign(country=COUNTRY_CONF["country"], period=period["id"])
-
-                counter_to_ingest += len(day_to_ingest_df)
-                n_expected_day = day_to_ingest_df["id"].nunique()
-
-                if DRY_RUN:
-                    continue
-
-                # 3. Ingesting into destination table
-                _con.begin()
-                try:
-                    _con.execute(f"""
-                        INSERT INTO {POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table} BY NAME
-                        SELECT *, now() AS created_at
-                        FROM day_to_ingest_df
-                        ON CONFLICT (id) DO NOTHING
-                    """)
-                    n_in_table = _con.execute(f"""
-                        SELECT count(*) FROM {POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table}
-                        WHERE start >= TIMESTAMP '{day}' AT TIME ZONE 'Europe/Paris'
-                            AND start <  TIMESTAMP '{day + timedelta(days=1)}' AT TIME ZONE 'Europe/Paris'
-                            AND id IN (SELECT id FROM day_to_ingest_df)
-                    """).fetchone()[0]
-                    if n_in_table != n_expected_day:
-                        raise RuntimeError(
-                            f"{day}: {n_in_table} chunks found in the table after ingestion, "
-                            f"{n_expected_day} expected"
-                        )
-                    _con.commit()
-                    logging.info(f"[{destination_table}] {day}: {n_in_table} chunks ingested.")
-                    ingested += len(day_to_ingest_df)
-                except Exception:
-                    _con.rollback()
-                    raise
-
+                _con.execute(f"""
+                    INSERT INTO {POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table} BY NAME
+                    SELECT *, now() AS created_at
+                    FROM day_to_ingest_df
+                    ON CONFLICT (id) DO NOTHING
+                """)
+                n_in_table = _con.execute(f"""
+                    SELECT count(*) FROM {POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table}
+                    WHERE start >= TIMESTAMP '{day}' AT TIME ZONE 'Europe/Paris'
+                        AND start <  TIMESTAMP '{day + timedelta(days=1)}' AT TIME ZONE 'Europe/Paris'
+                        AND id IN (SELECT id FROM day_to_ingest_df)
+                """).fetchone()[0]
+                if n_in_table != n_expected_day:
+                    raise RuntimeError(
+                        f"{day}: {n_in_table} chunks found in the table after ingestion, "
+                        f"{n_expected_day} expected"
+                    )
+                _con.commit()
+                logging.info(f"[{destination_table}] {day}: {n_in_table} chunks ingested.")
+                ingested += len(day_to_ingest_df)
             except Exception:
-                logging.exception(f"[{destination_table}] {day}: failed")
-                stopped_day = day
-                break
-        if stopped_day:
+                _con.rollback()
+                raise
+
+        except Exception:
+            logging.exception(f"[{destination_table}] {day}: failed")
+            stopped_day = day
             break
 
     if DRY_RUN:
         logging.info(f"[END] DRY_RUN: {counter_to_ingest} chunks would have been ingested")
     else:
-        logging.info(f"[END] {ingested} chunks inserted or ignored (already present rows are ignored)")
+        logging.info(f"[END] {ingested} chunks inserted or ignored (already present rows are ignored), "
+                     f"margins included (deleted after the ads)")
     logging.info(f"[END] {n_excluded} chunks dropped during this run (keywords only inside exclusions)")
     if stopped_day:
         logging.error(
             f"[END] RUN STOPPED at day {stopped_day} (period {period['id']}, end requested: {period['end']}, "
-            f"so the run did NOT reach the end of the periods, and the ads were not removed). Fix the cause, "
+            f"so the run did NOT reach the end of the periods, and the ads and margins were not removed). Fix the cause, "
             f"then rerun with MODE=reset."
         )
         raise RuntimeError(f"Run stopped at {stopped_day}, period {period['id']} not completed")
 
     ### Removing the ads of the whole periods (nothing in the table with DRY_RUN)
+    ### Identifying repeted patterns (potential ad) to remove them from chunks
+    ### Margin days are removed (only for identifying patterns in the first place)
+    ### A chunk that ends up empty after potential ad is completly removed.
     if not DRY_RUN:
+        logging.info("[ADS] ############### STARTING REMOVING ADS ################")
         s3_utils.remove_ads_in_table(_con, POSTGRES_DB, utils.DESTINATION_SCHEMA, destination_table, periods,
-                                     kw_list, exclusions, COUNTRY_CONF, S3_BUCKET_NAME, channel_titles)
+                                     kw_list, exclusions)
         logging.info("[END RUN]")
 
 

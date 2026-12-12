@@ -151,7 +151,7 @@ async def _ls_day_archives(
 def get_datetime_from_basename(basename: str) -> datetime:
     # franceinfotv_2026-09-07T04-36-00Z_2026-09-07T04-38-00Z.tar
     # Extract the start and end datetime from the basename
-    (channel, start_str, end_str) = basename.split("_")
+    channel, start_str, end_str = basename.split("_")
     start_dt = datetime.strptime(start_str, "%Y-%m-%dT%H-%M-%SZ").replace(
         tzinfo=ZoneInfo("UTC")
     )
@@ -572,6 +572,7 @@ async def download_media_parts(
     formats: tuple[str, ...] = EXPORT_MEDIA_FORMATS,
     max_concurrent_downloads: int = 10,
     disable_progress: bool = False,
+    failures: dict[datetime, str] | None = None,
 ) -> dict[datetime, dict[str, str]]:
     """Download and extract exactly the given 2-minutes tar archives for `channel`
     (each identified by its UTC start datetime, 2-minutes aligned) into `dest_dir`,
@@ -583,6 +584,8 @@ async def download_media_parts(
     keeping the files around.
 
     Returns a mapping from each part's UTC start datetime to its {format: path} dict.
+    With `failures`, fills it with the error of each part that could not be downloaded
+    ({UTC start datetime: error}).
     """
     os.makedirs(dest_dir, exist_ok=True)
     inflight = asyncio.Semaphore(max_concurrent_downloads)
@@ -630,6 +633,8 @@ async def download_media_parts(
                     # specific part still get exported -- extract_segment already
                     # treats a missing part as "can't export this ad" on its own.
                     logger.warning(f"Skipping missing/unreadable part {s3_key}: {e}")
+                    if failures is not None:
+                        failures[part_start] = str(e)
                     progress.count("missing")
         finally:
             progress.update(1)

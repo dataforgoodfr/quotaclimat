@@ -31,6 +31,9 @@ from sqlalchemy import bindparam, func, select, update
 from thefuzz import fuzz
 
 from postgres.schemas.advertising.models import Ad
+from quotaclimat.data_ingestion.advertising.s03_classification.sector_and_brand.classification_schema import (
+    is_null_text,
+)
 from quotaclimat.data_ingestion.advertising.s03_classification.sector_and_brand.reference_data import (
     brand_overrides,
     dictionary,
@@ -132,7 +135,7 @@ def select_ads(recanonicalise: bool) -> list[dict]:
                 continue  # the dictionary's spelling always stands
             ad_type = stage_version_stamp.find_response(row.prediction, "ad_type")
             brand = normalize(ad_type.get("brand_name"))
-            if brand:
+            if brand and not is_null_text(brand):
                 ads.append(
                     {
                         "id": row.id,

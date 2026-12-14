@@ -32,6 +32,20 @@ AD_ONLY_FIELDS = (
 # classified further, every later field is null.
 NOT_IDENTIFIABLE = "NOT_IDENTIFIABLE"
 WITHOUT_BRAND_FIELDS = ("brand_evidence", "brand_name", *AD_ONLY_FIELDS)
+# The grammar takes any text in these fields, so it lets through the text "null" that the model copies from a quoted
+# template, or Python's "None": both are read as null.
+NULLABLE_TEXT_FIELDS = (
+    "sponsorship_formula",
+    "brand_evidence",
+    "brand_name",
+    "product_type",
+    "product_name",
+    "sector_reasoning",
+)
+
+
+def is_null_text(value) -> bool:
+    return isinstance(value, str) and value.strip().lower() in ("null", "none")
 
 
 def _empty_without_brand(schema: dict) -> None:
@@ -80,6 +94,19 @@ def build_ad_classification_model(sector_codes) -> type[BaseModel]:
         sector_confidence: Confidence | None
 
         model_config = {**MODEL_CONFIG, "json_schema_extra": _empty_without_brand}
+
+        @model_validator(mode="before")
+        @classmethod
+        def _null_text_is_null(cls, data: dict) -> dict:
+            # A "null" or "None" evidence means that nothing names the brand: NOT_IDENTIFIABLE, which empties what follows.
+            if is_null_text(data.get("brand_evidence")):
+                data = {**data, "brand_source": NOT_IDENTIFIABLE}
+            return {
+                field: None
+                if field in NULLABLE_TEXT_FIELDS and is_null_text(value)
+                else value
+                for field, value in data.items()
+            }
 
         @model_validator(mode="after")
         def _clear_part_b(self):

@@ -277,23 +277,24 @@ system_prompt: |
   # Output format
 
   Return one JSON object with exactly these keys, in this order, and nothing
-  outside it:
+  outside it. null is the JSON value null, without quotes, never the text
+  "null".
 
   {
     "observations": "<1-3 sentences>",
-    "sponsorship_formula": "<exact phrase | null>",
+    "sponsorship_formula": "<exact phrase>" or null,
     "content_type": "SPONSORSHIP | BUMPER | CHANNEL_PROMO | AD | OTHER",
     "ad_type_confidence": "HIGH | MEDIUM | LOW",
     "ad_type_confidence_notes": "<1 sentence>",
-    "brand_evidence": "<exact text read or transcribed, and where | null>",
+    "brand_evidence": "<exact text read or transcribed, and where>" or null,
     "brand_source": "ON_SCREEN | SPOKEN | BOTH | NOT_IDENTIFIABLE",
-    "brand_name": "<usual short name | null>",
-    "ad_subject": "PRODUCT | GENERAL | null",
-    "product_type": "<generic description in French | null>",
-    "product_name": "<commercial name, without the brand | null>",
-    "sector_reasoning": "<1 sentence | null>",
-    "sector_code": "<sector code | null>",
-    "sector_confidence": "HIGH | MEDIUM | LOW | null"
+    "brand_name": "<usual short name>" or null,
+    "ad_subject": "PRODUCT | GENERAL" or null,
+    "product_type": "<generic description in French>" or null,
+    "product_name": "<commercial name, without the brand>" or null,
+    "sector_reasoning": "<1 sentence>" or null,
+    "sector_code": "<sector code>" or null,
+    "sector_confidence": "HIGH | MEDIUM | LOW" or null
   }
 
 user_prompt: |

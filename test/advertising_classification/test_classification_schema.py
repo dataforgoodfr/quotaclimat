@@ -54,6 +54,19 @@ def test_identified_brand_is_kept():
     assert AdClassification.model_validate(BRANDED).brand_name == "Signal"
 
 
+def test_the_text_null_or_none_is_read_as_null():
+    answer = AdClassification.model_validate({**BRANDED, "brand_name": " NULL ", "product_name": "None"})
+    assert (answer.brand_name, answer.product_name) == (None, None)
+    assert (answer.brand_source, answer.product_type, answer.sector_code) == ("ON_SCREEN", "dentifrice", "PCB")
+
+
+@pytest.mark.parametrize("evidence", ["null", "None"])
+def test_a_null_text_evidence_means_that_nothing_names_the_brand(evidence):
+    answer = AdClassification.model_validate({**BRANDED, "brand_evidence": evidence})
+    assert answer.brand_source == "NOT_IDENTIFIABLE"
+    assert all(getattr(answer, field) is None for field in WITHOUT_BRAND_FIELDS)
+
+
 def test_the_grammar_allows_only_nulls_once_no_evidence_names_the_brand():
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(UNBRANDED, grammar())

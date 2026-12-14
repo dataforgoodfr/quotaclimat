@@ -40,23 +40,37 @@ def _t(hhmmss: str) -> pd.Timestamp:
 
 @pytest.fixture
 def read_s3(monkeypatch):
-    """read_s3(find, rows, keywords, exclusions): the chunks of find (get_margins or
-    find_thematic_chunks_and_adjacent) on a fake S3 day made of rows (channel, start, plaintext)."""
+    """read_s3(rows, keywords, exclusions): the chunks of find_thematic_chunks_and_adjacent on a fake S3 day made
+    of rows (channel, start, plaintext)."""
     con = duckdb.connect()
     con.execute(f"SET TimeZone='{PARIS}'")
 
-    def read(find, rows, keywords, exclusions=()):
+    def read(rows, keywords, exclusions=()):
         day = pd.DataFrame(rows, columns=["channel_name", "start", "plaintext"])
         monkeypatch.setattr(s3_utils.utils, "read_day_from_s3", lambda *a, **k: day)
-        chunks, n_excluded = find(con, D1, COUNTRY_CONF, "bucket", keywords, list(exclusions), TITLES)
+        chunks, n_excluded = s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", keywords,
+                                                                        list(exclusions), TITLES)
         return chunks.set_index("plaintext_normalized"), n_excluded
 
     yield read
     con.close()
 
 
-@pytest.mark.parametrize("find", [s3_utils.get_margins, s3_utils.find_thematic_chunks_and_adjacent])
-def test_read_s3_exclusions(read_s3, find):
+def test_read_s3_missing_day(monkeypatch):
+    """A day of a period missing in S3 raises; a margin day gives no chunk."""
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("no file for this day")
+    monkeypatch.setattr(s3_utils.utils, "read_day_from_s3", missing)
+    con = duckdb.connect()
+    with pytest.raises(FileNotFoundError):
+        s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", ["feu"], [], TITLES)
+    chunks, n_excluded = s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", ["feu"], [],
+                                                                    TITLES, is_margin=True)
+    assert chunks.empty and n_excluded == 0
+    con.close()
+
+
+def test_read_s3_exclusions(read_s3):
     """A chunk whose terms are all inside exclusions is dropped and counted; keywords_found keeps the terms said
     outside the exclusions only."""
     rows = [("tf1", _t("10:00"), "Cessez-le-feu au Proche-Orient"),
@@ -64,14 +78,14 @@ def test_read_s3_exclusions(read_s3, find):
             ("tf1", _t("10:04"), "cessez le feu puis un incendie"),
             ("tf1", _t("10:06"), "un incendie et un feu"),
             ("tf1", _t("10:08"), "rien à voir")]
-    chunks, n_excluded = read_s3(find, rows, ["feu", "incendie"], ["cessez le feu"])
+    chunks, n_excluded = read_s3(rows, ["feu", "incendie"], ["cessez le feu"])
     assert n_excluded == 1
     assert chunks["keywords_found"].to_dict() == {
         "cessez le feu puis un feu de foret": "feu",
         "cessez le feu puis un incendie": "incendie",
         "un incendie et un feu": "feu,incendie"}
     # without exclusions, every chunk with a term is kept
-    chunks, n_excluded = read_s3(find, rows, ["feu", "incendie"])
+    chunks, n_excluded = read_s3(rows, ["feu", "incendie"])
     assert n_excluded == 0 and len(chunks) == 4
     assert chunks.loc["cessez le feu au proche orient", "keywords_found"] == "feu"
 
@@ -85,7 +99,7 @@ def test_read_s3_neighbours(read_s3):
             ("tf1", _t("10:04:30"), "un autre feu"),            # thematic and neighbour of the one before
             ("tf1", _t("10:10:00"), "feu isolé"),               # more than GAP from both sides
             ("tf1", _t("10:20:00"), "loin après")]
-    chunks, _ = read_s3(s3_utils.find_thematic_chunks_and_adjacent, rows, ["feu"], ["cessez le feu"])
+    chunks, _ = read_s3(rows, ["feu"], ["cessez le feu"])
 
     forest = chunks.loc["un feu de foret"]
     assert forest["plaintext_normalized_prev"] == s3_utils.utils.normalize_text("Cessez-le-feu, avant")

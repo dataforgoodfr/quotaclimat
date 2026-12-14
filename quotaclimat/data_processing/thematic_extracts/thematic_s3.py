@@ -13,9 +13,9 @@
 ### every period, with a home version of the stop words of the barometre (top 5 terms of each channel in each
 ### block of 7 days, a context of these terms said in at least 10 chunks of the block, on the period plus one week
 ### before and after), and the chunks without any term left are deleted (see "ADS" in thematic_s3_utils.py).
-### The margins (s3_utils.get_margins: thematic chunks only, without neighbours) are ingested first, then the
-### periods (s3_utils.find_thematic_chunks_and_adjacent); the margins are deleted once the ads are removed
-### (s3_utils.remove_ads_in_table), except their chunks inside a period of the yaml.
+### The margins are read and ingested as the periods (s3_utils.find_thematic_chunks_and_adjacent, neighbours
+### included), then deleted once the ads are removed (s3_utils.remove_ads_in_table), except their chunks inside a
+### period of the yaml.
 ### Removing the ads deletes the text used to find them: a run is never resumed, rerun it with MODE=reset.
 
 ### given following environment variables
@@ -99,10 +99,10 @@ def load_env() -> None:
 def run() -> None:
     ### Steps:
     ### 1. destination table created (MODE=new) or emptied (MODE=reset)
-    ### 2. for each day to read, the margins of every period first, then the days of every period:
+    ### 2. for each day to read, the days of every period and of its margins, by date:
     ###    2.1 reading every channel of the country in S3
-    ###    2.2 keeping the thematic chunks (core terms outside the exclusions), with their neighbours for the days
-    ###        of the periods (s3_utils.get_margins / s3_utils.find_thematic_chunks_and_adjacent)
+    ###    2.2 keeping the thematic chunks (core terms outside the exclusions), with their neighbours
+    ###        (s3_utils.find_thematic_chunks_and_adjacent)
     ###    2.3 ingesting them in the destination table
     ### 3. on the whole table (s3_utils.remove_ads_in_table):
     ###    3.1 for each period, ad contexts found on the period and its margins, removed from the texts and the
@@ -162,37 +162,31 @@ def run() -> None:
     ingested = 0 # only in DRY_RUN = False
     stopped_day = None
 
-    ### Days to read: first the margins of the periods (only used to find the ads, deleted after, see ADS), then
-    ### the days of the periods. In case of two close periods close, a margin day inside a period is read as a day 
-    ### of that period, a day in the margins of two periods is read once.
+    ### Days to read: the days of the periods and their margins (only used to find the ads, deleted after, see
+    ### ADS). In case of two close periods, a margin day inside a period is read as a day of that period, a day in
+    ### the margins of two periods is read once.
     margin = timedelta(days=s3_utils.AD_MARGIN_DAYS)
-    # {day: period whose margin it is}, e.g. {date(2026, 11, 9): {"id": "202611_black_friday", "start": ..., "end": ...}}
-    margin_days = {}
+    # {day: (its period, is a margin day)}, e.g. {date(2026, 11, 9): ({"id": "202611_black_friday", ...}, True)}
+    days_to_read = {}
+    for period in periods:
+        for i in range((period["end"] - period["start"]).days):
+            days_to_read.setdefault(period["start"] + timedelta(days=i), (period, False))
     for period in periods:
         for i in range(s3_utils.AD_MARGIN_DAYS):
             for day in (period["start"] - margin + timedelta(days=i), period["end"] + timedelta(days=i)):
-                if not any(p["start"] <= day < p["end"] for p in periods):
-                    margin_days.setdefault(day, period)
-    # [(day, its period, function reading its chunks)]: the margins sorted by date, then the days of each period
-    days_to_read = (
-        [(day, period, s3_utils.get_margins) for day, period in sorted(margin_days.items())]
-        + [(period["start"] + timedelta(days=i), period, s3_utils.find_thematic_chunks_and_adjacent)
-           for period in periods for i in range((period["end"] - period["start"]).days)]
-    )
+                days_to_read.setdefault(day, (period, True))
 
-    ### For each day:
+    ### For each day, by date:
     ### 1. reading every channel of the country in S3, keeping the chunks with a keyword outside exclusions,
-    ###    with the plaintexts of their neighbours (+/- GAP) for the days of the periods
+    ###    with the plaintexts of their neighbours (+/- GAP)
     ### 2. ingesting the result in destination table
-    ### A margin day goes through the same steps, without neighbours; missing in S3, it is skipped instead of
-    ### stopping the run, and its excluded chunks are not counted.
-    for day, period, find_chunks in days_to_read:
-        is_margin = find_chunks is s3_utils.get_margins
+    ### A margin day missing in S3 is skipped instead of stopping the run, and its excluded chunks are not counted.
+    for day, (period, is_margin) in sorted(days_to_read.items()):
         logging.info(f"[RUN] ------ Processing day {day} ({'margin of ' if is_margin else ''}{period['id']}) ------")
         try:
-            # 1. Thematic chunks (and their neighbours)
-            day_to_ingest_df, n_excluded_day = find_chunks(_con, day, COUNTRY_CONF, S3_BUCKET_NAME, kw_list,
-                                                           exclusions, channel_titles)
+            # 1. Thematic chunks and their neighbours
+            day_to_ingest_df, n_excluded_day = s3_utils.find_thematic_chunks_and_adjacent(
+                _con, day, COUNTRY_CONF, S3_BUCKET_NAME, kw_list, exclusions, channel_titles, is_margin=is_margin)
             if not is_margin:
                 n_excluded += n_excluded_day
             if n_excluded_day:

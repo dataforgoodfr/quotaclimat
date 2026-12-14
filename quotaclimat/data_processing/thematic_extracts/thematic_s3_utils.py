@@ -45,11 +45,13 @@ def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, dest
         logging.info(f"[{destination_table}] SELECT GRANTED TO {', '.join(users_to_grant)}")
 
 
-def get_margins(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict, s3_bucket_name: str,
-                keywords: list[str], exclusions: list[str],
-                channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
-    """Thematic chunks of a margin day (core terms outside the exclusions), without their neighbours: only used
-    to find the ads, then deleted (see ADS). A day missing in S3 gives no chunk, with a warning.
+def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict,
+                                      s3_bucket_name: str, keywords: list[str], exclusions: list[str],
+                                      channel_titles: dict[str, str],
+                                      is_margin: bool = False) -> tuple[pd.DataFrame, int]:
+    """Thematic chunks of a day (core terms outside the exclusions), with the previous and the next chunk of the
+    same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms).
+    A day of a period missing in S3 raises; a margin day (is_margin, see ADS) gives no chunk, with a warning.
     Returns the rows to ingest and the number of chunks dropped by the exclusions."""
     if not keywords:
         raise ValueError("keywords is empty")
@@ -62,56 +64,14 @@ def get_margins(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict, s
         s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
                                            s3_bucket_name)
     except FileNotFoundError:
+        if not is_margin:
+            raise
         logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
         return pd.DataFrame(), 0
-    chunks = con.sql(f"""
-        WITH normalized AS (
-            -- every chunk of the day, normalized once (search and stored text)
-            SELECT channel_name, start, {utils.normalize_sql("plaintext")} AS plaintext_normalized
-            FROM s3_day_df
-        ), with_core_term AS (
-            -- chunks with a core term, exclusions included; exclusions masked by ' # '
-            SELECT *, {outside_exclusions} AS text_outside_exclusions
-            FROM normalized
-            WHERE regexp_matches(plaintext_normalized, '{keywords_regex}')
-        )
-        SELECT
-            -- same id as public.keywords: sha256 of str(start in UTC) + channel_name
-            sha256(strftime(start AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S') || '+00:00' || channel_name) AS id,
-            channel_name, start, plaintext_normalized,
-            -- false: core terms only inside exclusions, the chunk is dropped
-            regexp_matches(text_outside_exclusions, '{keywords_regex}') AS outside_exclusions,
-            -- distinct core terms outside the exclusions, sorted, separated by ','
-            array_to_string(list_sort(list_distinct(
-                regexp_extract_all(text_outside_exclusions, '{keywords_regex}'))), ',') AS keywords_found
-        FROM with_core_term
-    """).df()
-    n_excluded = int((~chunks["outside_exclusions"]).sum())
-    chunks = chunks[chunks["outside_exclusions"]].drop(columns="outside_exclusions")
-    # Legacy name, as in read_barometre_keywords
-    chunks["channel_title"] = chunks["channel_name"].map(channel_titles).replace("France Info", "France Info TV")
-    return chunks, n_excluded
-
-
-def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict,
-                                      s3_bucket_name: str, keywords: list[str], exclusions: list[str],
-                                      channel_titles: dict[str, str]) -> tuple[pd.DataFrame, int]:
-    """Thematic chunks of a day of a period (core terms outside the exclusions), with the previous and the next
-    chunk of the same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms).
-    A day missing in S3 raises. Returns the rows to ingest and the number of chunks dropped by the exclusions."""
-    if not keywords:
-        raise ValueError("keywords is empty")
-    keywords_regex = utils.terms_to_regex(keywords)
-    # the exclusions replaced by ' # ', as utils.mask_exclusions
-    outside_exclusions = (f"regexp_replace(plaintext_normalized, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
-                          if exclusions else "plaintext_normalized")
-    # read by its name in the SQL below
-    s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
-                                       s3_bucket_name)
     gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
     chunks = con.sql(f"""
         WITH normalized AS (
-            -- every chunk of the day, normalized once (search and stored text), with its neighbours taken
+            -- every chunk of the day, normalized with its neighbours taken
             -- before keeping the thematic ones
             SELECT channel_name, start, {utils.normalize_sql("plaintext")} AS plaintext_normalized,
                 LAG(start) OVER w AS start_prev, LAG(plaintext) OVER w AS plaintext_prev,
@@ -156,14 +116,14 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
 # 1. the AD_TOP_KEYWORDS terms said the most in the block by each channel, as the barometre;
 # 2. the context of each occurrence of these terms, on every channel (from 35 characters before the term, cut to
 #    79 characters, as SUBSTRING(context, 0, 80)), taken on the normalized plaintext of every distinct chunk of the
-#    block: the thematic chunks, their neighbours and the margins (a neighbour that is a thematic chunk is counted
-#    once);
+#    block: the thematic chunks of the period and of its margins, and their neighbours (a neighbour that is a
+#    thematic chunk is counted once);
 # 3. a context said in at least AD_MIN_REPETITION chunks of a block (10, the barometre: 15) is an ad in the whole
 #    period (the barometre removes a stop word only from the days imported after it is found: no ad of the last
 #    week would be removed);
 # 4. as the barometre, the ad contexts are removed from plaintext_normalized and from the neighbours,
 #    keywords_found is recomputed and a chunk without any term left outside the exclusions is deleted.
-# The margins (get_margins: same core terms and exclusions, no neighbours) are ingested before the periods, used
+# The margins are read and ingested as the periods (find_thematic_chunks_and_adjacent, neighbours included), used
 # to find the ads, then deleted, except the chunks inside a period of the yaml; a margin day missing in S3 is
 # logged and skipped.
 # Nothing is written to the stop_word table of the barometre.
@@ -172,7 +132,7 @@ AD_BEFORE_CONTEXT = 35
 AD_AFTER_CONTEXT = 140
 AD_CONTEXT_LENGTH = 79
 AD_MIN_LENGTH_CONTEXT = 20
-AD_MIN_REPETITION = 10
+AD_MIN_REPETITION = 15
 AD_WINDOW_DAYS = 7
 AD_MARGIN_DAYS = 7
 AD_BOUNDARY_SHORT_WORDS = re.compile(r"^\w{1,2}\s+|\s+\w{1,2}\s*$")

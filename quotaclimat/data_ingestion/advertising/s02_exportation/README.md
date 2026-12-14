@@ -29,9 +29,11 @@ Exports the detected ads (audio/video saved in the advertising bucket, `ads/<ad_
 
 ### What is left to export (`advertising.ad.media_export`)
 
-The run only reads the ads left to export: `media_export` NULL, or an mp4 smaller than
-`(duration + 2) × 10 kB`. `media_export` is a JSON written for each ad as soon as its (channel, day)
-group is done:
+The run only reads the ads left to export: `media_export` NULL, or an mp4 found in the bucket (no
+`method`) smaller than `(duration + 2) × 10 kB` (likely corrupted). An mp4 exported by this job (with a
+`method`) is trusted whatever its size: cut again, it would give the same file. The threshold was made for
+the 1 s margin; with the 0.1 s margin, a sound video of a ~1 s ad is below it and was exported again at
+every run. `media_export` is a JSON written for each ad as soon as its (channel, day) group is done:
 
 | Key | Content |
 |---|---|
@@ -43,7 +45,9 @@ group is done:
 An ad with `media_export` NULL is looked up in the bucket (one request on `raw.mp4`): missing or too
 small, it is exported; present, its `media_export` is made from it, so the next runs no longer check it.
 The column needs no backfill: the first run after the migration checks the bucket as before and fills
-it. A folder without `raw.mp4` is not exported again (as before) and stays NULL. The new ads of the
+it. A folder without `raw.mp4` is exported too: the job writes only `raw.mp3` then `raw.mp4` in
+`ads/<ad_id>/`, so such a folder is an export stopped between its two uploads, and the new export
+replaces its `raw.mp3` (before, it was left out and checked again at every run). The new ads of the
 manual corrections (`s04_consolidation/e02_manual_corrections`) are saved without `media_export`: the
 next run finds them in the bucket.
 

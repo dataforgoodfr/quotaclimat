@@ -11,14 +11,23 @@ from zoneinfo import ZoneInfo
 
 import s3fs
 from sentry_sdk.crons import monitor
-from sqlalchemy import BigInteger, Date, cast, exists, func, or_, select, update
+from sqlalchemy import (
+    BigInteger,
+    Date,
+    and_,
+    cast,
+    exists,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.orm import aliased
 
 from postgres.database_connection import get_db_session
 from postgres.schemas.advertising.models import Ad, Ad_Merge, Ad_Occurrence
 from quotaclimat.data_ingestion.advertising.s02_exportation.ad_bucket import (
     ad_media_s3_key,
-    ad_prefix_in_bucket,
     get_margin_from_detection_date,
 )
 from quotaclimat.data_ingestion.advertising.s02_exportation.merged_ads import (
@@ -155,15 +164,6 @@ def get_s3_filesystem() -> s3fs.S3FileSystem:
     return get_mediatree_s3_filesystem()
 
 
-async def ad_folder_exists_in_s3(ad_id: str, fs: s3fs.S3FileSystem) -> bool:
-    path = ad_prefix_in_bucket(ad_id)
-    try:
-        return await fs._exists(path)
-    except Exception as e:
-        logger.error(f"Error checking S3 for ad {ad_id}: {e}")
-        return False
-
-
 def _min_mp4_bytes(duration_sec):
     """Below this size the mp4 is likely corrupted (works on a column or a float)."""
     return (duration_sec + 2) * MIN_BYTES_PER_SECOND_VIDEO
@@ -240,13 +240,19 @@ def _base_ads_query(
         )
 
     # Only the ads left to export: not known as exported (media_export NULL, checked in the bucket), or
-    # exported with a too small mp4. An ad exported without a known size is trusted. A failed export
-    # (EXPORT_STATUS_FAILED) has no mp4_bytes: left out too.
+    # found in the bucket with a too small mp4 (likely corrupted). An mp4 exported by this job (media_export
+    # with a `method`) is trusted whatever its size: cut again, it would give the same file (a short ad cut
+    # with the 0.1 s margin is below the threshold, made for the 1 s margin, and was exported again at every
+    # run). An ad found without a known size is trusted. A failed export (EXPORT_STATUS_FAILED) has no
+    # mp4_bytes: left out too.
     mp4_bytes = Ad.media_export["mp4_bytes"].astext.cast(BigInteger)
     base_query = base_query.where(
         or_(
             Ad.media_export.is_(None),
-            mp4_bytes < _min_mp4_bytes(Ad.duration_sec),
+            and_(
+                Ad.media_export["method"].astext.is_(None),
+                mp4_bytes < _min_mp4_bytes(Ad.duration_sec),
+            ),
         )
     )
 
@@ -474,15 +480,15 @@ async def _check_in_bucket(ad: Ad, fs: s3fs.S3FileSystem) -> tuple[bool, dict | 
     An ad with a media_export was only selected because its mp4 is too small: exported again without
     a request. Otherwise its raw.mp4 is looked up (one request): missing or too small, the ad is
     exported; present, its media_export is made from it (no method: not known) so that the next runs
-    no longer check it. A folder without raw.mp4 is left as before (not exported again) and checked
-    again at the next run.
+    no longer check it. A folder without raw.mp4 (only raw.mp3: an export stopped between its two
+    uploads) is exported too, which replaces its raw.mp3.
     """
     if ad.media_export is not None:
         return True, None
     try:
         info = await fs._info(ad_media_s3_key(ad.id, "mp4"))
     except FileNotFoundError:
-        return not await ad_folder_exists_in_s3(ad.id, fs), None
+        return True, None
     except Exception as e:
         logger.error(f"Error checking S3 for ad {ad.id}: {e}")
         return True, None

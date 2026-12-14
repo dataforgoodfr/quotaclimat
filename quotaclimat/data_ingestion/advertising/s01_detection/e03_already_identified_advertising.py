@@ -38,14 +38,25 @@ class AdChunkMatch:
     ad: Row  # id, duration_sec, fragment_type and chunks of an Ad
     chunk_entry_index: int  # index in ad.chunks list (the entry matching params_hash)
     chunk_index: int  # index within that entry's "fingerprints" list
+    # FingerprintsCompare score of the local chunk and this chunk of the ad (above the
+    # similarity threshold), to choose between several ads matching the same broadcast
+    similarity: float = 0.0
+
+
+@dataclass
+class _FragmentMatch:
+    chunk_match: AdChunkMatch  # match of the first local chunk of the fragment
+    next_index: int  # index of the first local chunk after the fragment
+    rank: int  # position of chunk_match in _sort_chunk_matches_by_importance
 
 
 def _compare_to_local_chunks(
     fp_dicts: list[dict],
-) -> tuple[int, list[tuple[int, int]]]:
+) -> tuple[int, list[tuple[int, int, float]]]:
     """
     Task run in the workers: compares fingerprints of the database to the chunks of the week.
-    Returns the number of candidate chunks and the (index in fp_dicts, chunk index) similar.
+    Returns the number of candidate chunks and the (index in fp_dicts, chunk index, score)
+    similar.
     """
     local_fingerprints, local_index, compare = worker_state()
     candidates = 0
@@ -55,8 +66,9 @@ def _compare_to_local_chunks(
         local_candidates = local_index.get_similar_indices(db_fp)
         candidates += len(local_candidates)
         for local_idx in local_candidates:
-            if compare.is_similar(local_fingerprints.get(local_idx), db_fp):
-                found.append((k, local_idx))
+            score = compare.matching_score(local_fingerprints.get(local_idx), db_fp)
+            if score is not None:
+                found.append((k, local_idx, score))
     return candidates, found
 
 
@@ -73,7 +85,9 @@ async def run_chunk_identification(
     Pour chaque chunk local, recherche les Ad de la DB dont les chunks correspondent
     (via acoustic pre-filter + distance-based scoring). Plusieurs Ad peuvent correspondre
     à un même chunk — toutes sont conservées dans KnownChunk.matching_ads, avec les indices
-    exacts du chunk dans l'Ad (chunk_entry_index, chunk_index).
+    exacts du chunk dans l'Ad (chunk_entry_index, chunk_index) et le score de la comparaison.
+    Quand plusieurs Ad correspondent à tout un fragment, la plus semblable est choisie
+    (voir _select_fragment_match).
 
     Le traitement est fait page par page pour limiter la mémoire utilisée.
 
@@ -163,10 +177,15 @@ async def run_chunk_identification(
             state=(local_fingerprints, local_index, compare),
             num_workers=num_workers,
         ):
-            for k, local_idx in found:
+            for k, local_idx, score in found:
                 ad, entry_idx, fp_idx = keys[k]
                 matches[local_idx].append(
-                    AdChunkMatch(ad=ad, chunk_entry_index=entry_idx, chunk_index=fp_idx)
+                    AdChunkMatch(
+                        ad=ad,
+                        chunk_entry_index=entry_idx,
+                        chunk_index=fp_idx,
+                        similarity=score,
+                    )
                 )
             compared_ads += page_ads
             total_db_fingerprints += len(keys)
@@ -207,50 +226,41 @@ async def run_chunk_identification(
             (chunk.start_sec - chunks[local_idx - 1].end_sec) > 1.0
         )
 
-        for chunk_match in _sort_chunk_matches_by_importance(chunk_matches):
-            if chunk_match.chunk_index > 0 and not chunk_is_start_of_segment:
-                # we matched a chunk that is in the middle of a fragment, we cannot use it
-                continue
-
-            # Now we check if all following chunks in the same db fragment also match the next chunks in the local list
-            db_ad = chunk_match.ad
-            db_entry = db_ad.chunks[chunk_match.chunk_entry_index]
-            db_fingerprint_count = len(db_entry.get("fingerprints", []))
-
-            match, next_index = _current_fragment_is_a_match(
-                chunk_match, db_fingerprint_count, chunks, local_idx, matches
-            )
-
-            if match:
-                # We consider this fragment as already known, we add it to the known fragments list and skip all its chunks in the local list
-                if chunk_match.chunk_index == 0:
-                    start_sec = chunk.start_sec
-                    end_sec = chunk.start_sec + db_ad.duration_sec
-                else:
-                    # We compute end_sec from the last chunk that match
-                    end_sec = chunks[
-                        local_idx + db_fingerprint_count - chunk_match.chunk_index - 1
-                    ].end_sec
-                    start_sec = end_sec - db_ad.duration_sec
-                matched_local_chunks = chunks[local_idx:next_index]
-                known_fragments.append(
-                    Fragment(
-                        start_sec=start_sec,
-                        end_sec=end_sec,
-                        channel=chunk.channel,
-                        classification="already_known_ad",
-                        group_id=db_ad.id,
-                        chunks=matched_local_chunks,
-                    )
-                )
-                local_idx = (
-                    next_index  # skip all chunks of this fragment in the local list
-                )
-                break  # stop checking other matches for this chunk, we already found a matching fragment
-        else:
+        selected = _select_fragment_match(
+            chunk_matches, chunk_is_start_of_segment, chunks, local_idx, matches
+        )
+        if selected is None:
             # No match was good enough to consider the fragment as already known, we consider this chunk as unknown
             unknown_chunks.append(chunk)
             local_idx += 1
+            continue
+
+        # We consider this fragment as already known, we add it to the known fragments list and skip all its chunks in the local list
+        chunk_match, next_index = selected.chunk_match, selected.next_index
+        db_ad = chunk_match.ad
+        db_fingerprint_count = len(
+            db_ad.chunks[chunk_match.chunk_entry_index].get("fingerprints", [])
+        )
+        if chunk_match.chunk_index == 0:
+            start_sec = chunk.start_sec
+            end_sec = chunk.start_sec + db_ad.duration_sec
+        else:
+            # We compute end_sec from the last chunk that match
+            end_sec = chunks[
+                local_idx + db_fingerprint_count - chunk_match.chunk_index - 1
+            ].end_sec
+            start_sec = end_sec - db_ad.duration_sec
+        known_fragments.append(
+            Fragment(
+                start_sec=start_sec,
+                end_sec=end_sec,
+                channel=chunk.channel,
+                classification="already_known_ad",
+                group_id=db_ad.id,
+                chunks=chunks[local_idx:next_index],
+            )
+        )
+        local_idx = next_index  # skip all chunks of this fragment in the local list
 
     logger.info(
         f"Chunks identification: {len(known_fragments)} fragments known, {len(unknown_chunks)} chunks unknown "
@@ -258,6 +268,100 @@ async def run_chunk_identification(
     )
 
     return known_fragments, unknown_chunks
+
+
+def _match_class(chunk_match: AdChunkMatch) -> tuple[bool, bool]:
+    """Hard priorities between matches, whatever their similarity: the ads (advertising
+    fragment types) before the other content, then the start of an ad (chunk_index 0)
+    before a broadcast cut in the middle of an ad."""
+    return (
+        chunk_match.ad.fragment_type not in ADVERTISING_FRAGMENT_TYPES,
+        chunk_match.chunk_index > 0,
+    )
+
+
+def _fragment_similarity(
+    chunk_match: AdChunkMatch,
+    current_local_idx: int,
+    next_index: int,
+    all_chunk_matches: dict[int, list[AdChunkMatch]],
+) -> float:
+    """Mean score of the local chunks of a matched fragment with the chunks of the ad."""
+    total = 0.0
+    for offset in range(next_index - current_local_idx):
+        total += max(
+            (
+                m.similarity
+                for m in all_chunk_matches.get(current_local_idx + offset, [])
+                if m.ad.id == chunk_match.ad.id
+                and m.chunk_entry_index == chunk_match.chunk_entry_index
+                and m.chunk_index == chunk_match.chunk_index + offset
+            ),
+            default=0.0,
+        )
+    return total / max(next_index - current_local_idx, 1)
+
+
+def _select_fragment_match(
+    chunk_matches: list[AdChunkMatch],
+    chunk_is_start_of_segment: bool,
+    local_chunks: list[Chunk],
+    current_local_idx: int,
+    all_chunk_matches: dict[int, list[AdChunkMatch]],
+) -> _FragmentMatch | None:
+    """
+    Chooses the ad of the fragment starting at the local chunk current_local_idx, None if no
+    ad matches the whole fragment (_current_fragment_is_a_match).
+
+    The matches are tried in the order of _sort_chunk_matches_by_importance. Every ad that
+    matches the whole fragment in the first class (_match_class) with such an ad is a
+    candidate, with its first alignment in this order (an ad alone gives the result of the
+    first match found). Between several ads, the one that covers the most local chunks wins
+    (a longer version of a spot over its shorter version that is its beginning), then the most
+    similar one (mean score of its matched chunks: two spots of an advertiser sharing their
+    music or voice both match), then the first one in the order of importance.
+    """
+    candidates: list[_FragmentMatch] = []
+    selected_class = None
+    for rank, chunk_match in enumerate(
+        _sort_chunk_matches_by_importance(chunk_matches)
+    ):
+        match_class = _match_class(chunk_match)
+        if candidates and match_class != selected_class:
+            break  # an ad of a class of higher priority matches the fragment
+        if chunk_match.chunk_index > 0 and not chunk_is_start_of_segment:
+            # we matched a chunk that is in the middle of a fragment, we cannot use it
+            continue
+        if any(c.chunk_match.ad.id == chunk_match.ad.id for c in candidates):
+            continue  # this ad already matches with an alignment tried before
+
+        # Now we check if all following chunks in the same db fragment also match the next chunks in the local list
+        db_fingerprint_count = len(
+            chunk_match.ad.chunks[chunk_match.chunk_entry_index].get("fingerprints", [])
+        )
+        match, next_index = _current_fragment_is_a_match(
+            chunk_match,
+            db_fingerprint_count,
+            local_chunks,
+            current_local_idx,
+            all_chunk_matches,
+        )
+        if match:
+            candidates.append(_FragmentMatch(chunk_match, next_index, rank))
+            selected_class = match_class
+
+    if len(candidates) <= 1:
+        return candidates[0] if candidates else None
+    return min(
+        candidates,
+        key=lambda c: (
+            -(c.next_index - current_local_idx),
+            -_fragment_similarity(
+                c.chunk_match, current_local_idx, c.next_index, all_chunk_matches
+            ),
+            c.rank,
+        ),
+    )
 
 
 def _current_fragment_is_a_match(

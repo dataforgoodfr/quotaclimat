@@ -1,0 +1,5 @@
+---
+reverse_proxy_service_dir: /opt/services/reverse-proxy
+nginx_version: 1.28-alpine
+# The only machine allowed to give the client IP in X-Forwarded-For (the front proxy)
+front_proxy_ip: 192.168.0.44

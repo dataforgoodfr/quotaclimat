@@ -1,5 +1,6 @@
-"""Ads whose fingerprints were handed over to other ads: split by s04_consolidation/e03_split_mixed_ads, or past
-their period (tools/ad_period.py, handed over to their child).
+"""Ads whose fingerprints were handed over to other ads: split as mixed ads
+(s04_consolidation/e03_split_ad_occs_by_transcript), or past their period (tools/ad_period.py, handed over to their
+child).
 
 A split ad is kept, with its classification and the occurrences that were not moved, but its fingerprints are
 removed (`chunks = []`, the former ones saved in its `split_mixed_ad` prediction entry): the detection no longer
@@ -25,8 +26,8 @@ _SPLIT_AD_ENTRY = (
 
 
 def is_split_ad():
-    """SQL condition: the fingerprints of the ad were handed over to other ads (split by e03_split_mixed_ads, or
-    past its period). The JSON is parsed only when its text names new_ad_ids or child_ad_id: a cast of every
+    """SQL condition: the fingerprints of the ad were handed over to other ads (split as a mixed ad by
+    e03_split_ad_occs_by_transcript, or past its period). The JSON is parsed only when its text names new_ad_ids or child_ad_id: a cast of every
     prediction to jsonb is slow on all the ads."""
     text = cast(Ad.prediction, Text)
     return case(

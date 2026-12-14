@@ -14,15 +14,29 @@ import pytest
 from sqlalchemy.orm import Session
 
 from postgres.database_connection import connect_to_db
-from postgres.schemas.advertising.models import (Ad, Ad_Occurrence,
-                                                 AdvertisingBase,
-                                                 Occurrence_Transcript)
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
-    run as job
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
-    similarity as S
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import \
-    transcripts as T
+from postgres.schemas.advertising.models import (
+    Ad,
+    Ad_Occurrence,
+    AdvertisingBase,
+    Occurrence_Transcript,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    run as job,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    similarity as S,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    split as P,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript import (
+    transcripts as T,
+)
+from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_ad_occs_by_transcript.selection import (
+    Broadcast,
+)
+from quotaclimat.data_ingestion.advertising.tools.ad_split import is_split_ad
+from quotaclimat.data_ingestion.advertising.tools.ad_split_export import Export
 
 TH = S.Thresholds()
 
@@ -87,6 +101,20 @@ def test_ad_transcript_hallucination_and_short_text_are_no_text():
     assert S.clean_ad_transcript(SPOT_A, TH) == SPOT_A
 
 
+def test_clean_text_removes_hallucinations_and_unknown_words():
+    assert S.clean_text("Sous-titrage Société Radio-Canada") == ""
+    assert S.clean_text("Merci d'avoir regardé cette vidéo !") == ""
+    assert S.clean_text("Sous-titres réalisés par la communauté d'Amara.org") == ""
+    assert (
+        S.clean_text("Profitez de -50% <unk> sur les forfaits. Sous-titrage ST' 501")
+        == "profitez de 50 sur les forfaits"
+    )
+    # the same words elsewhere are kept
+    assert S.clean_text("Une société engagée au Canada, radio comprise") == (
+        "une societe engagee au canada radio comprise"
+    )
+
+
 # ---------- decisions
 
 
@@ -141,6 +169,39 @@ def test_video_hallucination_is_unknown_not_a_mismatch():
     analysis = analyse([SPOT_A] * 4, video="Sous-titrage Société Radio-Canada")
     assert analysis.decision == S.COHERENT
     assert analysis.video_score is None
+
+
+def test_hallucinations_on_music_make_no_group_of_their_own():
+    texts = (
+        [SPOT_A] * 4
+        + ["Sous-titrage Société Radio-Canada"] * 3
+        + ["– Sous-titrage ST' 501"]
+    )
+    analysis = analyse(texts)
+    assert analysis.decision == S.COHERENT
+    assert [g.label for g in analysis.confirmed_groups] == ["A"]
+
+
+def test_unknown_words_do_not_split_a_spot():
+    with_unknown = SPOT_A.replace("simple", "<unk>").replace(
+        "rendez vous", "<unk> <unk>"
+    )
+    analysis = analyse([SPOT_A] * 3 + [with_unknown] * 3)
+    assert analysis.decision == S.COHERENT
+    assert [(g.label, g.nb_occurrences) for g in analysis.confirmed_groups] == [
+        ("A", 6)
+    ]
+
+
+def test_fragments_make_no_spot_and_follow_their_period():
+    texts = (
+        [SPOT_A] * 4 + ["bonsoir a tous"] * 3 + ["time la facturation electronique"] * 3
+    )
+    assert analyse(texts, thresholds=S.Thresholds(min_words=3)).decision == S.MIXED
+    analysis = analyse(texts)
+    assert analysis.decision == S.COHERENT
+    assert analysis.nb_usable == 4
+    assert analysis.occurrences[4] == S.OccurrenceResult("A", S.PERIOD_MAJORITY)
 
 
 def test_heterogeneous_ad():
@@ -432,7 +493,152 @@ def test_whole_run_reports_the_mixed_ad(engine, tmp_path, monkeypatch):
     assert {o["statut"] for o in occurrences} == {S.IN_GROUP, S.PERIOD_SHARED}
 
 
-def test_apply_is_refused(monkeypatch):
+def test_short_ads_are_left_out_by_default(monkeypatch):
+    monkeypatch.delenv("MIN_DURATION_SEC", raising=False)
+    assert job.Config().selection.min_duration_sec == 8
+    monkeypatch.setenv("MIN_DURATION_SEC", "0")
+    assert job.Config().selection.min_duration_sec is None
+
+
+def test_apply_needs_the_split_step(monkeypatch):
     monkeypatch.setenv("SPLIT_APPLY", "true")
+    monkeypatch.delenv("STEPS", raising=False)
     with pytest.raises(ValueError):
         job.Config()
+    monkeypatch.setenv("STEPS", "split")
+    config = job.Config()
+    assert config.apply and config.steps == {"split", "analyse"}
+
+
+# ---------- split
+
+
+def broadcasts_for(texts, start=T0):
+    return [
+        Broadcast(f"o{i}", "tf1", start + timedelta(minutes=i), t, T.STATUS_OK)
+        for i, t in enumerate(texts)
+    ]
+
+
+def plan_of(texts, video):
+    broadcasts = broadcasts_for(texts)
+    analysis = S.analyse_ad(
+        [b.transcript for b in broadcasts], [b.period for b in broadcasts], video, TH
+    )
+    return analysis, P.build_plan("ad", broadcasts, analysis)
+
+
+def test_plan_of_a_mixed_ad_keeps_the_group_of_its_video():
+    texts = [SPOT_A] * 4 + [SPOT_B] * 3 + [SPOT_C, None]
+    analysis, plan = plan_of(texts, SPOT_A)
+    assert analysis.decision == S.MIXED and plan.kept_group == "A"
+    assert [(n.group, [o.id for o in n.occurrences]) for n in plan.new_ads] == [
+        ("B", ["o4", "o5", "o6"])
+    ]
+    # the video is cut from the most recent broadcast of the group first
+    assert [o.id for o in plan.new_ads[0].video_candidates] == ["o6", "o5", "o4"]
+    assert plan.left == {
+        **{f"o{i}": P.KEPT_GROUP for i in range(4)},
+        "o7": P.LEFT_ISOLATED,
+        "o8": P.LEFT_SHARED,
+    }
+    # same ids on a new run
+    assert plan.new_ads[0].id == plan_of(texts, SPOT_A)[1].new_ads[0].id
+
+
+def test_plan_of_a_mixed_ad_whose_video_matches_no_group_moves_every_group():
+    _, plan = plan_of([SPOT_A] * 4 + [SPOT_B] * 3, SPOT_C)
+    assert plan.kept_group is None
+    assert [n.group for n in plan.new_ads] == ["A", "B"]
+    assert plan.left == {}
+
+
+def test_plan_of_an_ad_with_the_video_of_another_spot():
+    analysis, plan = plan_of([SPOT_B] * 4, SPOT_A)
+    assert analysis.decision == S.VIDEO_MISMATCH
+    assert [n.group for n in plan.new_ads] == ["A"]
+    assert len(plan.new_ads[0].occurrences) == 4
+
+
+def test_no_plan_for_a_coherent_ad():
+    assert plan_of([SPOT_A] * 4, SPOT_A)[1] is None
+
+
+def fake_export(calls):
+    def export(ad_id, candidates, duration_sec, dry_run):
+        calls.append((ad_id, [c.id for c in candidates], dry_run))
+        if dry_run:
+            return Export(candidates[0])
+        return Export(
+            candidates[0],
+            media_export={"method": "test"},
+            chunks=[{"fingerprints": [1, 2, 3]}],
+            nb_fingerprints=3,
+        )
+
+    return export
+
+
+def run_split(engine, tmp_path, monkeypatch, apply: bool):
+    with Session(engine) as session:
+        setup_broadcasts(session, tmp_path / "transcripts")
+    calls = []
+    monkeypatch.setattr(job, "export_new_ad", fake_export(calls))
+    monkeypatch.setenv("TRANSCRIPT_SOURCES", str(tmp_path / "transcripts"))
+    monkeypatch.setenv("SPLIT_START_DATE", "2026-10-01")
+    monkeypatch.setenv("REPORT_DIR", str(tmp_path / "reports"))
+    monkeypatch.setenv("STEPS", "extract,split")
+    monkeypatch.setenv("SPLIT_APPLY", "true" if apply else "false")
+    monkeypatch.delenv("ADVERTISING_BUCKET_NAME", raising=False)
+    monkeypatch.delenv("BUCKET", raising=False)
+    outcome = job.run(job.Config(), engine=engine)
+
+    def read(name):
+        with open(os.path.join(outcome["rapport"], name)) as f:
+            return list(csv.DictReader(f))
+
+    return outcome, calls, read
+
+
+def test_simulated_split_changes_nothing(engine, tmp_path, monkeypatch):
+    outcome, calls, read = run_split(engine, tmp_path, monkeypatch, apply=False)
+    assert [c[2] for c in calls] == [True]
+    new_ads = read("nouvelles_pubs.csv")
+    assert [(n["ancienne_pub"], n["groupe"], n["statut"]) for n in new_ads] == [
+        ("mixed", "B", job.SPLIT_SIMULATED)
+    ]
+    assert read("pubs.csv")[0]["action"] == job.SPLIT_SIMULATED
+    actions = {o["occurrence_id"]: o["action"] for o in read("occurrences.csv")}
+    assert actions["mixed-0"] == P.KEPT_GROUP and actions["mixed-4"] == job.OCC_TO_MOVE
+    with Session(engine) as session:
+        assert session.query(Ad).count() == 2
+        assert session.get(Ad, "mixed").prediction is None
+
+
+def test_split_moves_the_other_spot_to_a_new_ad(engine, tmp_path, monkeypatch):
+    outcome, calls, read = run_split(engine, tmp_path, monkeypatch, apply=True)
+    assert outcome["run_id"].endswith("_apply")
+    new_ad_id = read("nouvelles_pubs.csv")[0]["nouvelle_pub"]
+    assert read("nouvelles_pubs.csv")[0]["statut"] == "creee"
+    assert read("pubs.csv")[0]["action"] == job.SPLIT_DONE
+    with Session(engine) as session:
+        new_ad = session.get(Ad, new_ad_id)
+        assert new_ad.chunks == [{"fingerprints": [1, 2, 3]}]
+        assert new_ad.prediction_status is None  # classified by s03_classification
+        assert new_ad.prediction[0]["split_from"] == "mixed"
+        live = (
+            session.query(Ad_Occurrence)
+            .filter(Ad_Occurrence.deleted_at.is_(None))
+            .all()
+        )
+        by_ad = {}
+        for o in live:
+            by_ad.setdefault(o.ad_id, []).append(o)
+        assert len(by_ad[new_ad_id]) == 3
+        # the old ad keeps its spot and the broadcast without text, out of the detection
+        assert len(by_ad["mixed"]) == 5
+        old = session.get(Ad, "mixed")
+        assert old.chunks == []
+        assert old.prediction[-1]["new_ad_ids"] == [new_ad_id]
+        assert old.prediction[-1]["kept_group"] == "A"
+        assert session.query(Ad).filter(Ad.id == "mixed", is_split_ad()).count() == 1

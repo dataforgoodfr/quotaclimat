@@ -14,7 +14,7 @@ import quotaclimat.data_processing.thematic_extracts.thematic_utils as utils
 
 DB = "barometre"
 SCHEMA = "public"
-DESTINATION_SCHEMA = tk.DESTINATION_SCHEMA
+DESTINATION_SCHEMA = utils.DESTINATION_SCHEMA
 PARIS = "Europe/Paris"
 T0 = pd.Timestamp("2025-03-10 10:00", tz=PARIS)
 MIN = timedelta(minutes=1)
@@ -70,7 +70,7 @@ def _s3_df(rows):
     return pd.DataFrame([{"channel_name": c, "start": s, "plaintext": p} for c, s, p in rows])
 
 def _extract(kw, s3):
-    out, _, _ = kw_utils.add_adjacent_plaintexts_day(kw, s3, tk.GAP)
+    out, _, _ = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
     return out
 
 class RunEnv:
@@ -85,9 +85,9 @@ class RunEnv:
         monkeypatch.setattr(tk, "THEMATIC_YML", self.yml)
         monkeypatch.setattr(tk.duckdb, "connect", lambda *a, **k: con)
         monkeypatch.setattr(tk.utils, "configure_barometre_source", lambda *a, **k: None)
-        monkeypatch.setattr(tk, "USERS_TO_GRANT", [])  # in-memory DuckDB: no Postgres to grant on
-        monkeypatch.setattr(tk.kw_utils, "_configure_s3", lambda *a, **k: None)
-        monkeypatch.setattr(tk.kw_utils, "read_day_from_s3", self._fake_read_day_from_s3)
+        monkeypatch.setattr(tk.utils, "USERS_TO_GRANT", [])  # in-memory DuckDB: no Postgres to grant on
+        monkeypatch.setattr(tk.utils, "_configure_s3", lambda *a, **k: None)
+        monkeypatch.setattr(tk.utils, "read_day_from_s3", self._fake_read_day_from_s3)
         self.configure(start=D1, end=D2)
 
     def configure(self, start=None, end=D2, dry_run=False, source_table=f"{SCHEMA}.keywords",
@@ -133,7 +133,7 @@ class RunEnv:
         return pd.DataFrame(rows, columns=["channel_name", "start", "plaintext"])
 
     def create_destination(self):
-        kw_utils.create_thematic_keywords_table(
+        utils.create_thematic_keywords_table(
             self.con, False, self.destination_table, DB, DESTINATION_SCHEMA)
 
     def insert_sentinel(self, id_="sentinel"):
@@ -215,22 +215,6 @@ def _scenario():
     return kw, s3
 
 
-def test_add_adjacent_plaintexts_day_one_row_per_thematic_chunk_with_neighbours():
-    """Verify that only the thematic chunk is kept as a row (S3 chunks are not rows any more),
-    with the S3 chunk 2 min before (t3) as prev and 2 min after (t2) as next, and their starts.
-    t4 is 3 min away from core, t5 is on another channel: neither is used."""
-    out = _extract(*_scenario())
-
-    assert len(out) == 1
-    row = out.iloc[0]
-    assert row["id"] == "kw1"
-    assert row["plaintext_normalized"] == "core"
-    assert row["plaintext_normalized_prev"] == "t3"
-    assert row["plaintext_normalized_next"] == "t2"
-    assert row["start_prev"] == T0 - 2 * MIN
-    assert row["start_next"] == T0 + 2 * MIN
-
-
 def test_add_adjacent_plaintexts_day_output_columns_and_timezone():
     """Verify all output columns (neither more nor less, regardless of order since insertion
     is done BY NAME), that id and channel title come from the keywords table, and that
@@ -253,10 +237,12 @@ def test_add_adjacent_plaintexts_day_output_columns_and_timezone():
 
 def test_add_adjacent_plaintexts_day_neighbour_choice():
     """Verify how the neighbours are chosen:
+    - one row per thematic chunk, the S3 chunks are not rows
     - two S3 chunks on the same side within gap: the closest is kept (09:59, not 09:57:30)
     - a neighbour exactly at gap (2 min 30 s) is kept
+    - a chunk of another channel is never a neighbour, even when it is the closest (m6 at 10:00:30)
     - a neighbour that is itself a thematic chunk is filled, with its S3 plaintext
-    - no S3 chunk within gap on a side: None, with no start
+    - no S3 chunk within gap on a side: None, with no start (a chunk 3 min away is not used)
     - plaintexts are normalized (accents, apostrophes, uppercase)
     - start_prev / start_next are the starts of the chosen neighbours: the neighbour of b that is
       the thematic chunk a has the start of a, which is how a chunk is counted once."""
@@ -268,11 +254,14 @@ def test_add_adjacent_plaintexts_day_neighbour_choice():
         ("tf1", T0 - timedelta(minutes=2, seconds=30), "far before a"),
         ("tf1", T0 - MIN, "close before a"),
         ("tf1", T0, "core a"),
+        ("m6", T0 + timedelta(seconds=30), "other channel"),
         ("tf1", T0 + 2 * MIN, "core b"),
         ("tf1", T0 + timedelta(minutes=4, seconds=30), "L'Été after b"),
     ])
     out = _extract(kw, s3).set_index("id")
 
+    assert list(out.index) == ["a", "b"]
+    assert list(out["plaintext_normalized"]) == ["core a", "core b"]
     assert out.loc["a", "plaintext_normalized_prev"] == "close before a"
     assert out.loc["a", "plaintext_normalized_next"] == "core b"
     assert out.loc["b", "plaintext_normalized_prev"] == "core a"
@@ -282,7 +271,9 @@ def test_add_adjacent_plaintexts_day_neighbour_choice():
     assert out.loc["b", "start_prev"] == T0
     assert out.loc["b", "start_next"] == T0 + timedelta(minutes=4, seconds=30)
 
-    out = _extract(_kw_df([("c", "tf1", T0, "core c")]), _s3_df([("tf1", T0, "core c")]))
+    out = _extract(_kw_df([("c", "tf1", T0, "core c")]),
+                   _s3_df([("tf1", T0 - 3 * MIN, "too far"), ("tf1", T0, "core c"),
+                           ("tf1", T0 + 3 * MIN, "too far")]))
     assert out.iloc[0]["plaintext_normalized_prev"] is None
     assert out.iloc[0]["plaintext_normalized_next"] is None
     assert pd.isna(out.iloc[0]["start_prev"])
@@ -315,7 +306,7 @@ def test_add_adjacent_plaintexts_day_counts_core_missing_from_s3(caplog):
     s3 = _s3_df([("tf1", T0, "core 10h"), ("tf1", T0 + 2 * MIN, "n"), ("m6", T0, "core m6")])
 
     with caplog.at_level(logging.WARNING):
-        out, n_mismatch, n_missing_s3 = kw_utils.add_adjacent_plaintexts_day(kw, s3, tk.GAP)
+        out, n_mismatch, n_missing_s3 = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
 
     assert n_missing_s3 == {"tf1": 1}
     assert n_mismatch == {}
@@ -336,7 +327,7 @@ def test_add_adjacent_plaintexts_day_warns_if_core_and_s3_plaintext_differ(caplo
     s3 = _s3_df([("tf1", T0, "plaintext from s3")])
 
     with caplog.at_level(logging.WARNING):
-        out, n_mismatch, _ = kw_utils.add_adjacent_plaintexts_day(kw, s3, tk.GAP)
+        out, n_mismatch, _ = utils.add_adjacent_plaintexts_day(kw, s3, utils.GAP)
 
     assert "1 plaintext mismatch" in caplog.text
     assert n_mismatch == {"tf1": 1}
@@ -400,7 +391,7 @@ def test_run_counts_core_missing_from_s3_in_check(env, caplog):
     assert env.count() == 3
     assert "1 thematic chunks of public.keywords missing from S3 during this run" in caplog.text
     assert "[CHECK] inondations_keywords_fr: 3 thematic chunks on 2 channels" in caplog.text
-    report = kw_utils.check_keywords(env.con, DB, env.destination_table, DESTINATION_SCHEMA,
+    report = kw_utils.check_thematic_keywords(env.con, DB, env.destination_table, DESTINATION_SCHEMA,
                                      False, f"{SCHEMA}.keywords", {"m6": 2}, {"tf1": 1})
     report = report.set_index("channel_name")
     assert report["n_missing_s3"].to_dict() == {"tf1": 1, "m6": 0}

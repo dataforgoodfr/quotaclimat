@@ -391,9 +391,36 @@ def remove_stopwords(plaintext: str, stopwords: list[str], country = FRANCE) -> 
             plaintext = replace_word_with_context(plaintext, word="fleuron industrie", length_to_remove=150)
 
     for word in stopwords:
-        plaintext = plaintext.replace(word, '')
-    
+        plaintext = remove_stopword(plaintext, word)
+
     return plaintext
+
+# Non-word characters between two words of a stop word: spaces, punctuation, apostrophes
+STOPWORD_SEPARATOR = r"\W+"
+
+@lru_cache(maxsize=None)
+def get_stopword_pattern(stopword: str):
+    """Pattern of a stop word that ignores its case and the punctuation, spaces and apostrophes between its
+    words: the transcriptions changed format in August 2026 (capitals, punctuation, "l 'isolation" instead of
+    "l' isolation"), the stop words extracted from one format must still match the other. The first and last
+    words may be cut (a stop word is a fixed-length extract), so they match the start or the end of a word,
+    as a plain substring did. None when the stop word has no word."""
+    words = re.findall(r"\w+", stopword.lower())
+    if len(words) == 0:
+        return None
+    longest_word = max(words, key=len)
+    pattern = re.compile(STOPWORD_SEPARATOR.join(map(re.escape, words)), flags=re.IGNORECASE)
+    return longest_word, pattern
+
+def remove_stopword(plaintext: str, stopword: str) -> str:
+    compiled = get_stopword_pattern(stopword)
+    if compiled is None:
+        return plaintext
+    longest_word, pattern = compiled
+    # cheap check first: most stop words are not in the text
+    if longest_word not in plaintext:
+        return plaintext
+    return pattern.sub('', plaintext)
 
 def get_keyword_matching_json(keyword_dict: List[dict], country=FRANCE) -> dict:
     return {

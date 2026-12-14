@@ -1,0 +1,44 @@
+# Metabase runs outside this host (Scaleway serverless container): Traefik forwards the public domain to it.
+#
+# Keycloak must always be the way in. Three routers, from the most to the least specific:
+# - the SSO adapter's (priority 100/110, docker labels in compose/sso) takes /sso, /auth/login, the cookieless /
+#   and Metabase's sign-out;
+# - `metabase-pages` (50) takes every page navigation (the browser says so with Sec-Fetch-Mode: navigate) and
+#   asks the adapter first whether the Metabase session cookie is still valid. A cookie that merely exists is not
+#   enough: with a stale one Metabase would show its own login form from inside the browser, where no request
+#   can be redirected. Without a valid session the adapter redirects to Keycloak. Metabase's public and embedded
+#   links (/public, /embed) are left alone, they are meant for visitors without an account;
+# - `metabase` (10) takes everything else untouched (API calls, scripts, images, other clients).
+# If the adapter is down, page navigations fail instead of reaching Metabase.
+http:
+  middlewares:
+    sso-guard:
+      forwardAuth:
+        # Traefik is on the adapter's network, so it reaches it by container name
+        address: "http://sso-adapter:8000/sso/auth-check"
+  routers:
+    metabase-pages:
+      rule: "Host(`{{ metabase_domain }}`) && HeaderRegexp(`Sec-Fetch-Mode`, `^navigate$`) && !PathPrefix(`/public`) && !PathPrefix(`/embed`)"
+      entryPoints:
+        - websecure
+      priority: 50
+      middlewares:
+        - sso-guard
+      service: metabase-upstream
+      tls:
+        certResolver: letsencrypt
+    metabase:
+      rule: "Host(`{{ metabase_domain }}`)"
+      entryPoints:
+        - websecure
+      priority: 10
+      service: metabase-upstream
+      tls:
+        certResolver: letsencrypt
+  services:
+    metabase-upstream:
+      loadBalancer:
+        # Scaleway routes a serverless container by its Host header: send the upstream's own, not the public one
+        passHostHeader: false
+        servers:
+          - url: "{{ metabase_upstream_url }}"

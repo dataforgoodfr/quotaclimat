@@ -27,7 +27,8 @@ value:
             ({
               "PYTHONPATH": "/app",
               "START_DATE": flow_input.start_date ?? '',
-              "END_DATE": flow_input.end_date ?? '',
+              // end_date is inclusive, this script's END_DATE is exclusive
+              "END_DATE": flow_input.end_date ? new Date(Date.parse(String(flow_input.end_date).slice(0, 10)) + 86400000).toISOString().slice(0, 10) : '',
               "BUCKET_NAME": (flow_input.source ?? "barometre") === 'extended' ? 'mediatree-extended-perimeter-dev' : 'mediatree',
               "POSTGRES_DB": (flow_input.source ?? "barometre") === 'extended' ? 'extended-perimeter' : 'barometre',
               "POSTGRES_PORT": (flow_input.source ?? "barometre") === 'extended' ? 18047 : 22737,
@@ -253,7 +254,7 @@ schema:
       description: Start of the analysis window (YYYY-MM-DD). Overrides days_back when set.
     end_date:
       type: string
-      description: End of the analysis window (YYYY-MM-DD). Defaults to now when not set.
+      description: End of the analysis window (YYYY-MM-DD), inclusive. Defaults to now when not set.
     run_detect_misinformation_rag:
       type: boolean
       default: true

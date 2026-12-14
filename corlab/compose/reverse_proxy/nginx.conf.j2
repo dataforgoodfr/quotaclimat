@@ -1,0 +1,42 @@
+# Managed by Ansible (corlab/compose/reverse_proxy/nginx.conf.j2)
+
+# Client IP: trust X-Forwarded-For only when the request comes from the front proxy
+set_real_ip_from {{ front_proxy_ip }};
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+
+server_tokens off;
+
+ssl_certificate     /etc/nginx/certs/server.crt;
+ssl_certificate_key /etc/nginx/certs/server.key;
+ssl_protocols       TLSv1.2 TLSv1.3;
+
+# Any other host name (auth.ondes-durables.fr also reaches this machine)
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    return 404;
+}
+
+server {
+    listen 443 ssl;
+    server_name {{ metabase_domain }};
+
+    # CSV uploads, long queries
+    client_max_body_size 50m;
+    proxy_read_timeout 600s;
+
+    # Docker DNS, with a variable so that a recreated metabase container is found again
+    resolver 127.0.0.11 valid=10s;
+
+    location / {
+        set $metabase http://metabase:3000;
+        proxy_pass $metabase;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        # The client reaches the front proxy over HTTPS
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+    }
+}

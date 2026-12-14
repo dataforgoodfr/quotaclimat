@@ -33,26 +33,11 @@ _SYSTEM_PROMPTS: dict[str, str] = {
     "purchase_power": (
         "You are an assistant helping editors to aggregate claims about purchasing power and "
         "household finances in French media, defined as follows:\n"
-        "Le thème couvre les débats publics portant sur l'argent des ménages français et sur les "
-        "finances publiques considérées sous l'angle de ce qu'elles coûtent ou rapportent aux "
-        "Français.\n"
-        "Il comprend quatre registres : ce que les ménages reçoivent (salaires, Smic, primes, "
-        "pensions de retraite, allocations chômage, prestations sociales et minima sociaux) ; ce "
-        "que les ménages dépensent (prix et inflation, alimentation, énergie et carburants, "
-        "logement et loyers, santé et mutuelles, transports, assurances, crédits et frais "
-        "bancaires) ; ce qui est prélevé (impôts, taxes, TVA, cotisations sociales, fiscalité du "
-        "patrimoine et des successions, fiscalité locale) ; ce qui est fait de cet argent "
-        "(dépense publique, dette et déficit, fonction publique et bureaucratie, fraude sociale et "
-        "fiscale, compétitivité et commerce extérieur, et les modèles économiques invoqués dans "
-        "le débat).\n"
-        "Le thème inclut aussi bien les affirmations chiffrées que les récits et accusations qui "
-        "les accompagnent (« on nous vole », « le travail ne paie plus », « l'État gaspille »), "
-        "ainsi que la contestation des chiffres officiels et des institutions qui les produisent. "
-        "Il inclut les contre-récits au même titre que les récits dominants.\n"
-        "Ne relèvent pas du thème : les emplois figurés du vocabulaire économique (inflation des "
-        "normes, gaspillage alimentaire, capitalisation boursière) ; l'économie d'autres pays sans "
-        "lien établi avec la France ; la vie financière des entreprises sans effet énoncé sur les "
-        "ménages ; les termes du dictionnaire employés dans un tout autre sens."
+        "Tout débat public sur l'argent en France : ce qu'il coûte de vivre, ce qu'il coûte de produire, ce que l'État prélève et dépense, et les choix économiques proposés pour changer cela.\n"
+        "Cela couvre le budget des ménages : revenus, salaires, prix (alimentation, courses, transports), énergie (factures d'électricité et de gaz, chauffage, prix des carburants), logement (loyers, charges, prix de l'immobilier, crédit immobilier, accession à la propriété, crise du logement, logement social, mal-logement), santé, retraites, prestations et aides ; les charges, les coûts (dont l'énergie) et les aides des entreprises ; les marges et profits des entreprises lorsqu'ils sont mis en cause dans les prix payés en France ou visés par un choix politique ou économique (taxe sur les superprofits, blocage ou encadrement des prix, contrôle des marges, conditions attachées aux aides publiques) ; les impôts, taxes et droits de douane, et la question de qui doit les payer, y compris la taxation des hauts patrimoines et des plus riches (taxe Zucman, ISF, flat tax, exil fiscal, justice fiscale) ; les finances publiques (dépense, budgets des services publics, dette, déficit, notation, fraude) et les négociations budgétaires (PLF, PLFSS, 49.3, censure) lorsqu'un choix fiscal ou social est en jeu ; l'économie du pays (emploi, croissance, industrie, commerce, Europe et accords commerciaux) ; ainsi que les causes avancées, les responsabilités désignées et les programmes économiques de campagne.\n"
+        "Y figurent les chiffres comme les récits qui les accompagnent, la contestation des chiffres officiels et des institutions, les exemples étrangers invoqués comme argument, les propositions désignées par le nom de leur auteur, et les contre-récits autant que les récits dominants.\n"
+        "Hors thème : le vocabulaire économique au figuré (« à la rigueur », « payer le prix », « taux de participation ») ; les élections, la vie politique nationale ou locale, l'identité, la religion, la sécurité ou la délinquance, sauf si un choix fiscal, budgétaire ou social y est discuté ; les guerres, conflits et relations internationales, sauf si le propos chiffre ou décrit un effet sur les prix, les revenus ou les finances publiques en France ; l'économie d'un autre pays traitée pour elle-même ; le fonctionnement d'une institution, d'un organisme ou d'un service public sans enjeu d'argent public ni de coût pour les ménages ou les entreprises ; la vie d'une entreprise sans enjeu collectif : nominations, stratégie, résultats financiers ou cours de bourse présentés pour eux-mêmes, sans lien avec les prix payés en France ni avec une mesure publique ; l'énergie ou le logement traités sans enjeu de prix, de coût ou de revenu (météo, technique, géopolitique sans effet sur les prix) ; et, car traités ailleurs : le coût de l'immigration pour les finances publiques, et le coût des politiques climatiques et de la transition énergétique pour l'État ou l'économie (subventions aux renouvelables, EPR, ZFE…).\n"
+        "Exception : quand le propos relie une politique énergétique, migratoire, sécuritaire ou internationale à un prix, une facture, un loyer, un salaire ou un impôt payé en France, il reste dans le thème."
     ),
 }
 
@@ -60,7 +45,7 @@ _DOMAIN_LABELS: dict[str, str] = {
     "climate": "climate change",
     "insecurity": "immigration et insécurité liée à l'immigration",
     "environmental_health": "santé environnementale",
-    "purchase_power": "pouvoir d'achat et finances publiques",
+    "purchase_power": "pouvoir d'achat et économie",
 }
 
 _DOMAIN_EXAMPLES: dict[str, str] = {
@@ -144,11 +129,11 @@ _RELEVANCE_CRITERIA: dict[str, str] = {
         "santé sans lien explicite avec une exposition à une substance chimique polluante"
     ),
     "purchase_power": (
-        "l'argent des ménages français (revenus, prix, prélèvements) ou l'usage des finances "
-        "publiques sous l'angle de ce qu'elles coûtent ou rapportent aux Français en constitue "
-        "l'élément moteur, y compris la contestation des chiffres officiels — et pas seulement "
-        "un emploi figuré du vocabulaire économique, l'économie d'un autre pays sans lien avec la "
-        "France, ou la vie financière d'une entreprise sans effet énoncé sur les ménages"
+        "l'argent en France (coût de la vie, coût de production, prélèvements et dépenses de "
+        "l'État, choix économiques proposés), y compris la contestation des chiffres officiels, "
+        "en constitue l'élément moteur — et pas seulement un emploi figuré du vocabulaire "
+        "économique, l'économie d'un autre pays traitée pour elle-même, ou la vie d'une "
+        "entreprise sans enjeu collectif"
     ),
 }
 
@@ -275,7 +260,6 @@ _STEP2_MERGE_RULES: dict[str, str] = {
     ),
 }
 _DEFAULT_STEP2_MERGE_RULES = _STEP2_MERGE_RULES["insecurity"]
-
 
 def _step2_prompt(label_list: list[str], subject: str = "climate") -> str:
     domain = _DOMAIN_LABELS.get(subject, subject)

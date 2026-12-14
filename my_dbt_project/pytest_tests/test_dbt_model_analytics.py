@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import subprocess
+from decimal import Decimal
 from urllib.parse import quote
 
 import psycopg2
@@ -199,8 +200,10 @@ def create_advertising_tables(db_connection):
                 PRIMARY KEY (target_type, target_id)
             )
         """)
-        cur.execute("DELETE FROM advertising.ad_occurrence WHERE id LIKE 'pytest_%' OR id LIKE 'mesinfo_pytest_%' OR id LIKE 'program_pytest_%' OR id LIKE 'emission_pytest_%'")
-        cur.execute("DELETE FROM advertising.ad WHERE id LIKE 'pytest_%'")
+        # soft delete of an ad (s04_consolidation/e02_manual_corrections), read by ad_keyword_overlap
+        cur.execute("ALTER TABLE advertising.ad ADD COLUMN IF NOT EXISTS deleted_at timestamp")
+        cur.execute("DELETE FROM advertising.ad_occurrence WHERE id LIKE 'pytest_%' OR id LIKE 'mesinfo_pytest_%' OR id LIKE 'program_pytest_%' OR id LIKE 'emission_pytest_%' OR id LIKE 'keyword_pytest_%'")
+        cur.execute("DELETE FROM advertising.ad WHERE id LIKE 'pytest_%' OR id LIKE 'keyword_pytest_%'")
         cur.execute("""
             INSERT INTO advertising.ad (
                 id, first_detection_date, duration_sec, chunks, fragment_type,
@@ -270,6 +273,26 @@ def create_advertising_tables(db_connection):
                 ('emission_pytest_transition', NULL, '2025-04-07 06:29:50', 'bfmtv', 'pytest_ad_1'),
                 -- Monday 09:10 Paris: 10 min after Face à face (08:30 - 09:00), no emission after
                 ('emission_pytest_after_end', NULL, '2025-04-07 07:10:00', 'bfmtv', 'pytest_ad_1')
+        """)
+        # around the arte keywords of the seed (segments of 2025-02-01 20:50 and 20:52 Paris, keyword timestamps in
+        # UTC): "climatique" (direct) at 19:51:03.084, "responsable" (indirect, 3 themes) at 19:52:57.045,
+        # "crue" (indirect) at 19:53:50.061
+        cur.execute("""
+            INSERT INTO advertising.ad (id, first_detection_date, duration_sec, chunks, fragment_type, prediction_status) VALUES
+                ('keyword_pytest_sponsor', '2025-02-01', 4, '[]', 'SPONSORSHIP', 'not_ad'),
+                ('keyword_pytest_jingle', '2025-02-01', 10, '[]', 'jingle', NULL),
+                ('keyword_pytest_other', '2025-02-01', 30, '[]', 'OTHER', 'not_ad')
+        """)
+        cur.execute("""
+            INSERT INTO advertising.ad_occurrence (id, deleted_at, occurrence_date, channel_name, ad_id) VALUES
+                -- 19:51:00 -> 19:51:04: "climatique" said during the sponsorship
+                ('keyword_pytest_sponsor', NULL, '2025-02-01 19:51:00', 'arte', 'keyword_pytest_sponsor'),
+                -- 19:52:44 -> 19:52:54: "responsable" 3.045 s after this jingle, not classified yet
+                ('keyword_pytest_jingle', NULL, '2025-02-01 19:52:44', 'arte', 'keyword_pytest_jingle'),
+                -- 19:53:40 -> 19:54:10: "crue" during an OTHER fragment, ignored
+                ('keyword_pytest_other', NULL, '2025-02-01 19:53:40', 'arte', 'keyword_pytest_other'),
+                -- deleted occurrence over "climatique": ignored
+                ('keyword_pytest_deleted', '2025-02-02', '2025-02-01 19:51:02', 'arte', 'keyword_pytest_jingle')
         """)
     db_connection.commit()
     yield
@@ -517,9 +540,10 @@ def run_analytics(create_test_roles, create_advertising_tables, load_test_extern
             "emission_jour",
             "--select",
             "pub_annonceur_emission_jour",
-            # the advertising test rows are dated 2000-01-01, before the real analysis start date
+            # the advertising test rows are dated 2000-01-01, before the real analysis start date, the keywords
+            # of the seed are in 2025
             "--vars",
-            '{"ad_analysis_start_date": "2000-01-01"}',
+            '{"ad_analysis_start_date": "2000-01-01", "ad_keyword_start_date": "2025-01-01"}',
             "--full-refresh",
         ]
     )
@@ -1098,6 +1122,77 @@ def test_ad_tunnels(db_connection):
         ),
     ]
     assert rows == expected
+
+
+def test_ad_keyword_overlap(db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT keyword, theme, occurrence_id, fragment_type, is_classified, is_indirect,
+                   ROUND(position_sec::numeric, 3), ROUND(distance_sec::numeric, 3)
+            FROM advertising.ad_keyword_overlap
+            WHERE occurrence_id LIKE 'keyword_pytest_%'
+            ORDER BY keyword_date, theme
+        """)
+        rows = cur.fetchall()
+    # the deleted occurrence and the OTHER fragment ("crue") are left out
+    assert rows == [
+        ("climatique", "changement_climatique_constat", "keyword_pytest_sponsor", "SPONSORSHIP", True, False,
+         Decimal("3.084"), Decimal("0.000")),
+        ("responsable", "attenuation_climatique_solutions_indirectes", "keyword_pytest_jingle", "jingle", False, True,
+         Decimal("13.045"), Decimal("3.045")),
+        ("responsable", "biodiversite_solutions_indirectes", "keyword_pytest_jingle", "jingle", False, True,
+         Decimal("13.045"), Decimal("3.045")),
+        ("responsable", "ressources_solutions_indirectes", "keyword_pytest_jingle", "jingle", False, True,
+         Decimal("13.045"), Decimal("3.045")),
+    ]
+
+
+def test_ad_keyword_overlap_channel_week(db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT nb_occurrences, nb_occurrences_classified, nb_mentions, nb_mentions_in_ad,
+                   nb_mentions_in_classified_ad, nb_mentions_within_5_sec, nb_mentions_within_margin,
+                   share_mentions_in_ad_pct, share_mentions_in_classified_ad_pct, is_week_classified
+            FROM advertising.ad_keyword_overlap_channel_week
+            WHERE channel_name = 'arte' AND week = '2025-01-27'
+        """)
+        rows = cur.fetchall()
+    assert len(rows) == 1
+    (nb_occurrences, nb_classified, nb_mentions, in_ad, in_classified, within_5, within_margin, share,
+     share_classified, is_week_classified) = rows[0]
+    # the sponsorship and the jingle, not the OTHER fragment nor the deleted occurrence
+    assert (nb_occurrences, nb_classified) == (2, 1)
+    # indirect themes ("responsable") are not counted: "climatique" only
+    assert (in_ad, in_classified, within_5, within_margin) == (1, 1, 1, 1)
+    assert nb_mentions >= 1
+    assert share == pytest.approx(100.0 / nb_mentions)
+    assert share_classified == pytest.approx(100.0 / nb_mentions)
+    # arte is classified until 2000-01-02 only (see test_ad_coverage)
+    assert is_week_classified is False
+
+
+def test_ad_coverage(db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT first_occurrence_paris, last_occurrence_paris, detected_until, classified_until, nb_occurrences,
+                   nb_unclassified_after_classified_until, classified_pct_last_classified_week
+            FROM advertising.ad_coverage
+            WHERE channel_name = 'arte'
+        """)
+        rows = cur.fetchall()
+    # arte: the AD and OTHER occurrences of 2000-01-01 (the deleted one left out), all classified, then the week of
+    # 2025-01-27 with a sponsorship, an OTHER fragment and a jingle not classified: 2 out of 3 classified, below 90 %
+    assert rows == [
+        (
+            datetime.datetime(2000, 1, 1, 11, 0, 0),
+            datetime.datetime(2025, 2, 1, 20, 53, 40),
+            datetime.date(2025, 2, 2),
+            datetime.date(2000, 1, 2),
+            9,
+            1,
+            100.0,
+        )
+    ]
 
 
 def test_ad_occurrence_tunnels(db_connection):
@@ -2032,3 +2127,111 @@ def test_publicites_start_date(db_connection):
         rows = cur.fetchall()
     # pytest_occ_1, pytest_occ_1_duplicate and pytest_occ_2 are at 10:00, before the start date
     assert rows == [("pytest_occ_4",)]
+
+
+def test_ad_airtime(db_connection):
+    """The "hors pub" columns leave out the classified ads (airtime and keywords said during them), the historical
+    columns are unchanged: the ad models, emission_jour and the shares rebuilt from 2025 (default start date 2026:
+    no ad in the other tests), then restored."""
+    db_connection.rollback()
+    models = [
+        "--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day", "--select", "keywords_hors_pub",
+        "--select", "emission_jour", "--select", "core_query_environmental_shares",
+        "--select", "homepage_environment_by_media_by_month",
+    ]
+    run_dbt_command(["run", *models, "--full-refresh", "--vars", '{"ad_keyword_start_date": "2025-01-01"}'])
+    try:
+        with db_connection.cursor() as cur:
+            cur.execute("""
+                SELECT channel_name, start_paris, end_paris, nb_occurrences
+                FROM public.ad_airtime_intervals
+                WHERE channel_name IN ('arte', 'france2')
+                ORDER BY channel_name, start_paris
+            """)
+            intervals = cur.fetchall()
+            cur.execute("""
+                SELECT pm.channel_program, ad.jour, ad.ad_minutes
+                FROM public.ad_airtime_program_day ad
+                JOIN public.program_metadata pm ON pm.id = ad.program_metadata_id
+                WHERE ad.channel_name = 'france2'
+                ORDER BY ad.jour, pm.channel_program
+            """)
+            program_days = cur.fetchall()
+            cur.execute("""
+                SELECT nom, volume_heures, pub_heures
+                FROM public.emission_jour
+                WHERE channel_name = 'france2' AND jour = '2025-04-07' AND pub_heures > 0
+                ORDER BY nom
+            """)
+            emissions = cur.fetchall()
+            cur.execute("""
+                SELECT k.start, k.number_of_keywords, h.number_of_keywords, h.number_of_keywords_climat,
+                       h.number_of_changement_climatique_constat, h.number_of_keywords_biodiversite
+                FROM public.keywords_hors_pub h
+                JOIN public.keywords k ON k.id = h.id AND k.start = h.start
+                ORDER BY k.start
+            """)
+            hors_pub = cur.fetchall()
+            cur.execute("""
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE env_hors_pub_heures IS NULL OR climat_hors_pub_heures IS NULL
+                                        OR biodiversite_hors_pub_heures IS NULL OR ressources_hors_pub_heures IS NULL
+                                        OR pub_heures IS NULL),
+                       COUNT(*) FILTER (WHERE env_hors_pub_heures > env_heures OR pub_heures > volume_heures)
+                FROM public.emission_jour
+            """)
+            emission_checks = cur.fetchone()
+            cur.execute("""
+                SELECT sum_duration_minutes, sum_duration_minutes_hors_pub, "% environnement total",
+                       "% environnement total hors pub", "% climat", "% climat hors pub", "% biodiversite",
+                       "% biodiversite hors pub", "% ressources", "% ressources hors pub"
+                FROM public.core_query_environmental_shares
+                WHERE "Program Metadata - Channel Name__channel_title" = 'Arte' AND start = '2025-01-27'
+            """)
+            shares = cur.fetchall()
+            cur.execute("""
+                SELECT avg, avg_hors_pub FROM public.homepage_environment_by_media_by_month
+                WHERE channel_title = 'Arte' AND start = '2025-01-01'
+            """)
+            homepage = cur.fetchall()
+            cur.execute("""
+                SELECT COUNT(*) FROM public.core_query_environmental_shares
+                WHERE "% environnement total hors pub" IS DISTINCT FROM "% environnement total"
+            """)
+            nb_weeks_changed = cur.fetchone()[0]
+        db_connection.rollback()
+        # the sponsorship of arte (the jingle and the OTHER fragment are left out), the four 30 s ads of france2
+        # (Paris time, UTC+2)
+        assert intervals == [
+            ("arte", datetime.datetime(2025, 2, 1, 20, 51), datetime.datetime(2025, 2, 1, 20, 51, 4), 1),
+            ("france2", datetime.datetime(2025, 4, 7, 13, 10), datetime.datetime(2025, 4, 7, 13, 10, 30), 1),
+            ("france2", datetime.datetime(2025, 4, 7, 13, 39, 50), datetime.datetime(2025, 4, 7, 13, 40, 20), 1),
+            ("france2", datetime.datetime(2025, 4, 7, 13, 45), datetime.datetime(2025, 4, 7, 13, 45, 30), 1),
+            ("france2", datetime.datetime(2025, 4, 7, 19, 50), datetime.datetime(2025, 4, 7, 19, 50, 30), 1),
+        ]
+        # JT 13h (13:00 - 13:40): 30 s at 13:10 and the 10 s of the ad crossing its end; the ads at 13:45 and
+        # 19:50 are outside the monitored programs
+        assert program_days == [("JT 13h", datetime.date(2025, 4, 7), pytest.approx(40 / 60))]
+        # volume_heures keeps the airtime of the grid, pub_heures holds the ads
+        assert [(nom, float(volume), float(pub)) for nom, volume, pub in emissions] == [
+            ("JT 13h", pytest.approx(40 / 60), pytest.approx(40 / 60 / 60)),
+        ]
+        # the only keyword said during a classified ad: "climatique" of the arte segment of 20:50 (stored in UTC by
+        # the seed), its only direct keyword
+        assert hors_pub == [(datetime.datetime(2025, 2, 1, 19, 50), 1, 0, 0, 0, 0)]
+        nb_rows, nb_null, nb_above = emission_checks
+        assert nb_rows > 0 and nb_null == 0 and nb_above == 0
+        # Arte, week of 2025-01-27: 10 min of environment out of 65, 9 of climate; the 20 s window of "climatique"
+        # leaves the "hors pub" numerators; the sponsorship (20:51) is after the monitored programs: same
+        # denominator; the historical columns are unchanged
+        assert [tuple(map(float, row)) for row in shares] == [(
+            65, 65, pytest.approx(10 / 65), pytest.approx((10 - 1 / 3) / 65), pytest.approx(9 / 65),
+            pytest.approx((9 - 1 / 3) / 65), pytest.approx(0.0717948717948718), pytest.approx(0.0717948717948718),
+            pytest.approx(0.1076923076923077), pytest.approx(0.1076923076923077),
+        )]
+        assert nb_weeks_changed == 1
+        assert [tuple(map(float, row)) for row in homepage] == [
+            (pytest.approx(100 * 10 / 65), pytest.approx(100 * (10 - 1 / 3) / 65)),
+        ]
+    finally:
+        run_dbt_command(["run", *models, "--full-refresh"])

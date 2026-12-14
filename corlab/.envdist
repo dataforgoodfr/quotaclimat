@@ -26,6 +26,8 @@ CORLAB_RRS_READ_PROD_PASSWORD=
 CORLAB_CLIMATEGUARD_READER_PASSWORD=
 CORLAB_METABASE_ANALYTICS_PROD_PASSWORD=
 
-# --- Metabase (published on 3000) ---
+# --- Metabase (published on 3000, and behind the reverse proxy on 443) ---
+# Optional: public host name, default: metabase.ondes-durables.fr
+CORLAB_METABASE_DOMAIN=
 # Application database (role and database `metabase`)
 CORLAB_METABASE_DB_PASSWORD=

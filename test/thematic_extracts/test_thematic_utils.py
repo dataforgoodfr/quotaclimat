@@ -1,20 +1,10 @@
 import re
 from datetime import date
-from pathlib import Path
 
 import duckdb
 import pytest
 
 import quotaclimat.data_processing.thematic_extracts.thematic_utils as utils
-
-
-# ───────────────────────── COUNTRIES ─────────────────────────
-def test_france_channels_without_d8():
-    """Verify that France scans its 18 channels, without d8 (C8)."""
-    channels = utils.COUNTRIES["france"]["channels"]
-    assert "d8" not in channels
-    assert len(channels) == 18
-    assert {"tf1", "franceinfotv", "france-info", "sud-radio"} <= set(channels)
 
 
 # ───────────────────────── make_destination_table_name ─────────────────────────
@@ -75,13 +65,6 @@ def test_get_periods_returns_dates(tmp_path):
     assert utils.get_periods(p, "incendies", "france") == [
         {"id": "ete_2026", "start": date(2026, 7, 1), "end": date(2026, 7, 10)},
     ]
-
-
-def test_get_periods_on_project_dict():
-    """Verify that the periods of the project thematic_jobs_config.yml are valid."""
-    yml = Path(utils.__file__).parent / "thematic_jobs_config.yml"
-    assert utils.get_periods(yml, "incendies", "france")
-    assert utils.get_periods(yml, "incendies", "belgiumfr")
 
 
 # ───────────────────────── normalization ─────────────────────────

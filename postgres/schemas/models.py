@@ -253,6 +253,10 @@ class Stop_Word(Base):
     )
     validated = Column(Boolean, nullable=True, default=True)
     country = Column(Text, nullable=True, default=FRANCE.name)  # TODO PK for country
+    # 'ad_detection': context of a keyword said during an ad detected by the advertising pipeline, with its ad
+    # (stop_word/ad_stop_words.py); NULL: repeated context of a top keyword (stop_word/main.py)
+    source = Column(Text, nullable=True)
+    ad_id = Column(Text, nullable=True)
 
 
 class Dictionary(Base):

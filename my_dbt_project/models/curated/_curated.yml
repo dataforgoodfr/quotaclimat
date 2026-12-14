@@ -585,7 +585,7 @@ models:
       Une ligne = une émission (ou un programme suivi) d'une chaîne française un jour donné, avec son temps d'antenne suivi, le temps consacré à l'environnement (au total et par sujet : climat, biodiversité, ressources, et par thème : constat, causes, conséquences, solutions) et le nombre de cas de mésinformation validés.
       Période : depuis le début du suivi (2023), chaque jour où la chaîne a été captée. Chaînes : chaînes de télévision et de radio françaises suivies.
       Usage : temps passé par une chaîne ou une émission à parler d'environnement entre deux dates : filtrer sur `jour`, sommer `duree_environnement_min` (ou un sujet) et `duree_suivie_min`, puis diviser pour la part. Regrouper par `chaine_nom`, `emission_nom`, mois...
-      Pièges : ne jamais faire la moyenne des colonnes `part_..._pct` sur plusieurs lignes : sommer les durées puis diviser. Les sujets ne s'additionnent pas (une même fenêtre de 20 secondes peut parler de climat et de biodiversité). Seuls les programmes suivis par l'Observatoire comptent (souvent les tranches d'information), pas toute la grille de la chaîne. Une émission est identifiée par son nom dans les chaînes d'information en continu ; ailleurs, la ligne porte le programme suivi entier (`est_emission_identifiee` faux). Les jours sans captation de la chaîne (panne, chaîne arrêtée) sont exclus, ils ne comptent pas comme 0 %. Le temps environnement est une mesure par mots-clés : un mot ambigu (à haut risque de faux positif) ne compte que s'il est à moins de 20 secondes d'un mot-clé sans ambiguïté du même sujet.
+      Pièges : ne jamais faire la moyenne des colonnes `part_..._pct` sur plusieurs lignes : sommer les durées puis diviser. Les sujets ne s'additionnent pas (une même fenêtre de 20 secondes peut parler de climat et de biodiversité). Seuls les programmes suivis par l'Observatoire comptent (souvent les tranches d'information), pas toute la grille de la chaîne. Une émission est identifiée par son nom dans les chaînes d'information en continu ; ailleurs, la ligne porte le programme suivi entier (`est_emission_identifiee` faux). Les jours sans captation de la chaîne (panne, chaîne arrêtée) sont exclus, ils ne comptent pas comme 0 %. Le temps environnement est une mesure par mots-clés : un mot ambigu (à haut risque de faux positif) ne compte que s'il est à moins de 20 secondes d'un mot-clé sans ambiguïté du même sujet. Les colonnes `..._hors_pub_...` retirent les publicités détectées et classées (depuis 2026) : leur temps d'antenne de la durée suivie et les mots-clés prononcés pendant une publicité du temps environnement ; les autres colonnes gardent la méthode historique, à utiliser pour comparer avec les années précédentes ou avec une chaîne sans détection des publicités.
       Source : segments de 2 minutes des transcriptions (public.keywords), grilles des programmes suivis, cas validés dans Label Studio ; table public.emission_jour.
     config:
       meta:
@@ -930,3 +930,115 @@ models:
             agregation: somme
         data_tests:
           - not_null
+      - name: duree_pub_min
+        data_type: double precision
+        description: >-
+          Temps d'antenne des publicités détectées et classées pendant l'émission ce jour-là, en minutes : spots, parrainages, autopromotions et jingles publicitaires. 0 avant 2026, sur les chaînes sans détection des publicités et sur les semaines dont les publicités ne sont pas encore classées. Compris dans `duree_suivie_min`. Se somme sur les jours et les émissions.
+        config:
+          meta:
+            libelle: Durée de publicité (min)
+            unite: minute
+            agregation: somme
+            type_metabase: type/Duration
+        data_tests:
+          - not_null
+      - name: duree_suivie_hors_pub_min
+        data_type: double precision
+        description: >-
+          Durée suivie sans les publicités (`duree_suivie_min - duree_pub_min`), en minutes : le dénominateur des parts hors pub. Se somme sur les jours et les émissions.
+        config:
+          meta:
+            libelle: Durée suivie hors pub (min)
+            unite: minute
+            agregation: somme
+            type_metabase: type/Duration
+        data_tests:
+          - not_null
+      - name: duree_environnement_hors_pub_min
+        data_type: double precision
+        description: >-
+          Comme `duree_environnement_min`, sans les mots-clés prononcés pendant une publicité détectée et classée : durée en minutes où l'environnement (climat, biodiversité ou ressources) est évoqué hors publicité. Égale à `duree_environnement_min` quand aucune publicité n'est détectée. Se somme sur les jours et les émissions.
+        config:
+          meta:
+            libelle: Durée environnement hors pub (min)
+            unite: minute
+            agregation: somme
+            type_metabase: type/Duration
+        data_tests:
+          - not_null
+      - name: duree_climat_hors_pub_min
+        data_type: double precision
+        description: >-
+          Comme `duree_climat_min`, sans les mots-clés prononcés pendant une publicité détectée et classée : durée en minutes où le climat est évoqué hors publicité. Égale à `duree_climat_min` quand aucune publicité n'est détectée. Se somme sur les jours et les émissions.
+        config:
+          meta:
+            libelle: Durée climat hors pub (min)
+            unite: minute
+            agregation: somme
+            type_metabase: type/Duration
+        data_tests:
+          - not_null
+      - name: duree_biodiversite_hors_pub_min
+        data_type: double precision
+        description: >-
+          Comme `duree_biodiversite_min`, sans les mots-clés prononcés pendant une publicité détectée et classée : durée en minutes où la biodiversité est évoqué hors publicité. Égale à `duree_biodiversite_min` quand aucune publicité n'est détectée. Se somme sur les jours et les émissions.
+        config:
+          meta:
+            libelle: Durée biodiversité hors pub (min)
+            unite: minute
+            agregation: somme
+            type_metabase: type/Duration
+        data_tests:
+          - not_null
+      - name: duree_ressources_hors_pub_min
+        data_type: double precision
+        description: >-
+          Comme `duree_ressources_min`, sans les mots-clés prononcés pendant une publicité détectée et classée : durée en minutes où les ressources est évoqué hors publicité. Égale à `duree_ressources_min` quand aucune publicité n'est détectée. Se somme sur les jours et les émissions.
+        config:
+          meta:
+            libelle: Durée ressources hors pub (min)
+            unite: minute
+            agregation: somme
+            type_metabase: type/Duration
+        data_tests:
+          - not_null
+      - name: part_environnement_hors_pub_pct
+        data_type: double precision
+        description: >-
+          Part de la durée suivie hors pub consacrée à ce sujet, de 0 à 100 (`duree_environnement_hors_pub_min` / `duree_suivie_hors_pub_min`). Ne pas en faire la moyenne sur plusieurs lignes : sommer les deux durées sur la période, puis diviser (x 100).
+        config:
+          meta:
+            libelle: Part environnement hors pub (%)
+            unite: pourcentage (0 à 100)
+            agregation: aucune
+            type_metabase: type/Percentage
+      - name: part_climat_hors_pub_pct
+        data_type: double precision
+        description: >-
+          Part de la durée suivie hors pub consacrée à ce sujet, de 0 à 100 (`duree_climat_hors_pub_min` / `duree_suivie_hors_pub_min`). Ne pas en faire la moyenne sur plusieurs lignes : sommer les deux durées sur la période, puis diviser (x 100).
+        config:
+          meta:
+            libelle: Part climat hors pub (%)
+            unite: pourcentage (0 à 100)
+            agregation: aucune
+            type_metabase: type/Percentage
+      - name: part_biodiversite_hors_pub_pct
+        data_type: double precision
+        description: >-
+          Part de la durée suivie hors pub consacrée à ce sujet, de 0 à 100 (`duree_biodiversite_hors_pub_min` / `duree_suivie_hors_pub_min`). Ne pas en faire la moyenne sur plusieurs lignes : sommer les deux durées sur la période, puis diviser (x 100).
+        config:
+          meta:
+            libelle: Part biodiversité hors pub (%)
+            unite: pourcentage (0 à 100)
+            agregation: aucune
+            type_metabase: type/Percentage
+      - name: part_ressources_hors_pub_pct
+        data_type: double precision
+        description: >-
+          Part de la durée suivie hors pub consacrée à ce sujet, de 0 à 100 (`duree_ressources_hors_pub_min` / `duree_suivie_hors_pub_min`). Ne pas en faire la moyenne sur plusieurs lignes : sommer les deux durées sur la période, puis diviser (x 100).
+        config:
+          meta:
+            libelle: Part ressources hors pub (%)
+            unite: pourcentage (0 à 100)
+            agregation: aucune
+            type_metabase: type/Percentage

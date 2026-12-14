@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Metabase SSO: signing in",
+    "locale": "en",
+    "output": "docs/diagrams/metabase-sso/login.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:dataforgoodfr/quotaclimat.git",
+      "revision": "4e31803fec92778e1127b788d7a8cbbec96a81cd",
+      "link_mode": "local-only"
+    }
+  },
+  "participants": [
+    { "id": "browser", "type": "external", "label": "Browser", "sublabel": "no valid session yet" },
+    {
+      "id": "adapter",
+      "type": "backend",
+      "label": "SSO adapter",
+      "sublabel": "behind Traefik",
+      "sources": [
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 393, "end_line": 409, "label": "landing and login redirect" },
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 413, "end_line": 473, "label": "callback: checks, user, session" }
+      ]
+    },
+    {
+      "id": "keycloak",
+      "type": "security",
+      "label": "Keycloak",
+      "sublabel": "realm metabase",
+      "sources": [
+        { "path": "infrastructure/compose/sso/realm.json.j2", "line": 22, "end_line": 50, "label": "client metabase-sso, PKCE, groups claim" }
+      ]
+    },
+    {
+      "id": "metabase",
+      "type": "backend",
+      "label": "Metabase",
+      "sublabel": "serverless container",
+      "sources": [
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 441, "end_line": 458, "label": "user, groups and session calls" }
+      ]
+    }
+  ],
+  "segments": [
+    { "from": 150, "to": 278, "label": "Sent to Keycloak" },
+    { "from": 295, "to": 392, "label": "Signs in" },
+    { "from": 408, "to": 716, "label": "Back with a session" }
+  ],
+  "messages": [
+    { "id": "open", "from": "browser", "to": "adapter", "y": 160, "label": "GET / (no session cookie)", "variant": "default" },
+    { "id": "to-login", "from": "adapter", "to": "browser", "y": 194, "label": "302 /sso/login/keycloak", "variant": "return" },
+    { "id": "login", "from": "browser", "to": "adapter", "y": 228, "label": "GET /sso/login/keycloak", "variant": "default" },
+    { "id": "to-keycloak", "from": "adapter", "to": "browser", "y": 262, "label": "302 to Keycloak sign-in (PKCE)", "variant": "return" },
+    {
+      "id": "password",
+      "from": "browser",
+      "to": "keycloak",
+      "y": 316,
+      "label": "username and password",
+      "variant": "emphasis",
+      "note": "Users are created by an admin: no self-registration, no Google."
+    },
+    { "id": "code", "from": "keycloak", "to": "browser", "y": 378, "label": "302 /sso/callback?code=...", "variant": "return" },
+    { "id": "callback", "from": "browser", "to": "adapter", "y": 428, "label": "GET /sso/callback?code=...", "variant": "default" },
+    {
+      "id": "token",
+      "from": "adapter",
+      "to": "keycloak",
+      "y": 462,
+      "label": "exchange the code, read signing keys",
+      "variant": "security",
+      "note": "On Keycloak's public URL, through Traefik."
+    },
+    { "id": "id-token", "from": "keycloak", "to": "adapter", "y": 518, "label": "ID token: email, groups", "variant": "return" },
+    {
+      "id": "find-user",
+      "from": "adapter",
+      "to": "metabase",
+      "y": 562,
+      "label": "find or create the user",
+      "variant": "emphasis",
+      "note": "Refused before this step if the email domain is not allowed or the email is not verified."
+    },
+    { "id": "session", "from": "adapter", "to": "metabase", "y": 636, "label": "add to its group, open a session", "variant": "emphasis" },
+    { "id": "session-id", "from": "metabase", "to": "adapter", "y": 670, "label": "session id", "variant": "return" },
+    { "id": "cookie", "from": "adapter", "to": "browser", "y": 704, "label": "302 / and cookie metabase.SESSION", "variant": "return" }
+  ],
+  "activations": [
+    { "participant": "browser", "from": 155, "to": 710, "type": "external" },
+    { "participant": "adapter", "from": 155, "to": 710, "type": "backend" },
+    { "participant": "keycloak", "from": 310, "to": 384, "type": "security" },
+    { "participant": "keycloak", "from": 456, "to": 524, "type": "security" },
+    { "participant": "metabase", "from": 556, "to": 676, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "What the adapter checks",
+      "items": [
+        "The email domain must be in the allow-list (SSO_ALLOWED_EMAIL_DOMAINS)",
+        "The email must be verified in Keycloak",
+        "The reserved break-glass admin address can never sign in through SSO"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "What it does in Metabase",
+      "items": [
+        "Finds the account by email, or creates it, and sets a random password it never shows",
+        "Adds the user to the default group, \"Droit à l'info - publique\", and to the Keycloak groups it is allowed to grant",
+        "Never removes a membership: existing accounts keep their groups"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "When it fails",
+      "items": [
+        "403 page: domain not allowed or email not verified (the adapter log says which)",
+        "502 page: Metabase did not answer the adapter's calls",
+        "A Keycloak password page that never ends: required action pending on the user, see the Keycloak console"
+      ]
+    }
+  ]
+}

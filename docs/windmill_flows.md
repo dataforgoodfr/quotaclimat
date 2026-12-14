@@ -14,8 +14,9 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
 | `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test` |
-| `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `pulsar_themes` |
+| `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
+| `f/thematic_extracts` | — | `thematic_articles` (press, `print_media_db`) and `thematic_keywords` (audiovisual, `barometre`): light thematic tables of the schema `thematic_extracts`, configured by `thematic_jobs_config.yml` (Windmill only, no schedule, run by hand; entrypoints `entrypoints/thematic_articles.sh`, migrations of `alembic_factiva.ini`, and `entrypoints/thematic_keywords.sh`) |
 | `f/shared` | — | `docker_run` (runs a container) and `mattermost_alert` (failure alert) |
 | `f/secrets` | — | one secret variable per Kestra secret (not in the repository, see [Secrets](#secrets)) |
 
@@ -117,6 +118,8 @@ The queue is per step, not per run: for two runs A and B started together, the o
 
 Inputs of `f/quotaclimat/dbt` (default `false`, applied with `?? false`): `only_analytics` runs `dbt.sh analytics` and `full_refresh` runs `dbt.sh full-refresh`. By default the incremental models of `models/dashboards`, `models/homepage` and `emission_jour` recompute only the weeks since the Monday of the previous week (env `DBT_LOOKBACK_WEEKS`); `full_refresh` rebuilds them from the whole `keywords` table (about 35 minutes), as `dbt.sh` does by itself on the first day of each month. See [`kestra_flows.md`](kestra_flows.md#4-dbt_run_transformations-models).
 
+Its first step sets `DBT_EXIT_ON_ERROR=true` and has `continue_on_error: true`: a failed `dbt run` marks the step as failed (after the other `dbt run`s), while `curated_and_metabase_docs` still runs and the calling flows go on, as before. Look at the step, not at the flow's status, to see a dbt failure.
+
 ## Secrets
 
 The flows read the secrets as `f/secrets/<NAME>`, the names of the Kestra secrets. To add one:
@@ -171,10 +174,12 @@ It uses the same key as the `barometre` flows (`f/secrets/SCW_ACCESS`/`SCW_SECRE
 `quotaclimat/data_ingestion/advertising/s04_consolidation/e03_split_ad_occs_by_transcript/run.py` (see its
 README): it stores the transcript of each ad occurrence, read from the bucket `mediatree`, in
 `advertising.occurrence_transcript`, groups the occurrences of each ad by their texts and writes a CSV report to the
-bucket `advertising-detection` (`split_ad_occs_by_transcript/<run id>/`). Analysis only: nothing is split yet.
+bucket `advertising-detection` (`split_ad_occs_by_transcript/<run id>/`). With `split` in `steps`, it plans the
+split of the mixed ads, written only with `apply` (`SPLIT_APPLY`): new ads with a video cut by ffmpeg, hence the
+image `quotaclimat_with_media_tools`. Run `s03_classification` after a split written for real.
 
 The inputs become the job's environment variables (`start_date` → `SPLIT_START_DATE`, `ad_ids` → `AD_IDS`...).
-`image` (default `quotaclimat_base:latest` of the production registry) can name a branch image of the dev registry;
+`image` (default `quotaclimat_with_media_tools:latest` of the production registry) can name a branch image of the dev registry;
 the registry logged into is taken from the image (its first two path segments), with the key `f/secrets/SCW_SECRET`.
 Like every entrypoint, `entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh` applies the Alembic migrations
 (`alembic upgrade head`) before the job: a branch image applies its own migrations to the production database, so

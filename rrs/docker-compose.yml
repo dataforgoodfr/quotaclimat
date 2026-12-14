@@ -132,6 +132,7 @@ services:
       N_KEYWORDS: ${N_KEYWORDS:-1}
       START_DATE: ${START_DATE:-}
       END_DATE: ${END_DATE:-}
+      MAX_SEGMENTS: ${MAX_SEGMENTS:-}
       OUTPUT_PATH: ${OUTPUT_PATH:-/app/output/segments_export.csv}
     volumes:
       - ./output:/app/output
@@ -269,6 +270,7 @@ services:
       DAYS_PRIOR: ${DAYS_PRIOR:-1}
       MISTRAL_MODEL: ${MISTRAL_MODEL:-mistral-small-2603}
       CONCURRENCY: ${CONCURRENCY:-10}
+      GRID_RUNS: ${GRID_RUNS:-3} # purchase_power subjects: passes per on-theme segment
       OUTPUT_PATH: ${OUTPUT_PATH:-}
     # depends_on:
     #   analyse_keywords:
@@ -292,8 +294,9 @@ services:
       SPACY_MODEL: fr_core_news_sm
       WINDOW_SIZE: 3
       OVERLAP_TOKENS: 30
-      PROVIDER: anthropic
-      MAX_CONCURRENT_REQUESTS: 5
+      PROVIDER: mistral
+      LLM_MODEL: mistral-small-2603
+      MAX_CONCURRENT_REQUESTS: 10
       # INITIAL_LABELS_FILE: ./labels # overrides seed labels
       # NO_SEEDS: 0
       # SKIP_MERGE: 0

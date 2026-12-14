@@ -2,8 +2,14 @@
     materialized='incremental'
     ,incremental_strategy='delete+insert'
     ,unique_key=['start','"Program Metadata - Channel Name__channel_title"']
+    ,on_schema_change='append_new_columns'
   )
 }}
+
+{#- The "hors pub" columns (last ones) leave out the classified ads (ad_airtime_intervals, from
+    ad_keyword_start_date): their airtime from the denominator (ad_airtime_program_day) and the keywords said during
+    them from the numerator (keywords_hors_pub). The other columns keep the historical method, to compare with the
+    years before. -#}
 
 SELECT
   DATE_TRUNC('week', CAST("source"."start" AS timestamp)) AS "start",
@@ -101,7 +107,12 @@ SELECT
       "source"."Program Metadata - Channel Name__duration_minutes"
     ),
     0
-  ) AS "% ressources solutions"
+  ) AS "% ressources solutions",
+  SUM("source"."duration_minutes_hors_pub") AS "sum_duration_minutes_hors_pub",
+  CAST(SUM("source"."sum_hors_pub") AS float) / NULLIF(SUM("source"."duration_minutes_hors_pub"), 0) AS "% environnement total hors pub",
+  CAST(SUM("source"."sum_2_hors_pub") AS float) / NULLIF(SUM("source"."duration_minutes_hors_pub"), 0) AS "% climat hors pub",
+  CAST(SUM("source"."sum_3_hors_pub") AS float) / NULLIF(SUM("source"."duration_minutes_hors_pub"), 0) AS "% biodiversite hors pub",
+  CAST(SUM("source"."sum_4_hors_pub") AS float) / NULLIF(SUM("source"."duration_minutes_hors_pub"), 0) AS "% ressources hors pub"
 FROM
   (
     SELECT
@@ -127,7 +138,13 @@ FROM
       SUM("source"."biodiversite_cause_minutes") AS "sum_12",
       SUM("source"."biodiversite_concept_minutes") AS "sum_13",
       SUM("source"."ressource_solution_minute") AS "sum_14",
-      SUM("source"."ressource_minutes") AS "sum_15"
+      SUM("source"."ressource_minutes") AS "sum_15",
+      -- one program day per group: its airtime without the ads is the same on every segment
+      MAX("source"."duration_minutes_hors_pub") AS "duration_minutes_hors_pub",
+      SUM("source"."crise_env_minutes_hors_pub") AS "sum_hors_pub",
+      SUM("source"."climat_total_minutes_hors_pub") AS "sum_2_hors_pub",
+      SUM("source"."biodiversite_total_minutes_hors_pub") AS "sum_3_hors_pub",
+      SUM("source"."ressource_total_minutes_hors_pub") AS "sum_4_hors_pub"
     FROM
       (
         SELECT
@@ -193,6 +210,13 @@ FROM
           CAST(
             "public"."keywords"."number_of_keywords_ressources" * 20 AS float
           ) / 60.0 AS "ressource_total_minutes",
+          {%- for column, alias in [('number_of_keywords', 'crise_env_minutes'), ('number_of_keywords_climat', 'climat_total_minutes'), ('number_of_keywords_biodiversite', 'biodiversite_total_minutes'), ('number_of_keywords_ressources', 'ressource_total_minutes')] %}
+          CAST(
+            COALESCE("Keywords Hors Pub"."{{ column }}", "public"."keywords"."{{ column }}") * 20 AS float
+          ) / 60.0 AS "{{ alias }}_hors_pub",
+          {%- endfor %}
+          -- airtime analysed without the ad breaks
+          "Program Metadata - Channel Name"."duration_minutes" - COALESCE("Ad Airtime"."ad_minutes", 0) AS "duration_minutes_hors_pub",
           "public"."keywords"."channel_name" AS "channel_name",
           "Program Metadata - Channel Name"."duration_minutes" AS "Program Metadata - Channel Name__duration_minutes",
           "Program Metadata - Channel Name"."weekday" AS "Program Metadata - Channel Name__weekday",
@@ -254,6 +278,14 @@ FROM
                 "Program Metadata - Channel Name"."program_grid_end" AS date
               ) AS timestamp
             )
+          )
+          LEFT JOIN {{ ref('ad_airtime_program_day') }} AS "Ad Airtime" ON (
+            "Ad Airtime"."program_metadata_id" = "Program Metadata - Channel Name"."id"
+            AND "Ad Airtime"."jour" = CAST("public"."keywords"."start" AS date)
+          )
+          LEFT JOIN {{ ref('keywords_hors_pub') }} AS "Keywords Hors Pub" ON (
+            "Keywords Hors Pub"."id" = "public"."keywords"."id"
+            AND "Keywords Hors Pub"."start" = "public"."keywords"."start"
           )
           WHERE "public"."keywords"."country" = 'france'
             AND {{ in_window('"public"."keywords"."start"') }}

@@ -27,9 +27,6 @@ from sqlalchemy.orm import Session
 
 from postgres.database_connection import get_db_session
 from postgres.schemas.advertising.models import Ad, Ad_Merge, Ad_Occurrence
-from quotaclimat.data_ingestion.advertising.s04_consolidation.e03_split_mixed_ads.apply import (
-    copy_occurrence_screenshots,
-)
 from quotaclimat.data_ingestion.advertising.tools.ad_period import (
     AD_PERIOD,
     _utcnow,
@@ -41,6 +38,9 @@ from quotaclimat.data_ingestion.advertising.tools.ad_period import (
     move_occurrences,
 )
 from quotaclimat.data_ingestion.advertising.tools.ad_split import SPLIT_STAGE
+from quotaclimat.data_ingestion.advertising.tools.ad_split_export import (
+    copy_occurrence_screenshots,
+)
 from quotaclimat.utils.logger import getLogger
 
 logger = logging.getLogger(__name__)
@@ -141,7 +141,8 @@ def candidates_query(config: Config):
 
 
 def _is_mixed_split(ad: Ad) -> bool:
-    """Split by e03_split_mixed_ads: its fingerprints are on the ads of its groups, its leftovers stay."""
+    """Split as a mixed ad (e03_split_ad_occs_by_transcript): its fingerprints are on the ads of its groups, its
+    leftovers stay."""
     return any(
         isinstance(e, dict) and e.get("stage") == SPLIT_STAGE and "new_ad_ids" in e
         for e in ad.prediction or []

@@ -1,15 +1,15 @@
 # e03_split_ad_occs_by_transcript
 
-Finds the ads whose occurrences are not all the same spot, from what is said during each broadcast. It is meant to
-replace `e03_split_mixed_ads` (mosaics of frames, too slow to extract): the mosaic job will be removed when the
-split itself is written here.
+Finds the ads whose occurrences are not all the same spot, from what is said during each broadcast, and splits
+them. It replaces the former `e03_split_mixed_ads`, which compared mosaics of frames (too slow to extract) and was
+removed.
 
-**Status: analysis only.** The job stores the transcripts and writes a report of its decisions to the advertising
-bucket. It splits nothing yet (`SPLIT_APPLY=true` is refused): the split (new ads with their own video and
-fingerprints, re-export of the video of each group) comes in a second step.
+The job stores the transcripts, decides for each ad and writes a report to the advertising bucket. With the step
+`split`, it plans the split of the ads decided `melangee` or `video_incoherente`; it writes it only with
+`SPLIT_APPLY=true` (see [Split](#split)).
 
-Every ad is concerned, classified or not: an ad split before its classification is classified once per spot; a
-classified ad found mixed is split the same way and its new ads are classified again.
+Every ad is concerned, classified or not: the classification an ad keeps is the one of its video, and its new ads
+are classified by `s03_classification`.
 
 ## Source: mediatree's transcripts
 
@@ -42,7 +42,7 @@ stays when an occurrence moves to another ad (merge, correction, split) or is re
 | `transcript` | words between `start - margin_ms` and `start + duration + margin_ms`, in order, separated by spaces; empty when none |
 | `nb_words` | number of words |
 | `margin_ms` | margin used; a change of `TRANSCRIPT_MARGIN_MS` re-extracts every row |
-| `status` | `ok` (words found), `empty` (covered by a chunk, no word: music, silence), `not_covered` |
+| `status` | `ok` (words found), `empty` (covered by a chunk, no word: music, silence, or words missing from mediatree's transcripts, see Limits), `not_covered` |
 | `created_at`, `updated_at` | |
 
 The text of the whole broadcast is stored rather than the words with their timing: the analysis only needs the text,
@@ -52,11 +52,13 @@ add files later).
 ## Steps (`STEPS`, default `extract,analyse`)
 
 1. **extract**: for every live occurrence of a live ad in the window (deleted, merged, split ads and ads without data
-   left out, as in `e03_split_mixed_ads`), stores the missing rows of the table. Work split by channel and UTC month,
+   left out), stores the missing rows of the table. Work split by channel and UTC month,
    `EXTRACT_WORKERS` in parallel, one commit per Paris day: an interrupted run starts again where it stopped.
 2. **analyse**: for each ad with at least `MIN_OCCURRENCES` occurrences in the window, by decreasing air time
    (duration x occurrences), groups its occurrences by their texts and compares the groups with the text of its
    video (`ad.transcript`, our own speech-to-text of the exported video), then writes the report.
+3. **split** (implies `analyse`): the split of the ads decided `melangee` or `video_incoherente`, simulated unless
+   `SPLIT_APPLY=true` (see [Split](#split)).
 
 ## Grouping
 
@@ -69,6 +71,11 @@ add files later).
   group they are closest to on average (or start a new one). Groups are named `A`, `B`... by size.
 - **Confirmed group**: at least `MIN_GROUP_OCCURRENCES` occurrences. A smaller group is not a spot of its own: its
   occurrences are `isolee`.
+- **Why 8 words**: with 3, fragments repeated on a few broadcasts ("bonsoir a tous", a few words of a spot) made
+  confirmed groups of their own and wrongly marked ads as `melangee`. At 8 they follow their period instead. The cost:
+  more `non_verifiable` ads, among them spots whose transcript is only a short slogan; such ads are left alone, like
+  the `coherente` ones. A minimum of words on the representative text of a group was tried instead and dropped: a
+  spot whose broadcasts all say the same short slogan was no longer a confirmed group and its ad became `heterogene`.
 - **Occurrences without usable text** (`not_covered`, `empty`, too short) follow their period (channel x ISO week):
   `periode_majoritaire` when at least `MAJORITY_MIN_SHARE` of the period's usable texts are in one confirmed group,
   `periode_partagee` when the period has usable texts but no such majority (they stay on the ad), `non_verifiee`
@@ -89,8 +96,47 @@ Checked in this order:
 | `video_incoherente` | one confirmed group, but the text of the video (when usable) reaches `VIDEO_SAME_MIN` with none: the saved video is another spot |
 | `coherente` | one confirmed group, matching the video or with a video without usable text |
 
-The text of the video is unusable when it is short (`HALLUCINATION_MAX_WORDS`, 10 words) and holds one of the
-known hallucinations of the speech-to-text on music or silence ("Sous-titrage ...", "Radio-Canada"...).
+Before any score, every text (broadcast or video) is cleaned of the known hallucinations of the speech-to-text on
+music or silence ("Sous-titrage Société Radio-Canada", "Sous-titrage ST' 501", "... Amara.org", "Merci d'avoir
+regardé cette vidéo"...: mediatree's speech-to-text writes them too, not only the Whisper of the ads' videos) and of
+the unknown words `<unk>` of mediatree's former model (`similarity.clean_text`). A text left with too few words is
+unusable: otherwise these phrases make a confirmed group of their own on ads with music, and the ad is wrongly
+`melangee`.
+
+Two spots of the same brand (another price, another product) are told apart when their texts differ enough, and
+nothing more: telling apart the variants of a brand is not the aim of this job, the thresholds are not tuned for it.
+
+## Split
+
+Only the ads decided `melangee` or `video_incoherente` are split (`split.py`). Nothing is deleted.
+
+- **Group kept on the ad**: for a `melangee` ad, the group its video says (`groupe_video`) stays on it, with its
+  classification (made from this video). Every other confirmed group goes to a new ad. When the video matches no
+  group (or has no usable text), every confirmed group goes to a new ad: the classification may describe none of
+  them. For a `video_incoherente` ad, its one confirmed group goes to a new ad.
+- **Occurrences moved** to the new ad of a group: those of the group (`groupe`) and those without text that follow
+  it (`periode_majoritaire`). They are moved like a manual correction does (`move_occurrences`: a new occurrence on
+  the new ad, the old one soft deleted, their mosaics copied).
+- **Occurrences left on the ad**: those of the kept group, `isolee`, `periode_partagee`, `non_verifiee`, and those
+  of a new ad that could get no video. The occurrences out of the window are not looked at and stay too.
+- **New ad**: id derived from the old ad and the first broadcast of its group (a new run gives the same id),
+  `fragment_type = advertising`, the duration of the old ad, no classification (picked up by
+  `s03_classification`), a `split_mixed_ad` entry in `prediction` (`method = transcription`, `split_from`, `group`,
+  `video_from_occurrence`). Its video is cut from the most recent broadcast of the group with a usable text whose
+  mediatree archives are in the bucket (older ones tried next), uploaded with its mosaic like the exportation does,
+  and its fingerprints are computed from this video (`tools/ad_split_export.py`). No video: no new ad, its
+  occurrences stay.
+- **Old ad**: once at least one new ad is created, it is taken out of the detection, even when it keeps a group:
+  its fingerprints, made from a video the detection matched to other spots, are removed (`chunks = []`, saved in
+  its `split_mixed_ad` entry with `new_ad_ids`, `kept_group`, the counts and the run id). A new broadcast of the
+  kept spot then becomes a new ad of the detection. Split ads are left out of the next runs, of the recomputation
+  of the fingerprints and of `e04_split_by_period` (`tools/ad_split.py`).
+- One transaction per ad: an error rolls the ad back (its exported videos stay in the bucket, unused) and the run
+  goes on. An ad with more new ads than `MAX_NEW_ADS_PER_AD` is left alone (`ignoree`), to check by hand.
+
+Without `SPLIT_APPLY=true`, the step only looks for the broadcast each video would be cut from (archives in the
+bucket) and reports what would be done. The decisions are a method choice to check on the report before applying it:
+the first run with `SPLIT_APPLY=true` is a pilot on a few ads (`AD_IDS`), checked in Metabase.
 
 ## Report
 
@@ -102,25 +148,35 @@ CSV files written to `<ADVERTISING_BUCKET_NAME>/<REPORT_PREFIX>/<run id>/` (`REP
   `type_fragment`, `duree_sec`, `nb_occurrences`, `impact_sec`, `nb_occurrences_avec_texte`,
   `nb_occurrences_non_couvertes`, `nb_groupes`, `nb_groupes_confirmes`, `part_occurrences_confirmees`,
   `repartition_groupes` (`A:40|B:12`), `nb_occurrences_hors_groupe_principal`, `groupe_video`, `sim_video`,
-  `texte_video`, `texte_groupe_principal`, `texte_groupe_2`.
+  `texte_video`, `texte_groupe_principal`, `texte_groupe_2`; with the step `split`, `action` (`decoupee`,
+  `simulation`, `aucune_video`, `ignoree`, `erreur`, empty when the ad is not to split), `nb_nouvelles_pubs`,
+  `message`.
 - `groupes.csv`, one row per group of the ads not `coherente` (at most 20 unconfirmed groups per ad): `ad_id`,
   `decision`, `groupe`, `confirme`, `nb_occurrences`, `nb_chaines`, `premiere_diffusion_utc`,
   `derniere_diffusion_utc`, `sim_interne` (median score inside the group), `sim_video`, `est_groupe_video`,
   `texte_representatif` (text closest to the others).
 - `occurrences.csv`, one row per occurrence of the ads not `coherente`: `ad_id`, `decision`, `occurrence_id`,
   `chaine`, `semaine`, `date_utc`, `statut_texte`, `groupe`, `statut` (`groupe`, `isolee`, `periode_majoritaire`,
-  `periode_partagee`, `non_verifiee`), `texte`.
+  `periode_partagee`, `non_verifiee`), with the step `split` `action` (`deplacee`, `a_deplacer` in simulation, or
+  why it stays: `groupe_garde`, `isolee`, `periode_partagee`, `non_verifiee`, `video_non_exportee`), `nouvelle_pub`,
+  `nouvelle_occurrence`, then `texte`.
+- `nouvelles_pubs.csv` (step `split`), one row per planned new ad: `ancienne_pub`, `decision`, `groupe`,
+  `nouvelle_pub`, `statut` (`creee`, `simulation`, `video_non_exportee`, `erreur`), `nb_occurrences`,
+  `occurrence_video`, `chaine_video`, `date_video_utc`, `nb_empreintes`, `texte_representatif`.
 - `parametres.csv`: the configuration of the run.
 
-The run result (`::windmill-result::`) gives the extraction counts, the number of ads per decision, the report folder
-and whether the run stopped at `MAX_RUN_DURATION_MIN`.
+The run result (`::windmill-result::`) gives the extraction counts, the number of ads per decision (and per split
+action), the report folder (its run id ends with `_apply` when the split was written) and whether the run stopped at
+`MAX_RUN_DURATION_MIN`.
 
 ## Running it
 
 Windmill flow `f/advertising/s04_e03_split_ad_occs_by_transcript` (by hand, no schedule, see
 [docs/windmill_flows.md](../../../../../docs/windmill_flows.md#advertising-split-by-transcript)), which runs
 `entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh`: the Alembic migrations (the table comes from one) are
-applied first, then the job.
+applied first, then the job. The split cuts videos with ffmpeg: image `quotaclimat_with_media_tools`.
+
+After a split written for real: `s03_classification` (classification of the new ads), then dbt.
 
 Locally:
 
@@ -132,19 +188,19 @@ poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e0
 
 | Variable | Default | Effect |
 |---|---|---|
-| `STEPS` | `extract,analyse` | steps to run |
+| `STEPS` | `extract,analyse` | steps to run, among `extract`, `analyse`, `split` |
 | `SPLIT_START_DATE`, `SPLIT_END_DATE` | `2026-01-01`, none | window, Paris days, end included |
 | `AD_IDS` | none | comma-separated ads to analyse only those |
 | `MIN_OCCURRENCES` | 3 | occurrences in the window for an ad to be analysed |
 | `MAX_ADS` | 0 (all) | first ads by air time only |
-| `MIN_DURATION_SEC` | 0 | shorter ads left out |
+| `MIN_DURATION_SEC` | 8 | shorter ads left out: under 8 s the words of the neighbours caught by the margin weigh too much and most of them come out `heterogene`; 0 for every ad |
 | `TRANSCRIPT_SOURCES` | `s3://mediatree` | comma-separated roots of the transcripts (a local folder in the tests) |
 | `TRANSCRIPT_MARGIN_MS` | 1000 | margin around each occurrence |
 | `RETRY_NOT_COVERED` | false | re-read the `not_covered` rows |
 | `EXTRACT_WORKERS` | 8 | parallel readings (channel x month) |
 | `SAME_MIN` | 70 | score above which two texts are the same spot |
 | `VIDEO_SAME_MIN` | 70 | score above which the video matches a group |
-| `MIN_WORDS` | 3 | words for a text to be usable |
+| `MIN_WORDS` | 8 | words for a text to be usable (see Grouping) |
 | `MIN_GROUP_OCCURRENCES` | 3 | occurrences of a confirmed group |
 | `MIN_CONFIRMED_SHARE` | 0.5 | share of the usable texts in confirmed groups below which the ad is `heterogene` |
 | `MAJORITY_MIN_SHARE` | 0.8 | share of a period's usable texts making a majority |
@@ -155,11 +211,21 @@ poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e0
 | `REPORT_PREFIX`, `REPORT_DIR` | see above | report location |
 | `ADVERTISING_BUCKET_NAME` | none (report kept locally) | bucket of the report |
 | `BUCKET`, `BUCKET_SECRET`, `POSTGRES_*` | | S3 key (bucket `mediatree` and advertising bucket), database |
-| `SPLIT_APPLY` | false | `true` is refused until the split is written |
+| `SPLIT_APPLY` | false | `true` writes the split (needs the step `split`); otherwise simulated |
+| `MAX_NEW_ADS_PER_AD` | 5 | an ad with more planned new ads is left alone (`ignoree`) |
 
 ## Limits
 
 - Occurrences far from a show have no transcript: their place is decided by their period only, and a period where
   every broadcast is far from the shows stays unchecked.
 - A spot without speech (music only) has no usable text: such an ad is `non_verifiable`.
+- Mediatree changed its speech-to-text model in August 2026. The former one wrote `<unk>` for the words it did not
+  know (removed by the cleaning); the new one, said to be better from September, writes none, but leaves holes of
+  20 to 35 s without any word inside the ad breaks, although speech is heard in them (checked by ear on a few
+  broadcasts in mediatree's player): words are missing from mediatree's transcripts, under investigation. Many more
+  broadcasts are `empty` since then, and their ads more often `non_verifiable`; they follow their period when it has
+  a clear majority.
+- Ads shorter than `MIN_DURATION_SEC` (8 s) are not checked.
 - The thresholds were set on a few ads checked by hand; the report is the place to check them before any split.
+- The new ad takes the duration of the old one: the detection gave every occurrence of the ad this duration.
+- A split is undone by hand only: move the occurrences back and give the old ad its `chunks_before_split`.

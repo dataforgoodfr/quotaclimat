@@ -1,9 +1,9 @@
 # Split of the ads by period
 
 A long campaign gathers different spots under one ad (versions of the spot, other ads matched by mistake by the
-detection), classified once. Instead of checking whether the spots differ (`e03_split_mixed_ads`, slow), an ad
-is matched only during its **period**, `AD_PERIOD` = 61 days (about 2 months) from its first detection: its
-later broadcasts go to a new ad, its **child**, classified again from its own video. A child has a child in turn
+detection), classified once. Besides checking whether the spots differ (`e03_split_ad_occs_by_transcript`, from
+the transcripts), an ad is matched only during its **period**, `AD_PERIOD` = 61 days (about 2 months) from its
+first detection: its later broadcasts go to a new ad, its **child**, classified again from its own video. A child has a child in turn
 once its own period is over: an ad and its children form a **chain**.
 
 The rule and the database operations are in `tools/ad_period.py`, shared by:
@@ -31,7 +31,7 @@ occurrence from April 1st on, the child of its child at the first one past the p
 - **Fingerprints**: only the last ad of the chain has them (copied from the ad), the detection matches only it.
   Each other ad of the chain gets `chunks = []` and an entry `{"stage": "ad_period", "child_ad_id": ...}`:
   `tools/ad_split.is_split_ad` then leaves it out of the fingerprint recomputation
-  (`s02_exportation/recompute_saved_chunks.py`) and of `e03_split_mixed_ads`.
+  (`s02_exportation/recompute_saved_chunks.py`) and of `e03_split_ad_occs_by_transcript`.
 - **Occurrences**: moved like a manual correction, each replaced by an occurrence of its new ad (id of the
   detection formula), the former one soft deleted; the mosaics of the occurrences (`advertising.ad_screenshot`)
   are copied to the new ones.
@@ -42,7 +42,8 @@ occurrence from April 1st on, the child of its child at the first one past the p
   and in the detection.
 
 Left out: soft deleted ads, merged ads (`advertising.ad_merge`, whatever the status: their fingerprints are
-rebuilt from their source ads), ads split by `e03_split_mixed_ads` (reason `split_mixed_ad` in the logs). The
+rebuilt from their source ads), ads split as mixed ads by `e03_split_ad_occs_by_transcript` (reason
+`split_mixed_ad` in the logs). The
 detection leaves the merged ads out too.
 
 ## After a run
@@ -62,11 +63,8 @@ Until they are classified, the occurrences moved to the children are not in the 
 poetry run python -m quotaclimat.data_ingestion.advertising.s04_consolidation.e04_split_by_period.run
 ```
 
-Scaleway job `ad-s04e03-e04` (`.github/scaleway_jobs.yml`, run by hand), shared with `e03_split_mixed_ads` for
-its variables (buckets, database): entry point `entrypoints/ad_s04e03_e04_split.sh` with **`SPLIT_STEP=e04`**
-(`e03`, the default, runs the split of the mixed ads). The two jobs read some variables of the same name
-(`SPLIT_APPLY`, `AD_IDS`, `MAX_ADS`): a value set in the job definition for one of them applies to the other,
-so set them in each run.
+Scaleway job `ad-s04e04-split-by-period` (`.github/scaleway_jobs.yml`, run by hand), entry point
+`entrypoints/ad_s04e04_split_by_period.sh`.
 
 | Variable | Default | |
 |---|---|---|

@@ -37,6 +37,7 @@ import pandas as pd
 import ray
 from quotaclimat.utils.sentry import sentry_init
 from postgres.schemas.models import stop_word_table
+from quotaclimat.data_processing.mediatree.stop_word.ad_stop_words import generate_ad_stop_words
 from thefuzz import fuzz
 
 logging.getLogger('modin.logger.default').setLevel(logging.ERROR)
@@ -343,6 +344,13 @@ async def manage_stop_word(exit_event = None, conn = None, duration: int = 7, fr
 
             # save the stop word list to the database
             save_append_stop_word(conn, stop_word_list=stop_word_list, country=country)
+
+            # stop words from the ads detected by the advertising pipeline (validated, see ad_stop_words.py)
+            try:
+                generate_ad_stop_words(get_db_session(conn), duration=duration, to_date=from_date,
+                                       total_length=stop_word_context_total_length, country=country)
+            except Exception as err:
+                logging.error("generate_ad_stop_words (%s) %s" % (type(err).__name__, err))
             if exit_event is not None:
                 exit_event.set()
     except Exception as err:

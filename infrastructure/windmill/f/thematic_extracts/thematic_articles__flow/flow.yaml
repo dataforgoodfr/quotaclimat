@@ -1,6 +1,8 @@
 summary: quotaclimat/thematic_articles_flow
 description: Creates a light thematic table from
   print_media_db.public.factiva_articles and s3 in schema thematic_extracts.
+  The entrypoint (entrypoints/thematic_articles.sh) applies the migrations of
+  print_media_db (alembic_factiva.ini) first, then runs the job.
 value:
   modules:
     - id: run_thematic_articles
@@ -11,9 +13,9 @@ value:
           entrypoint:
             type: static
             value:
-              - python
-              - -m
-              - quotaclimat.data_processing.thematic_extracts.thematic_articles
+              - /bin/sh
+              - -c
+              - cd /app && /app/entrypoints/thematic_articles.sh
           env:
             type: javascript
             expr: |-

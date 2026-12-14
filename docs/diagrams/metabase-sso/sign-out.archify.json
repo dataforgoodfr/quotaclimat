@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Metabase SSO: signing out",
+    "locale": "en",
+    "output": "docs/diagrams/metabase-sso/sign-out.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:dataforgoodfr/quotaclimat.git",
+      "revision": "4e31803fec92778e1127b788d7a8cbbec96a81cd",
+      "link_mode": "local-only"
+    }
+  },
+  "participants": [
+    { "id": "browser", "type": "external", "label": "Browser", "sublabel": "clicks Sign out" },
+    {
+      "id": "adapter",
+      "type": "backend",
+      "label": "SSO adapter",
+      "sublabel": "behind Traefik",
+      "sources": [
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 496, "end_line": 516, "label": "Metabase sign-out call" },
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 304, "end_line": 328, "label": "Keycloak end-session address" },
+        { "path": "infrastructure/compose/sso/docker-compose.yml.j2", "line": 118, "end_line": 122, "label": "router sso-logout" }
+      ]
+    },
+    {
+      "id": "keycloak",
+      "type": "security",
+      "label": "Keycloak",
+      "sublabel": "realm metabase",
+      "sources": [
+        { "path": "infrastructure/compose/sso/realm.json.j2", "line": 35, "end_line": 38, "label": "post-logout redirect address" }
+      ]
+    },
+    {
+      "id": "metabase",
+      "type": "backend",
+      "label": "Metabase",
+      "sublabel": "serverless container",
+      "sources": [
+        { "path": "infrastructure/compose/sso/adapter/app.py", "line": 496, "end_line": 516, "label": "DELETE /api/session sent by the adapter" }
+      ]
+    }
+  ],
+  "segments": [
+    { "from": 150, "to": 305, "label": "Metabase session ended" },
+    { "from": 322, "to": 420, "label": "Next page load" },
+    { "from": 432, "to": 548, "label": "Keycloak session ended" },
+    { "from": 560, "to": 660, "label": "Password asked again" }
+  ],
+  "messages": [
+    {
+      "id": "delete",
+      "from": "browser",
+      "to": "adapter",
+      "y": 160,
+      "label": "DELETE /api/session",
+      "variant": "default",
+      "note": "Traefik sends only this call to the adapter."
+    },
+    { "id": "delete-mb", "from": "adapter", "to": "metabase", "y": 216, "label": "DELETE /api/session", "variant": "default" },
+    { "id": "mb-no-content", "from": "metabase", "to": "adapter", "y": 250, "label": "204", "variant": "return" },
+    {
+      "id": "no-content",
+      "from": "adapter",
+      "to": "browser",
+      "y": 284,
+      "label": "204, session cookie cleared",
+      "variant": "return",
+      "note": "A logout cookie with a random value, valid 5 min, is set."
+    },
+    {
+      "id": "reload",
+      "from": "browser",
+      "to": "adapter",
+      "y": 342,
+      "label": "next page load",
+      "variant": "default",
+      "note": "Any page: the guard, or / without a cookie."
+    },
+    {
+      "id": "end-session",
+      "from": "adapter",
+      "to": "browser",
+      "y": 398,
+      "label": "302 Keycloak end-session (ID token hint)",
+      "variant": "return"
+    },
+    { "id": "logout", "from": "browser", "to": "keycloak", "y": 452, "label": "end the Keycloak session", "variant": "emphasis" },
+    {
+      "id": "back",
+      "from": "keycloak",
+      "to": "browser",
+      "y": 486,
+      "label": "302 /sso/",
+      "variant": "return",
+      "note": "Keycloak forgets the session: no automatic sign-in any more."
+    },
+    { "id": "sso", "from": "browser", "to": "adapter", "y": 544, "label": "GET /sso/", "variant": "default" },
+    { "id": "to-login", "from": "adapter", "to": "browser", "y": 578, "label": "302 to Keycloak sign-in", "variant": "return" },
+    {
+      "id": "ask-password",
+      "from": "browser",
+      "to": "keycloak",
+      "y": 612,
+      "label": "sign-in page",
+      "variant": "emphasis",
+      "note": "The password is asked again."
+    }
+  ],
+  "activations": [
+    { "participant": "browser", "from": 155, "to": 656, "type": "external" },
+    { "participant": "adapter", "from": 155, "to": 290, "type": "backend" },
+    { "participant": "adapter", "from": 337, "to": 404, "type": "backend" },
+    { "participant": "adapter", "from": 539, "to": 584, "type": "backend" },
+    { "participant": "metabase", "from": 211, "to": 256, "type": "backend" },
+    { "participant": "keycloak", "from": 447, "to": 548, "type": "security" },
+    { "participant": "keycloak", "from": 607, "to": 654, "type": "security" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Why it needs its own flow",
+      "items": [
+        "Metabase's Sign out ends only the Metabase session",
+        "The page that reloads would sign the user straight back in through the open Keycloak session",
+        "So the adapter also ends the Keycloak session before the next sign-in"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "How it knows which session",
+      "items": [
+        "At sign-in the adapter keeps the user's ID token in memory, keyed by the Metabase session",
+        "At sign-out it passes it to Keycloak as the hint that identifies the session to end",
+        "After an adapter restart the token is unknown: Keycloak then asks the user to confirm the sign-out"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Setup it relies on",
+      "items": [
+        "The client metabase-sso lists https://<METABASE_DOMAIN>/sso/ as a valid post-logout address",
+        "The adapter runs as a single replica: the tokens and the logout cookies are in its memory"
+      ]
+    }
+  ]
+}

@@ -68,10 +68,8 @@ def read_factiva_articles(con: duckdb.DuckDBPyConnection,
     if not keywords_to_look_for:
         raise ValueError("keywords_to_look_for est vide")
 
-    pattern = utils.expressions_pattern(keywords_to_look_for)
-    # copy of the text with the exclusions replaced by MASK, only used for step 2 (txt itself without exclusions)
-    txt_searched = (utils.mask_exclusions_sql("txt", utils.expressions_pattern(exclusions))
-                    if exclusions else "txt")
+    keywords_regex = utils.terms_to_regex(keywords_to_look_for)
+    exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None
 
     try:
         out = con.sql(f"""
@@ -93,28 +91,23 @@ def read_factiva_articles(con: duckdb.DuckDBPyConnection,
                 -- searched text: normalizing then concatenating gives the same text as the other way round
                 SELECT *, concat_ws(' ', snippet_normalized, title_normalized, body_normalized) AS txt
                 FROM normalized
-            ),
-            searched AS (
-                -- step 1: every article with a keyword, exclusions included (search on txt, not masked)
-                -- txt_searched: masked copy, not a filter, not returned
-                SELECT *, {txt_searched} AS txt_searched
-                FROM txt
-                WHERE regexp_matches(txt, '{pattern}')
             )
+            -- every article with a keyword, exclusions included
             SELECT an, source_code, source_name, publication_datetime,
-                title_normalized, snippet_normalized, body_normalized, word_count,
-                -- keywords found outside exclusions only
-                array_to_string(list_sort(list_distinct(regexp_extract_all(txt_searched, '{pattern}'))), ',') AS keywords_found,
-                -- step 2 (flag): no keyword left once the exclusions are masked
-                NOT regexp_matches(txt_searched, '{pattern}') AS only_exclusions
-            FROM searched
+                title_normalized, snippet_normalized, body_normalized, word_count, txt
+            FROM txt
+            WHERE regexp_matches(txt, '{keywords_regex}')
         """).df()
-        # step 2: drop the flagged articles, then the flag column (the output keeps its columns)
-        n_excluded = int(out["only_exclusions"].sum())
+        # drop the articles whose keywords are only inside exclusions
+        keep = out["txt"].map(
+            lambda t: utils.has_keyword_outside_exclusions(t, keywords_regex, exclusions_regex)).astype(bool)
+        n_excluded = int((~keep).sum())
         if n_excluded:
             logging.info(f"[{source_table}] {start_date}: {n_excluded} articles dropped "
                          "(keywords only inside exclusions)")
-        return out[~out["only_exclusions"]].drop(columns="only_exclusions").reset_index(drop=True), n_excluded
+        out = out[keep].reset_index(drop=True)
+        out["keywords_found"] = out["txt"].map(lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex))
+        return out.drop(columns="txt"), n_excluded
     except Exception as e:
         logging.error(f"[{source_table}] ERROR READING FACTIVA ARTICLES:")
         logging.error(e)

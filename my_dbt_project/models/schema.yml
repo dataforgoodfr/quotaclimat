@@ -14,6 +14,12 @@ models:
         tests:
           - not_null
 
+      - name: avg_hors_pub
+        description: >
+          avg without the classified ads (from ad_keyword_start_date): their airtime left out of the denominator
+          (ad_airtime_program_day), the keywords said during them of the numerator (keywords_hors_pub). Equal to
+          avg where no ad is detected. Empty on the months built before the column, until a full refresh.
+
       - name: channel_title
         description: "Channel_Title"
         tests:
@@ -65,6 +71,20 @@ models:
         description: 'Original: % ressources constat'
       - name: ressources_solutions_pct
         description: 'Original: % ressources solutions'
+      - name: sum_duration_minutes_hors_pub
+        description: >
+          sum_duration_minutes without the classified ads (ad_airtime_program_day): the denominator of the "hors pub"
+          shares. The other columns keep the historical method, to compare with the years before.
+      - name: '% environnement total hors pub'
+        description: >
+          % environnement total without the classified ads: their airtime out of the denominator
+          (sum_duration_minutes_hors_pub), the keywords said during them out of the numerator (keywords_hors_pub).
+      - name: '% climat hors pub'
+        description: '% climat without the classified ads, like % environnement total hors pub.'
+      - name: '% biodiversite hors pub'
+        description: '% biodiversite without the classified ads, like % environnement total hors pub.'
+      - name: '% ressources hors pub'
+        description: '% ressources without the classified ads, like % environnement total hors pub.'
 
   - name: core_query_environmental_shares_i8n
     description: >
@@ -730,6 +750,209 @@ models:
       - name: end_date
         description: End of the occurrence (start + ad duration).
 
+  - name: ad_keyword_overlap
+    description: >
+      One row per keyword mention of public.keywords (one element of keywords_with_timestamp) said during an
+      ad occurrence, or at most ad_keyword_margin_sec (dbt var, default 10) seconds before or after it, on the
+      same channel: the nearest occurrence. The stop words are removed from the text before the keywords are
+      detected, so these mentions are the ones they missed. Ads: the content types of ad_keyword_content_types
+      (AD, SPONSORSHIP, CHANNEL_PROMO, BUMPER) and the ads not classified yet (ad_keyword_unclassified_types:
+      advertising, jingle). Keywords of France from ad_keyword_start_date (dbt var, default 2026-01-01, Paris
+      time), on the channels with ad detection, whose timestamp was found in the subtitles. Measure only: the
+      keywords table is not changed. The keyword timestamp is the start of its subtitle word, read in the
+      ad_occurrence_timezone time zone (dbt var, default UTC) like occurrence_date.
+    columns:
+      - name: mention_id
+        description: Identifier of the mention, keywords.id and the position of the keyword in keywords_with_timestamp.
+        tests:
+          - unique
+          - not_null
+      - name: keywords_id
+        description: Identifier of the 2-minute segment (public.keywords.id).
+      - name: channel_name
+        description: Technical channel identifier.
+      - name: keyword
+        description: Detected keyword.
+      - name: theme
+        description: Theme of the keyword (keywords_with_timestamp.theme).
+      - name: category
+        description: Category of the keyword (keywords_with_timestamp.category).
+      - name: is_indirect
+        description: Indirect theme (theme containing "indirect"), not counted in the environmental shares.
+      - name: keyword_date
+        description: Start of the subtitle word of the keyword, timestamp without time zone in ad_occurrence_timezone.
+      - name: occurrence_id
+        description: Nearest ad occurrence (advertising.ad_occurrence.id).
+        tests:
+          - not_null
+      - name: ad_id
+        description: Ad of the occurrence (advertising.ad.id).
+      - name: fragment_type
+        description: Content type of the ad (advertising.ad.fragment_type).
+      - name: is_classified
+        description: The ad has a content type of the classification (ad_keyword_content_types), false when not classified yet.
+      - name: predicted_brand
+        description: Brand predicted by the classification, empty when not classified.
+      - name: position_sec
+        description: Seconds from the occurrence start to the keyword, negative before it.
+      - name: distance_sec
+        description: 0 when the keyword is said during the occurrence, else the seconds to its nearest edge.
+        tests:
+          - not_null
+
+  - name: ad_keyword_overlap_channel_week
+    description: >
+      One row per channel and week (Paris time, from Monday) with ad occurrences of the content types of
+      ad_keyword_overlap, from ad_keyword_start_date: the direct keyword mentions (themes without "indirect",
+      the ones counted in the environmental shares) and how many were said during an ad (ad_keyword_overlap).
+      Measure of what the stop words miss, to decide on a correction of the keywords. A mention is a keyword
+      in a segment, not airtime: the shares are computed on 20-second windows (see detect_keywords.py), this
+      ratio is an order of magnitude. A week without occurrences on a channel is left out (weekly ad detection
+      not run yet).
+    columns:
+      - name: channel_name
+        description: Technical channel identifier.
+        tests:
+          - not_null
+      - name: week
+        description: Monday of the week, Paris time.
+        tests:
+          - not_null
+      - name: nb_occurrences
+        description: Ad occurrences of the week (classified or not).
+      - name: nb_occurrences_classified
+        description: Occurrences of ads with a content type of the classification.
+      - name: nb_mentions
+        description: Direct keyword mentions of the week on the channel.
+      - name: nb_mentions_in_ad
+        description: Direct keyword mentions said during an ad occurrence (distance_sec = 0).
+      - name: nb_mentions_in_classified_ad
+        description: Same, classified ads only.
+      - name: nb_mentions_within_5_sec
+        description: Direct keyword mentions at most 5 seconds from an ad occurrence, to check the timestamp alignment.
+      - name: nb_mentions_within_margin
+        description: Direct keyword mentions at most ad_keyword_margin_sec seconds from an ad occurrence.
+      - name: share_mentions_in_ad_pct
+        description: nb_mentions_in_ad / nb_mentions, from 0 to 100. Do not average it across weeks or channels, sum the counts.
+      - name: share_mentions_in_classified_ad_pct
+        description: >
+          nb_mentions_in_classified_ad / nb_mentions, from 0 to 100, the share to rely on: an ad not classified yet
+          can be a repeated fragment that is not an ad (OTHER once classified). Do not average it, sum the counts.
+      - name: is_week_classified
+        description: >
+          The week ends at the latest on classified_until of the channel (ad_coverage): its ads are classified and
+          share_mentions_in_classified_ad_pct can be read. False after it, where most ads are not classified yet.
+
+  - name: ad_coverage
+    description: >
+      One row per channel with ad occurrences: until when the ads are detected and until when they are classified.
+      The detection runs by channel and week: a week with occurrences is a detected week. A week is classified when
+      at least ad_classified_min_pct (dbt var, default 90) % of its occurrences are of an ad with a content type of
+      the classification (ad_classification_content_types, OTHER included): it is never 100 %, some ads are left
+      without one (video missing, children of the split by period). Weeks from Monday, Paris time, occurrence
+      dates read in ad_occurrence_timezone. Non-deleted occurrences of non-deleted ads, the whole history. The
+      dates of all channels: the earliest classified_until is the date until which every channel is classified.
+    columns:
+      - name: channel_name
+        description: Technical channel identifier.
+        tests:
+          - unique
+          - not_null
+      - name: first_occurrence_paris
+        description: First occurrence of the channel, Paris time.
+      - name: last_occurrence_paris
+        description: Last occurrence of the channel, Paris time.
+      - name: detected_until
+        description: Sunday of the last week with occurrences, the end of the ad detection of the channel.
+        tests:
+          - not_null
+      - name: classified_until
+        description: Sunday of the last classified week, empty when no week is classified.
+      - name: nb_occurrences
+        description: Occurrences of the channel.
+      - name: nb_unclassified_after_classified_until
+        description: Occurrences without a content type after classified_until (all of them when it is empty), left to classify.
+      - name: classified_pct_last_classified_week
+        description: Share (from 0 to 100) of the occurrences classified on the last classified week.
+
+  - name: ad_airtime_intervals
+    description: >
+      Ad breaks left out of the "hors pub" columns of the barometer: one row per interval of a channel covered by
+      occurrences of ads of the content types ad_keyword_content_types (classified ads), overlapping occurrences
+      merged, from ad_keyword_start_date. Their airtime leaves the denominator (ad_airtime_program_day,
+      emission_jour.pub_heures) and the keywords said during them the numerator (keywords_hors_pub). Any channel with ad detection, radios included. Empty when the advertising tables are
+      missing from the database or when the var ad_airtime_excluded is false. Built in models/dashboards (not
+      models/advertising) for the first dbt run of entrypoints/dbt.sh, which excludes models/advertising.
+    columns:
+      - name: channel_name
+        description: Technical channel identifier.
+        tests:
+          - not_null
+      - name: start_paris
+        description: Start of the interval (first occurrence), Paris time.
+        tests:
+          - not_null
+      - name: end_paris
+        description: End of the interval (end of the last occurrence), Paris time.
+        tests:
+          - not_null
+      - name: start_ms
+        description: Start of the interval, epoch in milliseconds (the clock of keywords_with_timestamp).
+      - name: end_ms
+        description: End of the interval, epoch in milliseconds.
+      - name: nb_occurrences
+        description: Ad occurrences merged in the interval.
+
+  - name: ad_airtime_program_day
+    description: >
+      Ad minutes of each monitored program of public.program_metadata and each day: ad_airtime_intervals cut to the
+      program slot. Subtracted from program_metadata.duration_minutes for the "hors pub" columns of
+      core_query_environmental_shares and homepage_environment_by_media_by_month (the historical columns are
+      unchanged). jour is the day whose weekday is program_metadata.weekday (the slot
+      runs from its start that day to its end, the day after for a program ending after midnight), joined to
+      CAST(keywords.start AS date) like the weekday. Only the programs and days with ads. The incremental models
+      that read it only recompute their window: a full refresh brings the ad minutes of older weeks.
+    columns:
+      - name: program_metadata_id
+        description: public.program_metadata.id of the program slot.
+        tests:
+          - not_null
+      - name: jour
+        description: Program day (see the model).
+        tests:
+          - not_null
+      - name: channel_name
+        description: Technical channel identifier.
+      - name: ad_minutes
+        description: Minutes of ads inside the slot that day, at most the slot duration.
+        tests:
+          - not_null
+
+  - name: keywords_hors_pub
+    description: >
+      Keyword counts of public.keywords without the keywords said during a classified ad (ad_airtime_intervals):
+      one row per segment with at least one such keyword, French channels, from ad_keyword_start_date. Read as
+      COALESCE(keywords_hors_pub.<count>, keywords.<count>) by the "hors pub" columns of
+      core_query_environmental_shares, homepage_environment_by_media_by_month and emission_jour. Rebuilt in full at
+      each run: an ad classified or corrected late changes its segments at the next run (the incremental models
+      that read it recompute their window, a full refresh the older weeks). The 20 s windows are recomputed from
+      keywords_with_timestamp as detect_keywords.get_themes_keywords_duration does, with and without the keywords
+      said during an ad; the stored count is lowered by the windows lost. A keyword turned direct (hrfp) stays
+      direct only if another direct keyword of its subject is left within one window.
+    columns:
+      - name: id
+        description: public.keywords.id of the segment.
+        tests:
+          - not_null
+      - name: start
+        description: public.keywords.start of the segment.
+        tests:
+          - not_null
+      - name: number_of_keywords
+        description: number_of_keywords without the keywords said during an ad; the other number_of_* columns likewise.
+        tests:
+          - not_null
+
   - name: ad_tunnels
     description: >
       Ad tunnels, one row per tunnel, aggregated from ad_occurrence_tunnels (see its
@@ -928,7 +1151,8 @@ models:
       - name: nb_diffusions
         description: Rows of analytics.program broadcast that day for this emission.
       - name: volume_heures
-        description: Airtime in the grid that day, in hours.
+        description: >
+          Airtime analysed that day, in hours: the slots in the grid. The denominator of the shares.
       - name: env_heures
         description: >
           Time spent on environmental subjects, in hours: number_of_keywords windows of 20 s of the keyword
@@ -970,6 +1194,28 @@ models:
           (C8): its airtime is not monitored and would count as 0 % environment.
         tests:
           - not_null
+      - name: pub_heures
+        description: >
+          Airtime of the classified ads in the slots that day, in hours (ad_airtime_intervals: content types
+          ad_keyword_content_types, from ad_keyword_start_date), included in volume_heures: volume_heures -
+          pub_heures is the denominator of the "hors pub" shares. 0 before, on the channels without ad detection
+          and on the weeks not classified yet. Empty on the days built before the column, until a full refresh.
+      - name: env_hors_pub_heures
+        description: >
+          env_heures without the keywords said during a classified ad (keywords_hors_pub). Equal to env_heures
+          where no ad is detected. Empty on the days built before the column, until a full refresh.
+      - name: climat_hors_pub_heures
+        description: >
+          climat_heures without the keywords said during a classified ad (keywords_hors_pub). Equal to climat_heures
+          where no ad is detected. Empty on the days built before the column, until a full refresh.
+      - name: biodiversite_hors_pub_heures
+        description: >
+          biodiversite_heures without the keywords said during a classified ad (keywords_hors_pub). Equal to biodiversite_heures
+          where no ad is detected. Empty on the days built before the column, until a full refresh.
+      - name: ressources_hors_pub_heures
+        description: >
+          ressources_heures without the keywords said during a classified ad (keywords_hors_pub). Equal to ressources_heures
+          where no ad is detected. Empty on the days built before the column, until a full refresh.
 
   - name: pub_annonceur_emission_jour
     description: >

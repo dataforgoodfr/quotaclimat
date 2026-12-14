@@ -31,6 +31,12 @@ value:
       type: flow
       path: f/rrs/rrs_climate
       input_transforms:
+        start_date:
+          type: javascript
+          expr: 'new Date(Date.parse((flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))) - (flow_input.days_back ?? 1) * 86400000).toISOString().slice(0, 10)'
+        end_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
         source:
           type: static
           value: extended
@@ -45,6 +51,12 @@ value:
       type: flow
       path: f/rrs/rrs_insecurity
       input_transforms:
+        start_date:
+          type: javascript
+          expr: 'new Date(Date.parse((flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))) - (flow_input.days_back ?? 1) * 86400000).toISOString().slice(0, 10)'
+        end_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
         source:
           type: static
           value: extended
@@ -59,12 +71,38 @@ value:
       type: flow
       path: f/rrs/rrs_pollution
       input_transforms:
+        start_date:
+          type: javascript
+          expr: 'new Date(Date.parse((flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))) - (flow_input.days_back ?? 1) * 86400000).toISOString().slice(0, 10)'
+        end_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
         source:
           type: static
           value: extended
         run_detect_misinformation_rag:
           type: static
           value: false
+        run_clustering:
+          type: static
+          value: false
+    skip_if:
+      expr: '!(flow_input.with_rrs ?? true)'
+  - id: rrs_purchase_power_extended
+    summary: rrs purchase power extended
+    value:
+      type: flow
+      path: f/rrs/rrs_purchase_power
+      input_transforms:
+        start_date:
+          type: javascript
+          expr: 'new Date(Date.parse((flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))) - (flow_input.days_back ?? 1) * 86400000).toISOString().slice(0, 10)'
+        end_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
+        source:
+          type: static
+          value: extended
         run_clustering:
           type: static
           value: false
@@ -87,7 +125,13 @@ value:
     value:
       type: flow
       path: f/rrs/rrs_climate
-      input_transforms: {}
+      input_transforms:
+        start_date:
+          type: javascript
+          expr: 'new Date(Date.parse((flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))) - (flow_input.days_back ?? 1) * 86400000).toISOString().slice(0, 10)'
+        end_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
     skip_if:
       expr: '!(flow_input.with_rrs ?? true)'
   - id: rrs_insecurity
@@ -95,7 +139,13 @@ value:
     value:
       type: flow
       path: f/rrs/rrs_insecurity
-      input_transforms: {}
+      input_transforms:
+        start_date:
+          type: javascript
+          expr: 'new Date(Date.parse((flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))) - (flow_input.days_back ?? 1) * 86400000).toISOString().slice(0, 10)'
+        end_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
     skip_if:
       expr: '!(flow_input.with_rrs ?? true)'
   - id: rrs_pollution
@@ -103,7 +153,27 @@ value:
     value:
       type: flow
       path: f/rrs/rrs_pollution
-      input_transforms: {}
+      input_transforms:
+        start_date:
+          type: javascript
+          expr: 'new Date(Date.parse((flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))) - (flow_input.days_back ?? 1) * 86400000).toISOString().slice(0, 10)'
+        end_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
+    skip_if:
+      expr: '!(flow_input.with_rrs ?? true)'
+  - id: rrs_purchase_power
+    summary: rrs purchase power
+    value:
+      type: flow
+      path: f/rrs/rrs_purchase_power
+      input_transforms:
+        start_date:
+          type: javascript
+          expr: 'new Date(Date.parse((flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))) - (flow_input.days_back ?? 1) * 86400000).toISOString().slice(0, 10)'
+        end_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
     skip_if:
       expr: '!(flow_input.with_rrs ?? true)'
   - id: metabase_sync

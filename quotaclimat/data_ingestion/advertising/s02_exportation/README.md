@@ -9,7 +9,7 @@ Exports the detected ads (audio/video saved in the advertising bucket, `ads/<ad_
 | Value | Script | What it does |
 |---|---|---|
 | `run` (default) | `run.py` | Exports the new ads. |
-| `recompute_saved_chunks` | `recompute_saved_chunks.py` | Recomputes the audio chunks (fingerprints) of the ads already exported with the current fingerprinter parameters, identified by `fingerprinter.params_hash()`. Leaves alone the soft deleted ads, the merged ads, the ads split by `s04_consolidation/e03_split_mixed_ads` and the ads past their period, whose fingerprints are their child's (`tools/ad_period.py`): out of the detection. |
+| `recompute_saved_chunks` | `recompute_saved_chunks.py` | Recomputes the audio chunks (fingerprints) of the ads already exported with the current fingerprinter parameters, identified by `fingerprinter.params_hash()`. Leaves alone the soft deleted ads, the merged ads, the ads split as mixed ads by `s04_consolidation/e03_split_ad_occs_by_transcript` and the ads past their period, whose fingerprints are their child's (`tools/ad_period.py`): out of the detection. |
 
 ## `run` env vars
 

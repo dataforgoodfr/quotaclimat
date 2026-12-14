@@ -41,8 +41,15 @@ models:
     # models (ad_occurrence_tunnels, publicites, emission_jour...) spill to disk. SET LOCAL: the transaction of
     # the model only, the other connections keep the default. Prod node db-dev-l (8 GB): 4 dbt threads x a few
     # sorts / hashes each stay within the memory left by shared_buffers.
+    # No parallel query (max_parallel_workers_per_gather = 0): a parallel hash join keeps its hash table in the
+    # dynamic shared memory of the server (/dev/shm), sized by work_mem x hash_mem_multiplier (2) = 256 MB per
+    # segment, more than the managed Postgres (Scaleway) has: "could not resize shared memory segment ... No space
+    # left on device" (analytics.publicites, December 2026). Without it, the hash tables stay in the memory of the
+    # process. Little is lost: 1 parallel worker at most per query in prod, and the 4 dbt threads already use the
+    # 4 vCPUs of the node.
     +pre-hook:
       - "SET LOCAL work_mem = '{{ var('dbt_work_mem', '128MB') }}'"
+      - "SET LOCAL max_parallel_workers_per_gather = {{ var('dbt_max_parallel_workers_per_gather', 0) }}"
     # Config indicated by + and applies to all files under models/example/
     analytics:
       +grants: &analytics_grants
@@ -130,3 +137,33 @@ vars:
     - dict_tier3_no_kw
     - subcat_done
     - merge_inherited
+  # Keywords said during an ad (ad_keyword_overlap, ad_keyword_overlap_channel_week): content types of
+  # advertising.ad.fragment_type (written by the classification, see CONTENT_TYPES in
+  # quotaclimat/data_ingestion/advertising/tools/prediction_status.py) whose occurrences are compared with the
+  # keywords, OTHER left out...
+  ad_keyword_content_types:
+    - AD
+    - SPONSORSHIP
+    - CHANNEL_PROMO
+    - BUMPER
+  # ...and the fragment types written by the detection before the classification (content type not known yet)
+  ad_keyword_unclassified_types:
+    - advertising
+    - jingle
+  # Classification of the ads (ad_coverage): content types written by the classification as the fragment_type of
+  # an ad (CONTENT_TYPES in quotaclimat/data_ingestion/advertising/tools/prediction_status.py), and minimal share
+  # (from 0 to 100) of the occurrences of a channel and week with one of them for the week to count as classified
+  ad_classification_content_types:
+    - AD
+    - BUMPER
+    - CHANNEL_PROMO
+    - SPONSORSHIP
+    - OTHER
+  ad_classified_min_pct: 90
+  # "Hors pub" columns of the barometer (the historical columns are unchanged): the ads of the content types
+  # ad_keyword_content_types from ad_keyword_start_date leave the airtime analysed (ad_airtime_intervals,
+  # ad_airtime_program_day, emission_jour.pub_heures) and their keywords the counts (keywords_hors_pub).
+  # false: no ad interval, the "hors pub" columns equal the historical ones
+  ad_airtime_excluded: true
+  # Duration of the windows of the keyword counts (detect_keywords.py), recomputed by keywords_hors_pub
+  keyword_window_sec: 20

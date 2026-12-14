@@ -133,7 +133,7 @@ def needs_processing(fingerprint_hash: str, clean_other_chunks: bool, merge_sour
         to_do = ~has_hash | has_chunk_with_other_hash(fingerprint_hash)
     else:
         to_do = ~has_hash
-    # a split ad (e03_split_mixed_ads) keeps its occurrences but is out of the detection: no fingerprints
+    # a split ad (e03_split_ad_occs_by_transcript) keeps its occurrences but is out of the detection: no fingerprints
     return live & has_media() & ~is_merged_ad() & ~is_split_ad() & to_do
 
 

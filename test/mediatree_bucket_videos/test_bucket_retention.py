@@ -1,6 +1,7 @@
 from datetime import date
 
 import pytest
+from botocore.exceptions import ClientError
 
 from quotaclimat.data_ingestion.mediatree.bucket_videos.bucket_retention import (
     action_for_day,
@@ -51,6 +52,13 @@ class FakeS3Client:
         assert MetadataDirective == "COPY"
         self.objects[Key]["StorageClass"] = StorageClass
         self.copies.append(Key)
+
+    def head_object(self, Bucket, Key):
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        storage_class = self.objects[Key]["StorageClass"]
+        # like S3, no StorageClass in the answer for STANDARD
+        return {} if storage_class == "STANDARD" else {"StorageClass": storage_class}
 
     def delete_objects(self, Bucket, Delete):
         for obj in Delete["Objects"]:
@@ -178,3 +186,63 @@ def test_a_failed_day_does_not_stop_the_others():
 def test_invalid_thresholds(glacier, delete):
     with pytest.raises(ValueError):
         run(FakeS3Client([]), BUCKET, TODAY, glacier, delete)
+
+
+def _copy_refused(code):
+    return ClientError({"Error": {"Code": code, "Message": "refused"}}, "CopyObject")
+
+
+def test_copy_retried_after_it_went_through_is_already_in_glacier():
+    """boto3 retries a copy whose answer was lost: the file is in GLACIER, the copy is refused."""
+    client = FakeS3Client([key("tf1", OLD, "a.tar"), key("tf1", OLD, "b.tar")])
+    copy = client.copy_object
+
+    def copy_then_refuse(**kwargs):
+        if kwargs["Key"].endswith("a.tar"):
+            copy(**kwargs)  # went through on the bucket's side
+            raise _copy_refused("InvalidObjectState")  # the retry
+        copy(**kwargs)
+
+    client.copy_object = copy_then_refuse
+    summary = run(client, BUCKET, TODAY, 90, 366)
+    assert summary.errors == []
+    assert client.objects[key("tf1", OLD, "b.tar")]["StorageClass"] == "GLACIER"
+    assert summary.files_moved_to_glacier == 1  # b.tar; a.tar counted as already there
+
+
+def test_invalid_object_state_on_a_file_not_in_glacier_fails_the_day():
+    client = FakeS3Client([key("tf1", OLD)])
+
+    def refuse(**kwargs):
+        raise _copy_refused("InvalidObjectState")
+
+    client.copy_object = refuse
+    summary = run(client, BUCKET, TODAY, 90, 366)
+    assert len(summary.errors) == 1 and "InvalidObjectState" in summary.errors[0]
+
+
+def test_file_gone_before_its_copy_is_skipped():
+    client = FakeS3Client([key("tf1", OLD, "a.tar"), key("tf1", OLD, "b.tar")])
+    copy = client.copy_object
+
+    def gone(**kwargs):
+        if kwargs["Key"].endswith("a.tar"):
+            raise _copy_refused("NoSuchKey")
+        copy(**kwargs)
+
+    client.copy_object = gone
+    summary = run(client, BUCKET, TODAY, 90, 366)
+    assert summary.errors == []
+    assert summary.files_vanished == 1
+    assert client.copies == [key("tf1", OLD, "b.tar")]
+
+
+def test_other_copy_errors_still_fail_the_day():
+    client = FakeS3Client([key("tf1", OLD)])
+
+    def denied(**kwargs):
+        raise _copy_refused("AccessDenied")
+
+    client.copy_object = denied
+    summary = run(client, BUCKET, TODAY, 90, 366)
+    assert len(summary.errors) == 1 and "AccessDenied" in summary.errors[0]

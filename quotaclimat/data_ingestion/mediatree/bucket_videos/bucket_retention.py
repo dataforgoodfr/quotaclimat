@@ -23,7 +23,10 @@ Env vars:
     REGION                     default fr-par
     MAX_WORKERS                days processed in parallel, default 16
 
-The run can be restarted: a file already in GLACIER is not moved again. The last line of stdout is the
+The run can be restarted: a file already in GLACIER is not moved again. A copy refused because its file is
+already in GLACIER (InvalidObjectState, likely a copy retried by boto3 after a first attempt that went through
+with its answer lost) is checked with head_object and counted as already in GLACIER; a file listed but gone at
+the time of its copy (NoSuchKey) is logged and skipped. Neither fails the day; any other refusal does. The last line of stdout is the
 summary of the run, prefixed with ::windmill-result:: (shown as the result of the Windmill step).
 """
 
@@ -39,6 +42,7 @@ from datetime import UTC, date, datetime
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
@@ -62,6 +66,7 @@ class DayResult:
     files: int = 0  # files moved or deleted (or to move or delete in dry run)
     size_bytes: int = 0
     already_in_glacier: int = 0
+    vanished: int = 0  # files listed but gone at the time of their copy
     error: str | None = None
 
 
@@ -81,6 +86,7 @@ class Summary:
     days_deleted: int = 0
     files_deleted: int = 0
     gb_deleted: float = 0.0
+    files_vanished: int = 0  # listed, gone at the time of their copy (NoSuchKey)
     errors: list[str] = field(default_factory=list)
 
 
@@ -183,16 +189,45 @@ def move_day_to_glacier(
         if obj["Size"] > MAX_COPY_SIZE:
             raise ValueError(f"{obj['Key']} is larger than 5 GB, not moved")
         if not dry_run:
-            client.copy_object(
-                Bucket=bucket,
-                Key=obj["Key"],
-                CopySource={"Bucket": bucket, "Key": obj["Key"]},
-                StorageClass=GLACIER,
-                MetadataDirective="COPY",
-            )
+            try:
+                client.copy_object(
+                    Bucket=bucket,
+                    Key=obj["Key"],
+                    CopySource={"Bucket": bucket, "Key": obj["Key"]},
+                    StorageClass=GLACIER,
+                    MetadataDirective="COPY",
+                )
+            except ClientError as e:
+                outcome = _copy_error_outcome(client, bucket, obj["Key"], e)
+                if outcome == "already_in_glacier":
+                    result.already_in_glacier += 1
+                else:
+                    result.vanished += 1
+                continue
         result.files += 1
         result.size_bytes += obj["Size"]
     return result
+
+
+def _copy_error_outcome(client, bucket: str, key: str, error: ClientError) -> str:
+    """'already_in_glacier' or 'vanished' for a copy refused by the bucket, or raise the error.
+
+    InvalidObjectState: the source is in a cold storage class, e.g. after a retry of a copy that went through
+    (the first answer lost). Accepted only if the file is really in GLACIER now.
+    NoSuchKey: the file was deleted or replaced between the listing and the copy."""
+    code = error.response.get("Error", {}).get("Code")
+    if code == "InvalidObjectState":
+        storage_class = client.head_object(Bucket=bucket, Key=key).get("StorageClass")
+        if storage_class == GLACIER:
+            logger.info(
+                f"{key} already in GLACIER (copy retried after it went through)"
+            )
+            return "already_in_glacier"
+        raise error
+    if code == "NoSuchKey":
+        logger.warning(f"{key} listed but gone at the time of its copy, skipped")
+        return "vanished"
+    raise error
 
 
 def delete_day(
@@ -306,6 +341,7 @@ def run(
                     + ("to " if dry_run else "")
                     + ("delete" if result.action == "delete" else "move to GLACIER")
                 )
+            summary.files_vanished += result.vanished
             if result.action == "delete" and result.files:
                 summary.days_deleted += 1
                 summary.files_deleted += result.files

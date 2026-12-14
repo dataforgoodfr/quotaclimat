@@ -168,7 +168,7 @@ The advertising jobs no longer see a day in `GLACIER`: `list_available_part_star
 
 It uses the same key as the `barometre` flows (`f/secrets/SCW_ACCESS`/`SCW_SECRET`), which must be allowed to delete objects in the bucket. The schedule `mediatree_bucket_retention_daily` runs it every day with the defaults: once the backlog is caught up, a run only handles the few days that crossed 90 or 366 days since the day before.
 
-The first run on a bucket that was never cleaned is long (about 1.1 TB/h moved to `GLACIER`, measured on `franceinfotv`), close to the 6 h timeout of the jobs for every TV channel: catch it up by hand, a few channels per run (`channels`), after a `dry_run`, and check a channel with a new `dry_run` (nothing left to move or delete). The run can be restarted: the files already in `GLACIER` are skipped. To pause the schedule, set `enabled: false` in its file and deploy.
+The first run on a bucket that was never cleaned is long (about 1.1 TB/h moved to `GLACIER`, measured on `franceinfotv`), close to the 6 h timeout of the jobs for every TV channel: catch it up by hand, a few channels per run (`channels`), after a `dry_run`, and check a channel with a new `dry_run` (nothing left to move or delete). The run can be restarted: the files already in `GLACIER` are skipped. A copy refused because its file is already in `GLACIER` (`InvalidObjectState`, likely a copy retried by boto3 after it went through) is counted as such, and a file gone between the listing and its copy (`NoSuchKey`) is skipped (`files_vanished` in the result): neither fails the run, any other error fails its day and the run. To pause the schedule, set `enabled: false` in its file and deploy.
 
 ## Advertising split by transcript
 

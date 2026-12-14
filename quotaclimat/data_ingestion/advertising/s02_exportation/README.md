@@ -49,6 +49,25 @@ next run finds them in the bucket.
 
 To have an ad exported again (video deleted by hand, wrong cut), set its `media_export` back to NULL.
 
+#### Failed for good (`status: failed`)
+
+When a mediatree part of the ad's window could not be downloaded (absent from mediatree's bucket, or not
+readable: moved to GLACIER by the retention of `mediatree_bucket_retention`, see `docs/windmill_flows.md`),
+the export fails for good: the error is logged (Sentry) once, and `media_export` gets
+
+| Key | Content |
+|---|---|
+| `status` | `failed` |
+| `failed_at` | When the export failed (UTC, ISO). |
+| `error` | The error of the export. |
+| `missing_parts` | `[{"start": <UTC start of the 2-minutes part>, "error": <error of its download, null when not known>}]` |
+
+It has no `mp4_bytes`, so the next runs leave the ad out. The script knows nothing of the retention: it
+tries every part it needs, and only records what failed. To try the ad again (part delivered late by
+mediatree, archive restored from GLACIER), set its `media_export` back to NULL. Any other failure (ffmpeg,
+upload, rebuild of a merged ad, whole group not downloaded) writes nothing: the next run tries again. A
+merged ad whose parts are missing is rebuilt from its sources instead, as before.
+
 The `no_data` ads whose media are now in the bucket get `fragment_type = 'advertising'` with the same
 group commit (before, only at the end of a run, so never when the run timed out).
 

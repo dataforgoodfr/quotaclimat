@@ -59,7 +59,8 @@ def test_only_the_ads_left_to_export_are_taken(session):
 
 def test_window_is_on_the_broadcasts_not_the_first_detection(session):
     """START_DATE / END_DATE take the ads broadcast in the window (an occurrence not soft deleted),
-    whatever their first detection; the ad is still cut from its most recent occurrence."""
+    whatever their first detection; the ad is still cut from its most recent occurrence.
+    """
     start, end = T0 + timedelta(days=10), T0 + timedelta(days=20)
     for ad_id, occurrences in [
         # detected before the window, broadcast again in it
@@ -104,6 +105,36 @@ def test_window_is_on_the_broadcasts_not_the_first_detection(session):
     assert {
         ad.id for ad, _ in session.execute(export._base_ads_query(start, None))
     } == {"rebroadcast", "in_and_after", "after"}
+
+
+def test_failed_exports_are_not_taken_again(session):
+    _ad(session, "unknown")
+    _ad(
+        session,
+        "failed",
+        export.media_export_failed_info("parts missing", [T0], {T0: "GLACIER"}),
+    )
+    session.commit()
+
+    ids = {ad.id for ad, _ in session.execute(export._base_ads_query(None, None))}
+    assert ids == {"unknown"}
+
+
+def test_export_ad_names_the_missing_parts(tmp_path):
+    ad = SimpleNamespace(id="a", duration_sec=10.0)
+    occurrence = SimpleNamespace(channel_name="tf1")
+    from_date = datetime(2026, 3, 25, 12, 51, 59, tzinfo=timezone.utc)
+    to_date = datetime(2026, 3, 25, 12, 52, 30, tzinfo=timezone.utc)
+    parts = {datetime(2026, 3, 25, 12, 50, tzinfo=timezone.utc): {"mp3": "x"}}
+
+    with pytest.raises(export.MissingMediatreeParts) as error:
+        asyncio.run(
+            export._export_ad(
+                ad, occurrence, from_date, to_date, parts, str(tmp_path), None
+            )
+        )
+    # the 12:50 part is there, not the 12:52 one
+    assert error.value.missing == [datetime(2026, 3, 25, 12, 52, tzinfo=timezone.utc)]
 
 
 def test_media_export_none_is_sql_null(session):
@@ -291,4 +322,63 @@ def test_groups_are_taken_day_by_day(session):
         ("tf1", 2, ["t1"]),
         ("arte", 3, ["a1"]),
         ("bfmtv", 3, ["b2"]),
+    ]
+
+
+def test_process_group_marks_missing_parts_as_failed_for_good(monkeypatch):
+    """A part not downloaded fails the export for good (media_export with status failed, the error of
+    each missing part); any other error writes nothing, so that the next run tries again.
+    """
+    part = datetime(2026, 3, 25, 12, 52, tzinfo=timezone.utc)
+
+    async def _check_in_bucket(ad, fs):
+        return True, None
+
+    async def _download(*args, failures=None, **kwargs):
+        failures[part] = "The operation is not valid for the object's storage class"
+        return {}
+
+    async def _export_ad(ad, *args, media_sizes=None):
+        if ad.id == "missing_part":
+            raise export.MissingMediatreeParts(ad.id, "tf1", "mp3", [part])
+        raise RuntimeError("ffmpeg failed")
+
+    monkeypatch.setattr(export, "_check_in_bucket", _check_in_bucket)
+    monkeypatch.setattr(export, "download_media_parts", _download)
+    monkeypatch.setattr(export, "_export_ad", _export_ad)
+    monkeypatch.setattr(export, "cleanup_day_media_parts", lambda _: None)
+
+    def ad(ad_id):
+        return (
+            Ad(id=ad_id, duration_sec=5.0, fragment_type="no_data"),
+            Ad_Occurrence(id=f"{ad_id}-1", occurrence_date=T0, channel_name="tf1"),
+        )
+
+    exported, missing, progress = {}, [], _Progress()
+    asyncio.run(
+        export._process_group(
+            "tf1",
+            date(2026, 3, 25),
+            [ad("missing_part"), ad("ffmpeg_error")],
+            None,
+            asyncio.Semaphore(2),
+            progress,
+            missing,
+            [],
+            [],
+            None,
+            exported,
+        )
+    )
+
+    assert progress.counts == {"failed": 1, "error": 1}
+    assert sorted(missing) == ["ffmpeg_error", "missing_part"]
+    assert set(exported) == {"missing_part"}
+    failed = exported["missing_part"]
+    assert failed["status"] == export.EXPORT_STATUS_FAILED
+    assert failed["missing_parts"] == [
+        {
+            "start": part.isoformat(),
+            "error": "The operation is not valid for the object's storage class",
+        }
     ]

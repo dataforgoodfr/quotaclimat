@@ -77,6 +77,25 @@ EXPORT_MERGED_ADS = os.environ.get("EXPORT_MERGED_ADS", "false").lower() in (
     "yes",
 )
 
+# media_export["status"] of an ad whose export failed for good: a mediatree part of its window could not
+# be downloaded (absent, or not readable, e.g. moved to GLACIER). The ad is no longer selected; set its
+# media_export back to NULL to have it tried again. Any other failure (ffmpeg, upload, rebuild of a
+# merged ad) writes nothing: the next run tries again.
+EXPORT_STATUS_FAILED = "failed"
+
+
+class MissingMediatreeParts(RuntimeError):
+    """The mediatree parts needed to cut an ad were not downloaded."""
+
+    def __init__(self, ad_id: str, channel: str, media_format: str, missing: list):
+        self.missing = missing  # UTC start datetimes of the parts
+        super().__init__(
+            f"Missing mediatree parts in bucket for ad {ad_id} "
+            f"(channel={channel}, format={media_format}): "
+            + ", ".join(start.isoformat() for start in missing)
+        )
+
+
 MIN_BYTES_PER_SECOND_VIDEO = (
     10_000  # ~80 kbps; below this threshold the mp4 is likely corrupted
 )
@@ -152,7 +171,8 @@ def _min_mp4_bytes(duration_sec):
 
 def margin_sec_at(export_date: datetime) -> float | None:
     """Margin the exportation applied to a video saved at export_date (MARGIN_ON_MEDIA_EXPORT_HISTORY of
-    ad_bucket.py, which follows the changes of MARGIN_ON_MEDIA_EXPORT); None before the history."""
+    ad_bucket.py, which follows the changes of MARGIN_ON_MEDIA_EXPORT); None before the history.
+    """
     if export_date.tzinfo is not None:
         export_date = export_date.astimezone(timezone.utc).replace(tzinfo=None)
     margin = get_margin_from_detection_date(export_date)
@@ -175,6 +195,24 @@ def media_export_info(
     if method is not None:
         info["method"] = method
     return info
+
+
+def media_export_failed_info(
+    error: str, missing_parts: list, part_errors: dict | None = None
+) -> dict:
+    """Value of advertising.ad.media_export for an ad whose export failed for good (EXPORT_STATUS_FAILED):
+    the error, and each missing part with the error of its download (null when not known).
+    """
+    part_errors = part_errors or {}
+    return {
+        "status": EXPORT_STATUS_FAILED,
+        "failed_at": datetime.now(timezone.utc).isoformat(),
+        "error": error,
+        "missing_parts": [
+            {"start": start.isoformat(), "error": part_errors.get(start)}
+            for start in missing_parts
+        ],
+    }
 
 
 def _base_ads_query(
@@ -202,7 +240,8 @@ def _base_ads_query(
         )
 
     # Only the ads left to export: not known as exported (media_export NULL, checked in the bucket), or
-    # exported with a too small mp4. An ad exported without a known size is trusted.
+    # exported with a too small mp4. An ad exported without a known size is trusted. A failed export
+    # (EXPORT_STATUS_FAILED) has no mp4_bytes: left out too.
     mp4_bytes = Ad.media_export["mp4_bytes"].astext.cast(BigInteger)
     base_query = base_query.where(
         or_(
@@ -339,9 +378,15 @@ async def _export_ad(
             parts, from_date, to_date, media_format, local_path
         )
         if not found:
-            raise RuntimeError(
-                f"Missing mediatree parts in bucket for ad {ad.id} "
-                f"(channel={occurrence.channel_name}, format={media_format})"
+            raise MissingMediatreeParts(
+                ad.id,
+                occurrence.channel_name,
+                media_format,
+                sorted(
+                    start
+                    for start in required_part_starts([(from_date, to_date)])
+                    if media_format not in parts.get(start, {})
+                ),
             )
 
         s3_key = ad_media_s3_key(ad.id, media_format)
@@ -522,6 +567,7 @@ async def _process_group(
     )
 
     local_dir = os.path.join(LOCAL_CACHE_DIR, channel, day.isoformat())
+    part_errors: dict = {}
     try:
         download_start = time.monotonic()
         try:
@@ -532,6 +578,7 @@ async def _process_group(
                 local_dir,
                 max_concurrent_downloads=MAX_CONCURRENT_DOWNLOADS_PER_GROUP,
                 disable_progress=True,
+                failures=part_errors,
             )
         except Exception as e:
             logger.error(
@@ -602,6 +649,15 @@ async def _process_group(
                         # wasn't in the bucket yet; now that the export succeeded,
                         # clear it so downstream classification picks it back up.
                         reset_no_data_ads.append(ad.id)
+                except MissingMediatreeParts as e:
+                    # Only for the ads that are not merged ads: a merged ad is rebuilt from its sources.
+                    # A part not downloaded fails the export for good (see EXPORT_STATUS_FAILED).
+                    logger.error(f"Failed to export ad {ad.id} for good: {e}")
+                    exported[ad.id] = media_export_failed_info(
+                        str(e), e.missing, part_errors
+                    )
+                    missing_ads.append(ad.id)
+                    progress.count("failed")
                 except Exception as e:
                     logger.error(f"Failed to export ad {ad.id}: {e}")
                     missing_ads.append(ad.id)
@@ -631,8 +687,9 @@ async def _process_group(
 
 def _save_exports(session, exported: dict, reset_no_data_ids: list) -> None:
     """Saves a group as soon as it is done, so that a run stopped by its timeout keeps its work: the
-    media_export of the ads exported or found in the bucket, and the no_data ads that now have their
-    media. A failure is only logged: the next run checks these ads in the bucket again."""
+    media_export of the ads exported, found in the bucket or failed for good, and the no_data ads that
+    now have their media. A failure is only logged: the next run checks these ads in the bucket again.
+    """
     if not exported and not reset_no_data_ids:
         return
     try:
@@ -686,6 +743,7 @@ async def run(start_date: datetime | None, end_date: datetime | None):
     reset_no_data_ads = []
     screenshot_statuses = []
     saved_exports = 0
+    failed_exports = 0
 
     try:
         total = count_ads_since(session, start_date, end_date, EXPORT_MERGED_ADS)
@@ -718,7 +776,7 @@ async def run(start_date: datetime | None, end_date: datetime | None):
         )
 
         async def _bounded_group(channel, day, ads):
-            nonlocal saved_exports
+            nonlocal saved_exports, failed_exports
             screenshots, exported, reset_no_data = [], {}, []
             try:
                 await _process_group(
@@ -739,7 +797,12 @@ async def run(start_date: datetime | None, end_date: datetime | None):
             finally:
                 _save_screenshots(write_session, screenshots)
                 _save_exports(write_session, exported, reset_no_data)
-                saved_exports += len(exported)
+                failed = sum(
+                    info.get("status") == EXPORT_STATUS_FAILED
+                    for info in exported.values()
+                )
+                failed_exports += failed
+                saved_exports += len(exported) - failed
                 reset_no_data_ads.extend(reset_no_data)
                 screenshot_statuses.extend(s.status for s in screenshots)
                 group_semaphore.release()
@@ -766,7 +829,10 @@ async def run(start_date: datetime | None, end_date: datetime | None):
 
         await asyncio.gather(*tasks)
 
-        logger.info(f"media_export saved for {saved_exports} ads")
+        logger.info(
+            f"media_export saved for {saved_exports} ads, and {failed_exports} ads "
+            "failed for good (not tried again until their media_export is set back to NULL)"
+        )
         if reset_no_data_ads:
             logger.info(
                 f"Reset fragment_type for {len(reset_no_data_ads)} "

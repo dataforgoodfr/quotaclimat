@@ -64,6 +64,8 @@ class Ad(AdvertisingBase):
     #     "margin_sec": 0.1,  # margin of the video before and after the ad
     #     "method": "mediatree_cut" or "merged_rebuild",  # absent when found in the bucket: not known
     # }
+    # Export failed for good (a mediatree part not downloaded), the ad is no longer selected:
+    # {"status": "failed", "failed_at": ..., "error": ..., "missing_parts": [{"start": ..., "error": ...}]}
     # Set it back to NULL to have the ad checked (and exported if missing) again.
     media_export = Column(JSONB(none_as_null=True), nullable=True)
 

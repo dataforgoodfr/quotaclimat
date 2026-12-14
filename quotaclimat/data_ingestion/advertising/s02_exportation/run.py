@@ -28,7 +28,6 @@ from postgres.database_connection import get_db_session
 from postgres.schemas.advertising.models import Ad, Ad_Merge, Ad_Occurrence
 from quotaclimat.data_ingestion.advertising.s02_exportation.ad_bucket import (
     ad_media_s3_key,
-    ad_prefix_in_bucket,
     get_margin_from_detection_date,
 )
 from quotaclimat.data_ingestion.advertising.s02_exportation.merged_ads import (
@@ -163,15 +162,6 @@ def get_s3_filesystem() -> s3fs.S3FileSystem:
     # the same endpoint/credentials; the bucket name is already part of every S3 path
     # used below, so one filesystem instance can read from one and write to the other.
     return get_mediatree_s3_filesystem()
-
-
-async def ad_folder_exists_in_s3(ad_id: str, fs: s3fs.S3FileSystem) -> bool:
-    path = ad_prefix_in_bucket(ad_id)
-    try:
-        return await fs._exists(path)
-    except Exception as e:
-        logger.error(f"Error checking S3 for ad {ad_id}: {e}")
-        return False
 
 
 def _min_mp4_bytes(duration_sec):
@@ -490,15 +480,15 @@ async def _check_in_bucket(ad: Ad, fs: s3fs.S3FileSystem) -> tuple[bool, dict | 
     An ad with a media_export was only selected because its mp4 is too small: exported again without
     a request. Otherwise its raw.mp4 is looked up (one request): missing or too small, the ad is
     exported; present, its media_export is made from it (no method: not known) so that the next runs
-    no longer check it. A folder without raw.mp4 is left as before (not exported again) and checked
-    again at the next run.
+    no longer check it. A folder without raw.mp4 (only raw.mp3: an export stopped between its two
+    uploads) is exported too, which replaces its raw.mp3.
     """
     if ad.media_export is not None:
         return True, None
     try:
         info = await fs._info(ad_media_s3_key(ad.id, "mp4"))
     except FileNotFoundError:
-        return not await ad_folder_exists_in_s3(ad.id, fs), None
+        return True, None
     except Exception as e:
         logger.error(f"Error checking S3 for ad {ad.id}: {e}")
         return True, None

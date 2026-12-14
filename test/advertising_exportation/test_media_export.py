@@ -219,8 +219,8 @@ def test_check_in_bucket():
     assert _check(ad("recent"), fs)[1]["margin_sec"] == 0.1
     assert _check(ad("small"), fs) == (True, None)
     assert _check(ad("missing"), fs) == (True, None)
-    # a folder without raw.mp4: not exported again, as before
-    assert _check(ad("mp3_only"), fs) == (False, None)
+    # a folder without raw.mp4 (export stopped after its raw.mp3): exported again
+    assert _check(ad("mp3_only"), fs) == (True, None)
 
     # known as exported with a too small mp4: exported again without a request
     requests = fs.requests

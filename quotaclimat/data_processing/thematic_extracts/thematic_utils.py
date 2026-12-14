@@ -30,6 +30,10 @@ COUNTRIES = {
                   "channels": BELGIUM_FLANDERS.channels + ["atv", "tvl"]},
 }
 
+# channel_name written differently by the Mediatree API in S3: {name in S3: name of public.keywords}, applied by
+# read_day_from_s3 before deduplicating the chunks
+S3_CHANNEL_NAMES = {"sudradio": "sud-radio"}
+
 POSTGRES_MAX_IDENTIFIER_BYTES = 63
 # audiovisuel_s3: thematic_s3.py, chunks searched in the S3 transcripts instead of public.keywords
 MEDIA_TYPE_SHORT = {"audiovisuel": "keywords", "presse": "articles", "audiovisuel_s3": "s3"}
@@ -328,8 +332,8 @@ def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[s
             logging.warning(f"[S3] No S3 data for {day}: {', '.join(missing)}")
         df = df.drop(columns="channel")
 
-        # Mediatree API uses sud-radio or sudradio: standardize before deduplicating
-        df["channel_name"] = df["channel_name"].replace("sudradio", "sud-radio")
+        # channel names standardized before deduplicating (see S3_CHANNEL_NAMES)
+        df["channel_name"] = df["channel_name"].replace(S3_CHANNEL_NAMES)
         
         if df.empty:
             logging.warning(f"[S3] No S3 chunks for {day}")

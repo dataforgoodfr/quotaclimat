@@ -50,6 +50,17 @@ def test_only_the_ads_left_to_export_are_taken(session):
     _ad(session, "exported", export.media_export_info(enough, 0.1))
     _ad(session, "too_small", export.media_export_info(1000, 0.1))
     _ad(session, "size_unknown", export.media_export_info(None, 0.1))
+    # cut by this job: trusted whatever its size (cut again, it gives the same file)
+    _ad(
+        session,
+        "too_small_cut_here",
+        export.media_export_info(1000, 0.1, method="mediatree_cut"),
+    )
+    _ad(
+        session,
+        "too_small_rebuilt_here",
+        export.media_export_info(1000, 0.1, method="merged_rebuild"),
+    )
     session.commit()
 
     ids = {ad.id for ad, _ in session.execute(export._base_ads_query(None, None))}

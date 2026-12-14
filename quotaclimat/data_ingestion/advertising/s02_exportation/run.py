@@ -11,7 +11,17 @@ from zoneinfo import ZoneInfo
 
 import s3fs
 from sentry_sdk.crons import monitor
-from sqlalchemy import BigInteger, Date, cast, exists, func, or_, select, update
+from sqlalchemy import (
+    BigInteger,
+    Date,
+    and_,
+    cast,
+    exists,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.orm import aliased
 
 from postgres.database_connection import get_db_session
@@ -240,13 +250,19 @@ def _base_ads_query(
         )
 
     # Only the ads left to export: not known as exported (media_export NULL, checked in the bucket), or
-    # exported with a too small mp4. An ad exported without a known size is trusted. A failed export
-    # (EXPORT_STATUS_FAILED) has no mp4_bytes: left out too.
+    # found in the bucket with a too small mp4 (likely corrupted). An mp4 exported by this job (media_export
+    # with a `method`) is trusted whatever its size: cut again, it would give the same file (a short ad cut
+    # with the 0.1 s margin is below the threshold, made for the 1 s margin, and was exported again at every
+    # run). An ad found without a known size is trusted. A failed export (EXPORT_STATUS_FAILED) has no
+    # mp4_bytes: left out too.
     mp4_bytes = Ad.media_export["mp4_bytes"].astext.cast(BigInteger)
     base_query = base_query.where(
         or_(
             Ad.media_export.is_(None),
-            mp4_bytes < _min_mp4_bytes(Ad.duration_sec),
+            and_(
+                Ad.media_export["method"].astext.is_(None),
+                mp4_bytes < _min_mp4_bytes(Ad.duration_sec),
+            ),
         )
     )
 

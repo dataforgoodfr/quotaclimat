@@ -8,7 +8,7 @@ import yaml
 
 from quotaclimat.data_processing.mediatree.i8n.country import BELGIUM, BELGIUM_FLANDERS, FRANCE
 
-### AUDIOVISUAL JOBS ###
+### AUDIOVISUAL JOBS (thematic_keywords.py and thematic_s3.py) ###
 # timedelta that defines the range in which a s3 chunk is considered adjacent to a thematic chunk
 GAP = timedelta(minutes=2, seconds=30)
 DESTINATION_SCHEMA = "thematic_extracts"
@@ -30,8 +30,13 @@ COUNTRIES = {
                   "channels": BELGIUM_FLANDERS.channels + ["atv", "tvl"]},
 }
 
+# channel_name written differently by the Mediatree API in S3: {name in S3: name of public.keywords}, applied by
+# read_day_from_s3 before deduplicating the chunks
+S3_CHANNEL_NAMES = {"sudradio": "sud-radio"}
+
 POSTGRES_MAX_IDENTIFIER_BYTES = 63
-MEDIA_TYPE_SHORT = {"audiovisuel": "keywords", "presse": "articles"}
+# audiovisuel_s3: thematic_s3.py, chunks searched in the S3 transcripts instead of public.keywords
+MEDIA_TYPE_SHORT = {"audiovisuel": "keywords", "presse": "articles", "audiovisuel_s3": "s3"}
 # format produced by make_destination_table_name: only these tables can be cleared
 DESTINATION_TABLE_PATTERN = (
     r"[a-z0-9_]+_(?:" + "|".join(MEDIA_TYPE_SHORT.values()) + r")_[a-z]+"
@@ -88,16 +93,6 @@ def mask_exclusions(text_normalized: str | None, exclusions_regex: str) -> str |
     return re.sub(exclusions_regex, " # ", text_normalized)
 
 
-def has_keyword_outside_exclusions(text: str | None, keywords_regex: str, exclusions_regex: str | None) -> bool:
-    """Keep or not: True if a keyword is still found once the exclusions are masked in the normalized text.
-    A text without any exclusion is kept as is (a chunk of public.keywords can be found by another form
-    of the keyword, e.g. "crues" for "crue")."""
-    text = normalize_text(text)
-    if text is None or not exclusions_regex or not re.search(exclusions_regex, text):
-        return True
-    return bool(re.search(keywords_regex, mask_exclusions(text, exclusions_regex)))
-
-
 def keywords_found(text_normalized: str, keywords_regex: str, exclusions_regex: str | None) -> str:
     """Distinct keywords found outside the exclusions, sorted, separated by ','."""
     if exclusions_regex:
@@ -109,7 +104,7 @@ def keywords_found(text_normalized: str, keywords_regex: str, exclusions_regex: 
 ### CORE TERMS ###
 def get_core_terms(yml_file: str, thematic: str, language: str) -> list[str]:
     """Returns the core terms of a thematic, as declared under [thematic]["keywords"][language]["core_terms"]
-    (read by thematic_keywords.py and thematic_articles.py)."""
+    (read by thematic_keywords.py, thematic_articles.py and thematic_s3.py)."""
     with open(yml_file, "r", encoding="utf-8") as f:
         kw = yaml.safe_load(f)
         
@@ -274,61 +269,6 @@ def make_destination_table_name(thematic: str, media_type: str,  country_short: 
     return table_name
 
 
-### DESTINATION ### 
-def get_max_start_from_thematic_keywords(con: duckdb.DuckDBPyConnection, 
-                                        postgres_db: str, 
-                                        destination_table: str,
-                                        schema: str, period: str) -> date:
-    """Get the maximum start date of a period in the destination table, or None if it has no rows."""
-    try:
-        result = con.sql(
-            f"SELECT CAST(MAX(start) AT TIME ZONE 'Europe/Paris' AS DATE) "
-            f"FROM {postgres_db}.{schema}.{destination_table} WHERE period = '{period}'"
-        ).fetchone()
-        return result[0] if result and result[0] else None
-    except Exception as e:
-        logging.error(f"[{destination_table}] ERROR GETTING MAX START DATE: {e}")
-        raise e
-    
-
-def create_thematic_keywords_table(con: duckdb.DuckDBPyConnection, 
-                                    dry_run: bool,
-                                    destination_table: str, 
-                                    postgres_db: str, schema: str,
-                                    users_to_grant: list[str] | None = None) -> None:
-    """The database is already attached by configure_barometre_source: we only prepare the table."""
-    try:
-        logging.info(f"[{destination_table}] CONFIGURATION: Using {postgres_db}")
-        if not dry_run:
-            con.execute(f"""
-                CREATE TABLE IF NOT EXISTS {postgres_db}.{schema}.{destination_table} (
-                    id VARCHAR NOT NULL,
-                    channel_name VARCHAR NOT NULL,
-                    channel_title VARCHAR,
-                    period VARCHAR NOT NULL,
-                    start TIMESTAMPTZ NOT NULL,
-                    keywords_found VARCHAR,
-                    themes VARCHAR,
-                    plaintext_normalized VARCHAR NOT NULL,
-                    plaintext_normalized_prev VARCHAR,
-                    plaintext_normalized_next VARCHAR,
-                    start_prev TIMESTAMPTZ,
-                    start_next TIMESTAMPTZ,
-                    country VARCHAR NOT NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                    PRIMARY KEY (id)
-                )
-            """)
-            logging.info(f"[{destination_table}] TABLE CREATED OR ALREADY EXISTED")
-            if users_to_grant:
-                con.execute(f"CALL postgres_execute('{postgres_db}', 'GRANT SELECT ON {schema}.{destination_table} TO {', '.join(users_to_grant)}')")
-                logging.info(f"[{destination_table}] SELECT GRANTED TO {', '.join(users_to_grant)}")
-
-    except Exception as e:
-        logging.error(f"[{destination_table}] ERROR CONNECTING:")
-        logging.error(e)
-        raise e
-
 ### S3 ###
 def _configure_s3(con: duckdb.DuckDBPyConnection, 
                   s3_endpoint_url: str, s3_region: str, 
@@ -378,8 +318,8 @@ def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[s
             logging.warning(f"[S3] No S3 data for {day}: {', '.join(missing)}")
         df = df.drop(columns="channel")
 
-        # Mediatree API uses sud-radio or sudradio: standardize before deduplicating
-        df["channel_name"] = df["channel_name"].replace("sudradio", "sud-radio")
+        # channel names standardized before deduplicating (see S3_CHANNEL_NAMES)
+        df["channel_name"] = df["channel_name"].replace(S3_CHANNEL_NAMES)
         
         if df.empty:
             logging.warning(f"[S3] No S3 chunks for {day}")
@@ -395,107 +335,3 @@ def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[s
     df["start"] = df["start"].dt.tz_convert("Europe/Paris")
 
     return df
-
-### ADDING ADJACENT PLAINTEXTS ###
-def _normalize_or_none(text) -> str | None:
-    """normalize_text, with None for a missing neighbour (NaN after a merge)."""
-    return normalize_text(text) if isinstance(text, str) else None
-
-
-def add_adjacent_plaintexts_day(keywords_day_df: pd.DataFrame, s3_day_df: pd.DataFrame,
-                                gap: pd.Timedelta) -> tuple[pd.DataFrame, dict[str, int], dict[str, int]]:
-    """One row per thematic chunk (from the keywords table), with the normalized plaintext of the previous
-    and the next chunk of the same channel fetched from S3: the closest one within gap, None if there is none.
-    A neighbour is filled even when it is itself a thematic chunk. start_prev / start_next give the start of
-    that neighbour (NaT if none): they tell which neighbour texts are the same chunk, to count each chunk once.
-    Also returns, per channel, the number of thematic chunks whose plaintext differs from S3
-    and the number of thematic chunks missing from S3."""
-    try:
-        keys = ["channel_name", "start"]
-        # Paris time, same unit on both sides: needed to compare starts and by merge_asof
-        keywords_day_df = keywords_day_df.assign(
-            start=pd.to_datetime(keywords_day_df["start"]).dt.tz_convert("Europe/Paris").dt.as_unit("ns"))
-        s3_day_df = s3_day_df.assign(
-            start=pd.to_datetime(s3_day_df["start"]).dt.tz_convert("Europe/Paris").dt.as_unit("ns"))
-        s3 = s3_day_df[keys + ["plaintext"]].drop_duplicates(subset=keys, keep="last").sort_values("start")
-
-        # id of the keywords table is a hash of channel + start: one row per chunk
-        kw = (keywords_day_df[["id", "channel_title", "plaintext", "keywords_found", "themes"] + keys]
-              .drop_duplicates(subset="id")
-              .sort_values("start"))
-
-        # Previous / next S3 chunk of the same channel, strictly before / after, within gap (bounds included),
-        # with its plaintext and its start (merge_asof keeps only the left start: copied before the merge)
-        for side, direction in (("prev", "backward"), ("next", "forward")):
-            neighbour = pd.merge_asof(
-                kw[["id"] + keys],
-                s3.rename(columns={"plaintext": f"plaintext_{side}"}).assign(**{f"start_{side}": s3["start"]}),
-                on="start", by="channel_name", tolerance=pd.Timedelta(gap),
-                direction=direction, allow_exact_matches=False,
-            ).set_index("id")
-            kw[f"plaintext_{side}"] = kw["id"].map(neighbour[f"plaintext_{side}"])
-            kw[f"start_{side}"] = kw["id"].map(neighbour[f"start_{side}"])
-
-        # Thematic chunks should be in S3. On old days, the keywords table was filled before S3 was written,
-        # with another program window (e.g. fr3-idf JT 12h on 2024-01-07): counted per channel and logged,
-        # kept with the source table plaintext
-        check = kw.merge(s3, on=keys, how="left", suffixes=("_kw", "_s3"), indicator=True)
-        missing_s3 = check[check["_merge"] == "left_only"]
-        if len(missing_s3) == len(kw) and kw["plaintext_prev"].isna().all() and kw["plaintext_next"].isna().all():
-            raise ValueError(
-                f"No chunk in S3 found on {len(kw)} thematic chunks, nor any neighbour: "
-                f"missing channels in S3 or timezone shifting?"
-            )
-        n_missing_s3 = missing_s3["channel_name"].value_counts().to_dict()
-        if missing_s3.empty:
-            logging.info("[ADJACENT_PLAINTEXTS] 0 thematic chunk missing from S3")
-        else:
-            logging.warning(
-                f"[ADJACENT_PLAINTEXTS] {len(missing_s3)} thematic chunks missing from S3, "
-                f"source table plaintext kept. First 5:\n"
-                + "\n".join(f"{row['channel_name']} {row['start']} (source id {row['id']})"
-                            for _, row in missing_s3.head(5).iterrows())
-            )
-
-        # For the same channel and start time, source plaintext should match S3 plaintext.
-        # Mediatree can deliver two versions of the same chunk (a different 30 s segment missing in each):
-        # counted and logged, the source table plaintext is kept
-        found = check[check["_merge"] == "both"]
-        mismatch = found[found["plaintext_kw"] != found["plaintext_s3"]]
-        if mismatch.empty:
-            logging.info("[ADJACENT_PLAINTEXTS] 0 plaintext mismatch between source table and S3")
-        else:
-            examples = []
-            for _, row in mismatch.head(5).iterrows():
-                kw_text, s3_text = row["plaintext_kw"] or "", row["plaintext_s3"] or ""
-                # first character where both plaintexts differ
-                diverge = next((i for i, (a, b) in enumerate(zip(kw_text, s3_text)) if a != b),
-                               min(len(kw_text), len(s3_text)))
-                examples.append(
-                    f"{row['channel_name']} {row['start']} (source id {row['id']}): "
-                    f"diverge at char {diverge}\n"
-                    f"  source table: {kw_text[max(0, diverge - 50):diverge + 100]!r}\n"
-                    f"  S3:           {s3_text[max(0, diverge - 50):diverge + 100]!r}"
-                )
-            logging.warning(
-                f"[ADJACENT_PLAINTEXTS] {len(mismatch)} plaintext mismatch between source table and S3 "
-                f"at the same channel and start time, source table plaintext kept. First 5:\n"
-                + "\n".join(examples)
-            )
-
-        # plaintexts were only needed to compare the source with S3: only the normalized forms are ingested,
-        # like title / snippet / body of the articles
-        out = kw.assign(
-            plaintext_normalized=kw["plaintext"].map(normalize_text),
-            plaintext_normalized_prev=kw["plaintext_prev"].map(_normalize_or_none),
-            plaintext_normalized_next=kw["plaintext_next"].map(_normalize_or_none),
-        )
-        cols = ["id", "channel_name", "channel_title", "start", "keywords_found", "themes",
-                "plaintext_normalized", "plaintext_normalized_prev", "plaintext_normalized_next",
-                "start_prev", "start_next"]
-        n_mismatch = mismatch["channel_name"].value_counts().to_dict()
-        return out.sort_values(keys)[cols].reset_index(drop=True), n_mismatch, n_missing_s3
-
-    except Exception as e:
-        logging.error(f"[ADJACENT_PLAINTEXTS] ERROR ADDING ADJACENT PLAINTEXTS: {e}")
-        raise e

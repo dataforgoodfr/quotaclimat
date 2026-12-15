@@ -62,18 +62,19 @@ def read_factiva_articles(con: duckdb.DuckDBPyConnection,
     exclusions: expressions masked in that text before searching the keywords
     (e.g. "cessez le feu" for the keyword "feu"): an article whose keywords only appear
     inside exclusions is dropped, and keywords_found does not list them.
-    keywords_found lists the distinct matches in normalized form, sorted and separated by ','.
-    Only the normalized title, snippet and body are returned (join on an to get the originals).
-    Returns the articles and the number of articles dropped by the exclusions."""
+    """
     if not keywords_to_look_for:
         raise ValueError("keywords_to_look_for est vide")
 
     keywords_regex = utils.terms_to_regex(keywords_to_look_for)
-    exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None
+    # the exclusions replaced by ' # ' (see EXCLUSIONS in thematic_utils.py)
+    outside_exclusions = (f"regexp_replace(txt, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
+                          if exclusions else "txt")
 
     try:
         out = con.sql(f"""
             WITH normalized AS (
+                -- articles of the day, not duplicates, title / snippet / body normalized
                 SELECT a."An" AS an,
                     a.source_code AS source_code,
                     a.source_name AS source_name,
@@ -91,23 +92,28 @@ def read_factiva_articles(con: duckdb.DuckDBPyConnection,
                 -- searched text: normalizing then concatenating gives the same text as the other way round
                 SELECT *, concat_ws(' ', snippet_normalized, title_normalized, body_normalized) AS txt
                 FROM normalized
+            ),
+            with_keyword AS (
+                -- every article with a keyword, exclusions included; exclusions masked by ' # '
+                SELECT *, {outside_exclusions} AS text_outside_exclusions
+                FROM txt
+                WHERE regexp_matches(txt, '{keywords_regex}')
             )
-            -- every article with a keyword, exclusions included
             SELECT an, source_code, source_name, publication_datetime,
-                title_normalized, snippet_normalized, body_normalized, word_count, txt
-            FROM txt
-            WHERE regexp_matches(txt, '{keywords_regex}')
+                title_normalized, snippet_normalized, body_normalized, word_count,
+                -- false: keywords only inside exclusions, the article is dropped
+                regexp_matches(text_outside_exclusions, '{keywords_regex}') AS outside_exclusions,
+                -- distinct keywords outside the exclusions, sorted, separated by ','
+                array_to_string(list_sort(list_distinct(
+                    regexp_extract_all(text_outside_exclusions, '{keywords_regex}'))), ',') AS keywords_found
+            FROM with_keyword
         """).df()
-        # drop the articles whose keywords are only inside exclusions
-        keep = out["txt"].map(
-            lambda t: utils.has_keyword_outside_exclusions(t, keywords_regex, exclusions_regex)).astype(bool)
-        n_excluded = int((~keep).sum())
+        n_excluded = int((~out["outside_exclusions"]).sum())
         if n_excluded:
             logging.info(f"[{source_table}] {start_date}: {n_excluded} articles dropped "
                          "(keywords only inside exclusions)")
-        out = out[keep].reset_index(drop=True)
-        out["keywords_found"] = out["txt"].map(lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex))
-        return out.drop(columns="txt"), n_excluded
+        out = out[out["outside_exclusions"]].drop(columns="outside_exclusions").reset_index(drop=True)
+        return out, n_excluded
     except Exception as e:
         logging.error(f"[{source_table}] ERROR READING FACTIVA ARTICLES:")
         logging.error(e)

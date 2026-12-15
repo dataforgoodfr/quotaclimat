@@ -1,4 +1,4 @@
-### Functions only used by thematic_s3.py (the ones shared with thematic_keywords.py are in thematic_utils.py)
+### Functions only used by thematic_s3.py (the shared ones are in thematic_utils.py)
 
 import hashlib
 import logging
@@ -18,8 +18,8 @@ CHANNEL_TITLES = {"france": FRANCE.titles, "belgiumfr": BELGIUM.titles, "belgium
 
 def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, destination_table: str,
                              postgres_db: str, schema: str, users_to_grant: list[str] | None = None) -> None:
-    """Same table as thematic_keywords_utils.create_thematic_keywords_table, without themes (only known in public.keywords),
-    plus the texts as read in S3 (*_with_ads, the ads are found on them at each run) and is_ad (see ADS).
+    """Table of the thematic chunks: one row per chunk with its terms found, its text and its neighbours' cleaned of
+    their ads, the texts as read in S3 (*_with_ads, the ads are found on them at each run) and is_ad (see ADS).
     The database is already attached by configure_barometre_source."""
     if dry_run:
         return
@@ -37,6 +37,7 @@ def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, dest
             plaintext_normalized_with_ads VARCHAR NOT NULL,
             plaintext_normalized_prev_with_ads VARCHAR,
             plaintext_normalized_next_with_ads VARCHAR,
+            -- true: no term left in the chunk once its ads removed, false: a term left, NULL: ads not searched yet
             is_ad BOOLEAN,
             start_prev TIMESTAMPTZ,
             start_next TIMESTAMPTZ,
@@ -243,8 +244,9 @@ TEXT_COLUMNS = ["plaintext_normalized", "plaintext_normalized_prev", "plaintext_
 CHUNK_COLUMNS = ["channel_name", "start", "start_prev", "start_next"] + TEXT_COLUMNS
 
 
-def periods_to_clean(con: duckdb.DuckDBPyConnection, table: str, periods: list[dict]) -> list[dict]:
-    """Periods with chunks ingested since their ads were last removed (is_ad NULL)."""
+def periods_with_new_chunks(con: duckdb.DuckDBPyConnection, table: str, periods: list[dict]) -> list[dict]:
+    """Periods with chunks ingested since their ads were last removed (is_ad NULL): every row of these periods is
+    recomputed by remove_ads_in_period."""
     return [p for p in periods if con.execute(f"""
         SELECT count(*) FROM {table}
         WHERE is_ad IS NULL

@@ -236,14 +236,14 @@ def test_remove_ads_in_period_cleans_and_flags(con):
 def test_remove_ads_in_period_margins_and_resume(con):
     """The margins, only in memory, are weeks where the ads are found too (removed from the whole period); a rerun
     recomputes every row from its texts as read in S3, so a resumed run gives the same table as a full one;
-    days_in_table and periods_to_clean drive the resume."""
+    days_in_table and periods_with_new_chunks drive the resume."""
     table = f"{DB}.{SCHEMA}.{TABLE}"
     _insert(con, _ad_rows()[:-1])  # one chunk less than the threshold in the period
     assert s3_utils.days_in_table(con, table) == {D1}
-    assert s3_utils.periods_to_clean(con, table, [PERIOD]) == [PERIOD]
+    assert s3_utils.periods_with_new_chunks(con, table, [PERIOD]) == [PERIOD]
     _remove(con)
     assert not _rows(con)["is_ad"].any()
-    assert s3_utils.periods_to_clean(con, table, [PERIOD]) == []
+    assert s3_utils.periods_with_new_chunks(con, table, [PERIOD]) == []
     # the ad repeated in the week before the period (margin): found, removed from the texts with ads of the period
     margin = _df([{"id": f"margin_{i}", "start": T0 - timedelta(days=2) + i * STEP, "plaintext_normalized": AD}
                   for i in range(s3_utils.AD_MIN_REPETITION)])

@@ -2,21 +2,28 @@
 ### thematic and country in thematic_jobs_config.yml (column period), one row per chunk of the S3 transcripts
 ### (mediatree bucket) whose normalized plaintext contains a "core_terms" expression, as a whole expression,
 ### outside the exclusion expressions of the yaml.
-### Unlike thematic_keywords.py, chunks are not read from public.keywords: the terms do not need to be keywords
-### of the main dictionary. Terms are searched like the press job (thematic_articles.py): normalized on both sides
-### (lower, French accents and œ/æ removed, apostrophes and hyphen replaced by a space), whole expressions.
-### Same table structure as thematic_keywords.py, without themes (s3_utils.create_thematic_s3_table):
-### neighbour plaintexts (closest chunk of the same channel within GAP) in plaintext_normalized_prev / _next,
-### their start in start_prev / start_next.
+### Chunks are not read from public.keywords: the terms do not need to be keywords of the main dictionary.
+### Terms are searched like the press job (thematic_articles.py): normalized on both sides (lower, French accents
+### and œ/æ removed, apostrophes and hyphen replaced by a space), whole expressions.
+### Table (s3_utils.create_thematic_s3_table): the chunk, its terms found (keywords_found), and its neighbour
+### plaintexts (closest chunk of the same channel within GAP) in plaintext_normalized_prev / _next, their start in
+### start_prev / start_next.
 ### id: same hash as public.keywords.id (sha256 of the UTC start and the channel name).
 ### Ads: the S3 transcripts keep the ads. At the end of each run, they are removed from plaintext_normalized and
 ### its neighbours, for every period with new chunks, with a home version of the stop words of the barometre (a
 ### context of 79 characters from every word, said in at least 15 chunks of a week of 7 days, on the period plus
 ### one week before and after), see "ADS" in thematic_s3_utils.py. The texts as read in S3 are kept in
-### plaintext_normalized*_with_ads, and the chunks without any term left are kept with is_ad = true:
-### THE QUERIES KEEP ONLY THE ROWS NOT is_ad.
+### plaintext_normalized*_with_ads. is_ad, decided on the text of the chunk only (not its neighbours):
+### - true: no term left outside the exclusions once the ads removed (the text may not be empty, but is off topic)
+### - false: at least one term left, whether an ad was removed or not (plaintext_normalized differs from
+###   plaintext_normalized_with_ads when one was)
+### - NULL: ingested, its ads never searched yet (texts and keywords_found as read in S3)
+### THE QUERIES KEEP ONLY THE ROWS NOT is_ad (the NULL ones are left out too).
 ### The margins (one week before and after each period) are never written to the table: read again in S3 when
 ### the ads of their period are removed, only kept in memory.
+### Writing: one transaction per day for the ingestion (a day is in the table whole or not at all, rolled back on
+### failure), one UPDATE per period for the ads (a period is cleaned whole or not at all). A stopped run keeps the
+### days and periods done before: rerun with MODE=resume.
 
 ### given following environment variables
 ### - THEMATIC (mandatory): keywords and periods fetched in yaml (period start included, end excluded)
@@ -107,11 +114,11 @@ def run() -> None:
     ###    2.1 reading every channel of the country in S3
     ###    2.2 keeping the thematic chunks (core terms outside the exclusions), with their neighbours
     ###        (s3_utils.find_thematic_chunks_and_adjacent)
-    ###    2.3 ingesting them in the destination table (s3_utils.ingest_day)
-    ### 3. for each period with new chunks (s3_utils.periods_to_clean):
+    ###    2.3 ingesting them in the destination table, in one transaction per day (s3_utils.ingest_day)
+    ### 3. for each period with new chunks (s3_utils.periods_with_new_chunks):
     ###    3.1 reading its margins in S3, in memory only (s3_utils.read_margin_chunks)
     ###    3.2 ads found on the period and its margins, removed from the texts and the neighbours of the period,
-    ###        is_ad for the chunks without any term left (s3_utils.remove_ads_in_period)
+    ###        is_ad for the chunks without any term left, in one UPDATE per period (s3_utils.remove_ads_in_period)
     ### 4. report on the whole table, per channel (s3_utils.check_thematic_s3)
     logging.info(
         "[PARAMS]\n"
@@ -179,13 +186,11 @@ def run() -> None:
     ingested = 0 # only in DRY_RUN = False
     stopped_day = None
 
-    ### Days to read: the days of the periods (a day in two periods is read once, for the first one), without the
-    ### days already in the table with MODE=resume (the margins are read later, with the ads)
+    ### Days to read: the days of the periods (they never overlap, see utils.get_periods), without the days already
+    ### in the table with MODE=resume (the margins are read later, with the ads)
     # {day: its period}, e.g. {date(2026, 11, 24): {"id": "202611_black_friday", ...}}
-    days_to_read = {}
-    for period in periods:
-        for i in range((period["end"] - period["start"]).days):
-            days_to_read.setdefault(period["start"] + timedelta(days=i), period)
+    days_to_read = {period["start"] + timedelta(days=i): period
+                    for period in periods for i in range((period["end"] - period["start"]).days)}
     if MODE == "resume":
         ingested_days = s3_utils.days_in_table(_con, table)
         days_to_read = {day: p for day, p in days_to_read.items() if day not in ingested_days}
@@ -194,7 +199,7 @@ def run() -> None:
     ### For each day, by date:
     ### 1. reading every channel of the country in S3, keeping the chunks with a keyword outside exclusions,
     ###    with the plaintexts of their neighbours (+/- GAP)
-    ### 2. ingesting the result in destination table
+    ### 2. ingesting the result in destination table, in one transaction per day (rolled back on failure)
     for day, period in sorted(days_to_read.items()):
         logging.info(f"[RUN] ------ Processing day {day} ({period['id']}) ------")
         try:
@@ -216,7 +221,6 @@ def run() -> None:
 
         try:
             day_to_ingest_df = day_to_ingest_df.assign(country=COUNTRY_CONF["country"], period=period["id"])
-
             counter_to_ingest += len(day_to_ingest_df)
 
             if DRY_RUN:
@@ -244,11 +248,12 @@ def run() -> None:
         )
         raise RuntimeError(f"Run stopped at {stopped_day}, period {period['id']} not completed")
 
-    ### Removing the ads of every period with new chunks, from the texts as read in S3 and the margins read
-    ### again in S3 (nothing in the table with DRY_RUN)
+    ### Removing the ads of every period with new chunks (if any is_ad = NULL means new chunks),
+    ### from the texts as read in S3 and the margins read again in S3, in one UPDATE per period (a period is
+    ### cleaned whole or not at all) (nothing in the table with DRY_RUN)
     if not DRY_RUN:
         logging.info("[ADS] ############### STARTING REMOVING ADS ################")
-        for period in s3_utils.periods_to_clean(_con, table, periods):
+        for period in s3_utils.periods_with_new_chunks(_con, table, periods):
             margin_chunks = s3_utils.read_margin_chunks(_con, period, COUNTRY_CONF, S3_BUCKET_NAME, kw_list,
                                                         exclusions, channel_titles)
             s3_utils.remove_ads_in_period(_con, table, period, margin_chunks, kw_list, exclusions)

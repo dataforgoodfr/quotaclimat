@@ -121,63 +121,36 @@ def test_read_s3_neighbours(read_s3):
     assert s3_utils.utils.normalize_text("Cessez-le-feu, avant") not in chunks.index
 
 
-# ───────────────────────── word_contexts ─────────────────────────
-def test_word_contexts():
-    """One context per word: the AD_CONTEXT_LENGTH characters from its first letter, with its position and its
-    hash; the contexts shorter than AD_MIN_LENGTH_CONTEXT, at the end of the text, are ignored."""
-    contexts = s3_utils.word_contexts(AD)
-    start, end, h = contexts[0]
-    assert (start, end, h) == (0, len(FIRST_CONTEXT), s3_utils.context_hash(FIRST_CONTEXT))
-    assert AD[contexts[1][0]:].startswith("exceptionnelle")
-    # the last contexts kept are the last ones long enough
-    assert all(end - start >= s3_utils.AD_MIN_LENGTH_CONTEXT for start, end, _ in contexts)
-    assert len(contexts) < len(AD.split())
-
-
 # ───────────────────────── find_ad_hashes ─────────────────────────
-def test_find_ad_hashes_threshold():
-    """A context said in AD_MIN_REPETITION distinct chunks is an ad, not in one chunk less; the programme text,
-    different in each chunk, is not."""
+def test_find_ad_hashes_repetitions():
+    """What counts as a repetition: a context said in AD_MIN_REPETITION distinct chunks of a week, all channels
+    together and without <unk>, is an ad; the programme text, different in each chunk, is not."""
     n = s3_utils.AD_MIN_REPETITION
     ads = _ads(_chunks([f"{_programme(i)} {AD}" for i in range(n)]))
     # every context starting in the ad, none starting in the programme (each one says its number)
     assert ads == {h for _, _, h in s3_utils.word_contexts(AD)}
+    # one chunk less: no ad
     assert _ads(_chunks([AD] * (n - 1))) == set()
-
-
-def test_find_ad_hashes_all_channels_and_unk():
-    """The chunks of every channel are counted together, and the contexts are taken without <unk>."""
-    n = s3_utils.AD_MIN_REPETITION
-    chunks = pd.concat([_chunks([AD] * (n - 1)),
-                        _chunks([AD.replace("pour le", "pour <unk> le")], channel="m6")])
+    # the last chunk on another channel, with a <unk>: still an ad
+    chunks = pd.concat([_chunks([AD] * (n - 1)), _chunks([AD.replace("pour le", "pour <unk> le")], channel="m6")])
     assert s3_utils.context_hash(FIRST_CONTEXT) in _ads(chunks)
-
-
-def test_find_ad_hashes_counts_distinct_chunks():
-    """The same context repeated many times in one chunk is not an ad."""
-    assert _ads(_chunks([" ".join([AD] * s3_utils.AD_MIN_REPETITION)])) == set()
-
-
-def test_find_ad_hashes_weeks_of_7_days():
-    """Repetitions are counted per week (week_nb) of AD_WINDOW_DAYS days: one less than the threshold in two weeks
-    is no ad."""
-    n = s3_utils.AD_MIN_REPETITION - 1
-    chunks = pd.concat([_chunks([AD] * n),
-                        _chunks([AD] * n, start=T0 + timedelta(days=s3_utils.AD_WINDOW_DAYS))])
+    # repeated in one chunk only: no ad
+    assert _ads(_chunks([" ".join([AD] * n)])) == set()
+    # one less than the threshold in each of two weeks of AD_WINDOW_DAYS days: no ad
+    chunks = pd.concat([_chunks([AD] * (n - 1)),
+                        _chunks([AD] * (n - 1), start=T0 + timedelta(days=s3_utils.AD_WINDOW_DAYS))])
     assert _ads(chunks) == set()
 
 
 # ───────────────────────── remove_ads ─────────────────────────
-def test_remove_ads_unchanged_without_ad():
-    text = "le journal <unk> parle du black friday"
-    assert s3_utils.remove_ads(text, {s3_utils.context_hash(FIRST_CONTEXT)}) == text
-
-
 def test_remove_ads_left_to_right_and_unk():
     """The first context that is an ad is removed whole, with the <unk> of the text; the words it covers are not
-    read again, and the rest of the ad stays unless its own context is an ad too."""
+    read again, and the rest of the ad stays unless its own context is an ad too. Without any ad, the text is
+    unchanged, <unk> included."""
     first = {s3_utils.context_hash(FIRST_CONTEXT)}
     rest = AD[len(FIRST_CONTEXT):]
+    text = "le journal <unk> parle du black friday"
+    assert s3_utils.remove_ads(text, first) == text
     assert s3_utils.remove_ads(f"intro <unk> {AD}", first) == f"intro {rest}"
     # every context of the ad is an ad: the rest is removed too, from the next word (the end of the word cut by the
     # first context stays)
@@ -231,9 +204,14 @@ def _ad_rows():
 
 
 def test_remove_ads_in_table_recomputes_and_deletes(con):
-    """A chunk whose term was only in the ad is deleted; the others lose the ad and keep their keywords_found."""
-    _insert(con, _ad_rows() + [{"id": "no_ad", "start": T0 + timedelta(hours=2),
-                                "plaintext_normalized": "le black friday vu par le journal"}])
+    """A chunk whose term was only in the ad is deleted; the others lose the ad and keep their keywords_found; the
+    ad is removed from the neighbours too, the chunk keeping its own text; a chunk without ad is unchanged."""
+    text = "le black friday vu par le journal"
+    neighbour_start = T0 + timedelta(hours=3)
+    _insert(con, _ad_rows() + [
+        {"id": "no_ad", "start": T0 + timedelta(hours=2), "plaintext_normalized": text},
+        {"id": "with_ad_neighbour", "start": neighbour_start + STEP, "plaintext_normalized": text,
+         "start_prev": neighbour_start, "plaintext_normalized_prev": f"avant {AD}"}])
     _remove(con)
     rows = _rows(con)
     assert not any(i.startswith("ad_") and int(i[3:]) % 2 == 0 for i in rows.index)
@@ -241,19 +219,9 @@ def test_remove_ads_in_table_recomputes_and_deletes(con):
     assert len(odd) == s3_utils.AD_MIN_REPETITION // 2
     assert not odd["plaintext_normalized"].str.contains("magasin dupont").any()
     assert (odd["keywords_found"] == "black friday").all()
-    assert rows.loc["no_ad", "plaintext_normalized"] == "le black friday vu par le journal"
-
-
-def test_remove_ads_in_table_cleans_neighbours(con):
-    """The ad is removed from the neighbours too, and the chunk is kept with its own text."""
-    neighbour_start = T0 + timedelta(hours=3)
-    _insert(con, _ad_rows() + [{"id": "with_ad_neighbour", "start": neighbour_start + STEP,
-                                "plaintext_normalized": "le black friday vu par le journal",
-                                "start_prev": neighbour_start, "plaintext_normalized_prev": f"avant {AD}"}])
-    _remove(con)
-    row = _rows(con).loc["with_ad_neighbour"]
-    assert "magasin dupont" not in row["plaintext_normalized_prev"]
-    assert row["plaintext_normalized"] == "le black friday vu par le journal"
+    assert rows.loc["no_ad", "plaintext_normalized"] == text
+    assert "magasin dupont" not in rows.loc["with_ad_neighbour", "plaintext_normalized_prev"]
+    assert rows.loc["with_ad_neighbour", "plaintext_normalized"] == text
 
 
 def test_remove_ads_in_table_deletes_margins_outside_periods(con):

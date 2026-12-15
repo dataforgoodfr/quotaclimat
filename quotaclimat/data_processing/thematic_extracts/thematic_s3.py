@@ -9,14 +9,14 @@
 ### neighbour plaintexts (closest chunk of the same channel within GAP) in plaintext_normalized_prev / _next,
 ### their start in start_prev / start_next.
 ### id: same hash as public.keywords.id (sha256 of the UTC start and the channel name).
-### Ads: the S3 transcripts keep the ads. At the end of each run, they are removed from plaintext_normalized of
-### every period, with a home version of the stop words of the barometre (a context of 79 characters from every
-### word, said in at least 15 chunks of a week of 7 days, on the period plus one week before and after), and the
-### chunks without any term left are deleted (see "ADS" in thematic_s3_utils.py).
-### The margins are read and ingested as the periods (s3_utils.find_thematic_chunks_and_adjacent, neighbours
-### included), then deleted once the ads are removed (s3_utils.remove_ads_in_table), except their chunks inside a
-### period of the yaml.
-### Removing the ads deletes the text used to find them: a run is never resumed, rerun it with MODE=reset.
+### Ads: the S3 transcripts keep the ads. At the end of each run, they are removed from plaintext_normalized and
+### its neighbours, for every period with new chunks, with a home version of the stop words of the barometre (a
+### context of 79 characters from every word, said in at least 15 chunks of a week of 7 days, on the period plus
+### one week before and after), see "ADS" in thematic_s3_utils.py. The texts as read in S3 are kept in
+### plaintext_normalized*_with_ads, and the chunks without any term left are kept with is_ad = true:
+### THE QUERIES KEEP ONLY THE ROWS NOT is_ad.
+### The margins (one week before and after each period) are never written to the table: read again in S3 when
+### the ads of their period are removed, only kept in memory.
 
 ### given following environment variables
 ### - THEMATIC (mandatory): keywords and periods fetched in yaml (period start included, end excluded)
@@ -24,7 +24,11 @@
 ### - DRY_RUN (default false): reads and counts, writes nothing
 ### - MODE (default new): one of MODES
 ###     - new: creates the table, raises if it already exists
+###     - resume: reads only the days of the periods missing in the table (a stopped run, a period added), then
+###       removes the ads again on every period with new chunks, from the texts as read in S3: same table as a
+###       full run
 ###     - reset: clears the table (or creates it) and restarts from the start of each period
+###   Changing the core terms, the exclusions or the dates of an ingested period needs MODE=reset.
 
 import logging
 import os
@@ -44,7 +48,7 @@ load_dotenv(ROOT / ".env", override=False)
 THEMATIC_YML = ROOT / "quotaclimat" / "data_processing" / "thematic_extracts" / "thematic_jobs_config.yml"
 
 MEDIA_TYPE = "audiovisuel_s3"
-MODES = ("new", "reset")
+MODES = ("new", "resume", "reset")
 
 REQUIRED_ENV = [
     "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB",
@@ -98,16 +102,17 @@ def load_env() -> None:
 
 def run() -> None:
     ### Steps:
-    ### 1. destination table created (MODE=new) or emptied (MODE=reset)
-    ### 2. for each day to read, the days of every period and of its margins, by date:
+    ### 1. destination table created (MODE=new), emptied (MODE=reset) or kept (MODE=resume)
+    ### 2. for each day of the periods to read (MODE=resume: the days missing in the table), by date:
     ###    2.1 reading every channel of the country in S3
     ###    2.2 keeping the thematic chunks (core terms outside the exclusions), with their neighbours
     ###        (s3_utils.find_thematic_chunks_and_adjacent)
-    ###    2.3 ingesting them in the destination table
-    ### 3. on the whole table (s3_utils.remove_ads_in_table):
-    ###    3.1 for each period, ad contexts found on the period and its margins, removed from the texts and the
-    ###        neighbours, chunks without any term left deleted
-    ###    3.2 margins deleted, except their chunks inside a period of the yaml
+    ###    2.3 ingesting them in the destination table (s3_utils.ingest_day)
+    ### 3. for each period with new chunks (s3_utils.periods_to_clean):
+    ###    3.1 reading its margins in S3, in memory only (s3_utils.read_margin_chunks)
+    ###    3.2 ads found on the period and its margins, removed from the texts and the neighbours of the period,
+    ###        is_ad for the chunks without any term left (s3_utils.remove_ads_in_period)
+    ### 4. report on the whole table, per channel (s3_utils.check_thematic_s3)
     logging.info(
         "[PARAMS]\n"
         f"THEMATIC = {THEMATIC}\n"
@@ -136,13 +141,25 @@ def run() -> None:
                                      POSTGRES_USER, POSTGRES_PASSWORD,
                                      POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB)
 
-    ### Two modes: new creates a new table, resume clears it and stats over
+    ### Three modes: new creates a new table, resume keeps it and reads the missing days, reset clears it and
+    ### starts over
+    table = f"{POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table}"
     table_exists = utils.destination_table_exists(_con, destination_table, POSTGRES_DB, utils.DESTINATION_SCHEMA)
+    if table_exists:
+        # a table created before the texts with ads were kept: is_ad and *_with_ads are missing
+        try:
+            _con.execute(f"SELECT is_ad, plaintext_normalized_with_ads FROM {table} LIMIT 0")
+        except duckdb.Error as e:
+            raise ValueError(f"[RUN] {destination_table} has no is_ad or *_with_ads columns: drop it by hand, "
+                             f"then rerun with MODE=new") from e
     if MODE == "new":
         if table_exists:
-            raise ValueError(f"[RUN] {destination_table} already exists: rerun with MODE=reset")
+            raise ValueError(f"[RUN] {destination_table} already exists: rerun with MODE=resume or MODE=reset")
         s3_utils.create_thematic_s3_table(_con, DRY_RUN, destination_table, POSTGRES_DB,
                                           utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
+    elif MODE == "resume":
+        if not table_exists:
+            raise ValueError(f"[RUN] {destination_table} does not exist: nothing to resume, rerun with MODE=new")
     elif MODE == "reset":
         if table_exists:
             logging.warning(f"[RUN] Reset mode. Destination table {destination_table} will be cleared.")
@@ -162,33 +179,29 @@ def run() -> None:
     ingested = 0 # only in DRY_RUN = False
     stopped_day = None
 
-    ### Days to read: the days of the periods and their margins (only used to find the ads, deleted after, see
-    ### ADS). In case of two close periods, a margin day inside a period is read as a day of that period, a day in
-    ### the margins of two periods is read once.
-    margin = timedelta(days=s3_utils.AD_MARGIN_DAYS)
-    # {day: (its period, is a margin day)}, e.g. {date(2026, 11, 9): ({"id": "202611_black_friday", ...}, True)}
+    ### Days to read: the days of the periods (a day in two periods is read once, for the first one), without the
+    ### days already in the table with MODE=resume (the margins are read later, with the ads)
+    # {day: its period}, e.g. {date(2026, 11, 24): {"id": "202611_black_friday", ...}}
     days_to_read = {}
     for period in periods:
         for i in range((period["end"] - period["start"]).days):
-            days_to_read.setdefault(period["start"] + timedelta(days=i), (period, False))
-    for period in periods:
-        for i in range(s3_utils.AD_MARGIN_DAYS):
-            for day in (period["start"] - margin + timedelta(days=i), period["end"] + timedelta(days=i)):
-                days_to_read.setdefault(day, (period, True))
+            days_to_read.setdefault(period["start"] + timedelta(days=i), period)
+    if MODE == "resume":
+        ingested_days = s3_utils.days_in_table(_con, table)
+        days_to_read = {day: p for day, p in days_to_read.items() if day not in ingested_days}
+        logging.info(f"[RUN] Resume: {len(ingested_days)} days already in the table, {len(days_to_read)} to read")
 
     ### For each day, by date:
     ### 1. reading every channel of the country in S3, keeping the chunks with a keyword outside exclusions,
     ###    with the plaintexts of their neighbours (+/- GAP)
     ### 2. ingesting the result in destination table
-    ### A margin day missing in S3 is skipped instead of stopping the run, and its excluded chunks are not counted.
-    for day, (period, is_margin) in sorted(days_to_read.items()):
-        logging.info(f"[RUN] ------ Processing day {day} ({'margin of ' if is_margin else ''}{period['id']}) ------")
+    for day, period in sorted(days_to_read.items()):
+        logging.info(f"[RUN] ------ Processing day {day} ({period['id']}) ------")
         try:
             # 1. Thematic chunks and their neighbours
             day_to_ingest_df, n_excluded_day = s3_utils.find_thematic_chunks_and_adjacent(
-                _con, day, COUNTRY_CONF, S3_BUCKET_NAME, kw_list, exclusions, channel_titles, is_margin=is_margin)
-            if not is_margin:
-                n_excluded += n_excluded_day
+                _con, day, COUNTRY_CONF, S3_BUCKET_NAME, kw_list, exclusions, channel_titles)
+            n_excluded += n_excluded_day
             if n_excluded_day:
                 logging.info(f"[S3] {day}: {n_excluded_day} chunks dropped (keywords only inside exclusions)")
         except Exception:
@@ -210,8 +223,7 @@ def run() -> None:
                 continue
 
             # 2. Ingesting into destination table (one transaction, rolled back on failure)
-            n_in_table = s3_utils.ingest_day(_con, day_to_ingest_df, day,
-                                             f"{POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table}")
+            n_in_table = s3_utils.ingest_day(_con, day_to_ingest_df, day, table)
             logging.info(f"[{destination_table}] {day}: {n_in_table} chunks ingested.")
             ingested += len(day_to_ingest_df)
 
@@ -223,26 +235,27 @@ def run() -> None:
     if DRY_RUN:
         logging.info(f"[END] DRY_RUN: {counter_to_ingest} chunks would have been ingested")
     else:
-        logging.info(f"[END] {ingested} chunks inserted or ignored (already present rows are ignored), "
-                     f"margins included (deleted after the ads)")
-    logging.info(f"[END] {n_excluded} chunks dropped during this run (keywords only inside exclusions)")
+        logging.info(f"[END] {ingested} chunks inserted or ignored (already present rows are ignored)")
     if stopped_day:
         logging.error(
             f"[END] RUN STOPPED at day {stopped_day} (period {period['id']}, end requested: {period['end']}, "
-            f"so the run did NOT reach the end of the periods, and the ads and margins were not removed). Fix the cause, "
-            f"then rerun with MODE=reset."
+            f"so the run did NOT reach the end of the periods, and the ads were not removed). Fix the cause, "
+            f"then rerun with MODE=resume."
         )
         raise RuntimeError(f"Run stopped at {stopped_day}, period {period['id']} not completed")
 
-    ### Removing the ads of the whole periods (nothing in the table with DRY_RUN)
-    ### Identifying repeted patterns (potential ad) to remove them from chunks
-    ### Margin days are removed (only for identifying patterns in the first place)
-    ### A chunk that ends up empty after potential ad is completly removed.
+    ### Removing the ads of every period with new chunks, from the texts as read in S3 and the margins read
+    ### again in S3 (nothing in the table with DRY_RUN)
     if not DRY_RUN:
         logging.info("[ADS] ############### STARTING REMOVING ADS ################")
-        s3_utils.remove_ads_in_table(_con, POSTGRES_DB, utils.DESTINATION_SCHEMA, destination_table, periods,
-                                     kw_list, exclusions)
-        logging.info("[END RUN]")
+        for period in s3_utils.periods_to_clean(_con, table, periods):
+            margin_chunks = s3_utils.read_margin_chunks(_con, period, COUNTRY_CONF, S3_BUCKET_NAME, kw_list,
+                                                        exclusions, channel_titles)
+            s3_utils.remove_ads_in_period(_con, table, period, margin_chunks, kw_list, exclusions)
+
+    ### Checking results
+    s3_utils.check_thematic_s3(_con, table, DRY_RUN, n_excluded)
+    logging.info("[END RUN]")
 
 
 
@@ -255,8 +268,6 @@ if __name__ == "__main__":
             handlers=[logging.StreamHandler()],
             force=True
         )
-        if utils.get_scope(THEMATIC_YML, THEMATIC) != "s3":
-            raise ValueError(f"'{THEMATIC}' is not a thematic of scope s3")
         run()
     except Exception as e:
         logging.error(f"[RUN] ERROR: {e}")

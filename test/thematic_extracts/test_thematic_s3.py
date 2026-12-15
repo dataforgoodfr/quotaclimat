@@ -3,7 +3,9 @@ from datetime import date, timedelta
 import duckdb
 import pandas as pd
 import pytest
+import yaml
 
+import quotaclimat.data_processing.thematic_extracts.thematic_s3 as ts
 import quotaclimat.data_processing.thematic_extracts.thematic_s3_utils as s3_utils
 
 PARIS = "Europe/Paris"
@@ -158,37 +160,41 @@ def test_remove_ads_left_to_right_and_unk():
     assert s3_utils.remove_ads(f"intro {AD}", all_contexts) == f"intro {rest[:rest.index(' ') + 1]}"
 
 
-# ───────────────────────── remove_ads_in_table ─────────────────────────
+# ───────────────────────── remove_ads_in_period ─────────────────────────
+PERIOD = {"id": "p", "start": D1, "end": D1 + timedelta(days=7)}
+NO_MARGIN = pd.DataFrame(columns=s3_utils.CHUNK_COLUMNS)
+
+
 @pytest.fixture
 def con():
     c = duckdb.connect()
     c.execute(f"SET TimeZone='{PARIS}'")
     c.execute(f"ATTACH ':memory:' AS {DB}")
     c.execute(f"CREATE SCHEMA {DB}.{SCHEMA}")
-    c.execute(f"""
-        CREATE TABLE {DB}.{SCHEMA}.{TABLE} (
-            id VARCHAR, channel_name VARCHAR, start TIMESTAMPTZ, start_prev TIMESTAMPTZ, start_next TIMESTAMPTZ,
-            plaintext_normalized VARCHAR, plaintext_normalized_prev VARCHAR, plaintext_normalized_next VARCHAR,
-            keywords_found VARCHAR)
-    """)
+    s3_utils.create_thematic_s3_table(c, False, TABLE, DB, SCHEMA)
     yield c
     c.close()
 
 
-def _insert(con, rows):
-    """rows: dicts with id, start, plaintext_normalized and optionally a prev neighbour."""
-    df = pd.DataFrame([{"id": r["id"], "channel_name": r.get("channel_name", "tf1"), "start": r["start"],
+def _df(rows):
+    """rows: dicts with id, start, plaintext_normalized and optionally a prev neighbour, as read in S3."""
+    df = pd.DataFrame([{"id": r["id"], "channel_name": r.get("channel_name", "tf1"), "channel_title": "TF1",
+                        "period": "p", "country": "france", "start": r["start"],
                         "start_prev": r.get("start_prev"), "start_next": None,
                         "plaintext_normalized": r["plaintext_normalized"],
                         "plaintext_normalized_prev": r.get("plaintext_normalized_prev"),
                         "plaintext_normalized_next": None, "keywords_found": "black friday"} for r in rows])
     df[["start_prev", "start_next"]] = df[["start_prev", "start_next"]].astype("datetime64[ns, Europe/Paris]")
-    con.execute(f"INSERT INTO {DB}.{SCHEMA}.{TABLE} SELECT * FROM df")
+    return df
 
 
-def _remove(con, periods=None):
-    periods = periods or [{"id": "p", "start": D1, "end": D1 + timedelta(days=7)}]
-    s3_utils.remove_ads_in_table(con, DB, SCHEMA, TABLE, periods, KEYWORDS, [])
+def _insert(con, rows):
+    """Ingested as the job does it (texts with ads kept, is_ad NULL), all on the day of T0."""
+    s3_utils.ingest_day(con, _df(rows), D1, f"{DB}.{SCHEMA}.{TABLE}")
+
+
+def _remove(con, margin_chunks=NO_MARGIN):
+    s3_utils.remove_ads_in_period(con, f"{DB}.{SCHEMA}.{TABLE}", PERIOD, margin_chunks, KEYWORDS, [])
 
 
 def _rows(con):
@@ -203,9 +209,10 @@ def _ad_rows():
             for i in range(s3_utils.AD_MIN_REPETITION)]
 
 
-def test_remove_ads_in_table_recomputes_and_deletes(con):
-    """A chunk whose term was only in the ad is deleted; the others lose the ad and keep their keywords_found; the
-    ad is removed from the neighbours too, the chunk keeping its own text; a chunk without ad is unchanged."""
+def test_remove_ads_in_period_cleans_and_flags(con):
+    """A chunk whose term was only in the ad is kept with is_ad; the others lose the ad, keep their keywords_found
+    and are not is_ad; the ad is removed from the neighbours too, the chunk keeping its own text; a chunk without
+    ad is unchanged; the texts as read in S3 stay in *_with_ads."""
     text = "le black friday vu par le journal"
     neighbour_start = T0 + timedelta(hours=3)
     _insert(con, _ad_rows() + [
@@ -214,22 +221,101 @@ def test_remove_ads_in_table_recomputes_and_deletes(con):
          "start_prev": neighbour_start, "plaintext_normalized_prev": f"avant {AD}"}])
     _remove(con)
     rows = _rows(con)
-    assert not any(i.startswith("ad_") and int(i[3:]) % 2 == 0 for i in rows.index)
-    odd = rows[rows.index.str.startswith("ad_")]
-    assert len(odd) == s3_utils.AD_MIN_REPETITION // 2
-    assert not odd["plaintext_normalized"].str.contains("magasin dupont").any()
-    assert (odd["keywords_found"] == "black friday").all()
-    assert rows.loc["no_ad", "plaintext_normalized"] == text
+    ads = rows[rows.index.str.startswith("ad_")]
+    even = ads[[int(i[3:]) % 2 == 0 for i in ads.index]]
+    assert even["is_ad"].all() and (even["keywords_found"] == "").all()
+    odd = ads.drop(even.index)
+    assert not odd["is_ad"].any() and (odd["keywords_found"] == "black friday").all()
+    assert not ads["plaintext_normalized"].str.contains("magasin dupont").any()
+    assert ads["plaintext_normalized_with_ads"].str.contains("magasin dupont").all()
+    assert rows.loc["no_ad", "plaintext_normalized"] == text and not rows.loc["no_ad", "is_ad"]
     assert "magasin dupont" not in rows.loc["with_ad_neighbour", "plaintext_normalized_prev"]
     assert rows.loc["with_ad_neighbour", "plaintext_normalized"] == text
 
 
-def test_remove_ads_in_table_deletes_margins_outside_periods(con):
-    """The margin chunks are deleted, except the ones inside another period of the yaml."""
-    text = "le black friday vu par le journal"
-    _insert(con, [{"id": "in_period", "start": T0, "plaintext_normalized": text},
-                  {"id": "margin", "start": T0 - timedelta(days=3), "plaintext_normalized": text},
-                  {"id": "margin_in_other_period", "start": T0 + timedelta(days=10), "plaintext_normalized": text}])
-    _remove(con, [{"id": "p1", "start": D1, "end": D1 + timedelta(days=7)},
-                  {"id": "p2", "start": D1 + timedelta(days=10), "end": D1 + timedelta(days=11)}])
-    assert list(_rows(con).index) == ["in_period", "margin_in_other_period"]
+def test_remove_ads_in_period_margins_and_resume(con):
+    """The margins, only in memory, are weeks where the ads are found too (removed from the whole period); a rerun
+    recomputes every row from its texts as read in S3, so a resumed run gives the same table as a full one;
+    days_in_table and periods_to_clean drive the resume."""
+    table = f"{DB}.{SCHEMA}.{TABLE}"
+    _insert(con, _ad_rows()[:-1])  # one chunk less than the threshold in the period
+    assert s3_utils.days_in_table(con, table) == {D1}
+    assert s3_utils.periods_to_clean(con, table, [PERIOD]) == [PERIOD]
+    _remove(con)
+    assert not _rows(con)["is_ad"].any()
+    assert s3_utils.periods_to_clean(con, table, [PERIOD]) == []
+    # the ad repeated in the week before the period (margin): found, removed from the texts with ads of the period
+    margin = _df([{"id": f"margin_{i}", "start": T0 - timedelta(days=2) + i * STEP, "plaintext_normalized": AD}
+                  for i in range(s3_utils.AD_MIN_REPETITION)])
+    _remove(con, margin[s3_utils.CHUNK_COLUMNS])
+    cleaned = _rows(con)
+    assert cleaned.loc["ad_00", "is_ad"] and not cleaned.index.str.startswith("margin").any()
+    assert not cleaned["plaintext_normalized"].str.contains("magasin dupont").any()
+
+
+# ───────────────────────── run ─────────────────────────
+def test_run_resume(monkeypatch, tmp_path):
+    """A run stopped on a failing day, then MODE=resume: only the days missing in the table are read (the days
+    without any chunk are read again), the margins are read with the ads and never written, every row is
+    cleaned and flagged, and the table is the same as after a full run (MODE=reset)."""
+    con = duckdb.connect()
+    con.execute(f"SET TimeZone='{PARIS}'")
+    con.execute(f"ATTACH ':memory:' AS {DB}")
+    con.execute(f"CREATE SCHEMA {DB}.{SCHEMA}")
+    # S3: the ad in AD_MIN_REPETITION chunks on D1 (even ones: the term only in the ad), a programme on D1 + 2,
+    # the ad once more on D1 + 4, the day that fails in the first run
+    s3_rows = [("tf1", r["start"], r["plaintext_normalized"]) for r in _ad_rows()]
+    s3_rows += [("tf1", T0 + timedelta(days=2), "le black friday vu par le journal"),
+                ("tf1", T0 + timedelta(days=4), AD)]
+    read_days, failing_days = [], {D1 + timedelta(days=4)}
+
+    def read_day_from_s3(_con, day, channels, country, bucket):
+        read_days.append(day)
+        if day in failing_days:
+            raise FileNotFoundError(f"No parquet found on S3 for {day}")
+        day_df = pd.DataFrame([r for r in s3_rows if r[1].date() == day], columns=["channel_name", "start", "plaintext"])
+        return day_df.astype({"start": f"datetime64[ns, {PARIS}]"})  # typed even for a day without any chunk
+
+    yml = tmp_path / "thematic.yml"
+    yml.write_text(yaml.safe_dump({"black_friday": {
+        "keywords": {"french": {"core_terms": KEYWORDS}},
+        "periodes": {"france": [{"id": "p", "start": PERIOD["start"], "end": PERIOD["end"]}]}}}))
+    monkeypatch.setattr(ts, "THEMATIC_YML", yml)
+    monkeypatch.setattr(ts.duckdb, "connect", lambda *a, **k: con)
+    monkeypatch.setattr(ts.utils, "configure_barometre_source", lambda *a, **k: None)
+    monkeypatch.setattr(ts.utils, "_configure_s3", lambda *a, **k: None)
+    monkeypatch.setattr(ts.utils, "USERS_TO_GRANT", [])
+    monkeypatch.setattr(ts.utils, "read_day_from_s3", read_day_from_s3)
+    for name, value in dict(THEMATIC="black_friday", COUNTRY="france", COUNTRY_CONF=ts.utils.COUNTRIES["france"],
+                            DRY_RUN=False, POSTGRES_USER="u", POSTGRES_PASSWORD="p", POSTGRES_HOST="h",
+                            POSTGRES_PORT="5432", POSTGRES_DB=DB, S3_ENDPOINT_URL="http://s3", S3_REGION="r",
+                            S3_ACCESS_KEY="a", S3_SECRET_KEY="s", S3_BUCKET_NAME="bucket").items():
+        monkeypatch.setattr(ts, name, value, raising=False)
+
+    def run(mode):
+        read_days.clear()
+        monkeypatch.setattr(ts, "MODE", mode, raising=False)
+        ts.run()
+        return _rows(con).drop(columns="created_at")
+
+    period_days = [D1 + timedelta(days=i) for i in range(7)]
+    with pytest.raises(RuntimeError):
+        run("new")
+    assert s3_utils.days_in_table(con, f"{DB}.{SCHEMA}.{TABLE}") == {D1, D1 + timedelta(days=2)}
+    assert _rows(con)["is_ad"].isna().all()  # stopped before the ads
+
+    failing_days.clear()
+    resumed = run("resume")
+    # the days missing in the table, then the 14 margin days
+    assert [d for d in read_days if d in period_days] == [d for d in period_days if d.day in (11, 13, 14, 15, 16)]
+    assert len([d for d in read_days if d not in period_days]) == 2 * s3_utils.AD_MARGIN_DAYS
+    assert resumed["start"].dt.date.isin(period_days).all()  # no margin row
+    assert resumed["is_ad"].notna().all()
+    assert resumed["is_ad"].sum() == s3_utils.AD_MIN_REPETITION // 2 + 2  # even ad chunks and the one of D1 + 4
+    assert not resumed["plaintext_normalized"].str.contains("magasin dupont").any()
+
+    pd.testing.assert_frame_equal(resumed, run("reset"))
+    report = s3_utils.check_thematic_s3(con, f"{DB}.{SCHEMA}.{TABLE}", False).set_index("channel_name")
+    assert report.loc["tf1", ["n_chunks", "n_is_ad", "n_kept", "n_ad_removed"]].tolist() == \
+        [len(resumed), resumed["is_ad"].sum(), (~resumed["is_ad"]).sum(), s3_utils.AD_MIN_REPETITION // 2]
+    con.close()

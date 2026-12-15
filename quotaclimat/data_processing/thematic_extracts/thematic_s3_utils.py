@@ -18,7 +18,8 @@ CHANNEL_TITLES = {"france": FRANCE.titles, "belgiumfr": BELGIUM.titles, "belgium
 
 def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, destination_table: str,
                              postgres_db: str, schema: str, users_to_grant: list[str] | None = None) -> None:
-    """Same table as thematic_keywords_utils.create_thematic_keywords_table, without themes (only known in public.keywords).
+    """Same table as thematic_keywords_utils.create_thematic_keywords_table, without themes (only known in public.keywords),
+    plus the texts as read in S3 (*_with_ads, the ads are found on them at each run) and is_ad (see ADS).
     The database is already attached by configure_barometre_source."""
     if dry_run:
         return
@@ -33,6 +34,10 @@ def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, dest
             plaintext_normalized VARCHAR NOT NULL,
             plaintext_normalized_prev VARCHAR,
             plaintext_normalized_next VARCHAR,
+            plaintext_normalized_with_ads VARCHAR NOT NULL,
+            plaintext_normalized_prev_with_ads VARCHAR,
+            plaintext_normalized_next_with_ads VARCHAR,
+            is_ad BOOLEAN,
             start_prev TIMESTAMPTZ,
             start_next TIMESTAMPTZ,
             country VARCHAR NOT NULL,
@@ -113,7 +118,8 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
 
 def ingest_day(con: duckdb.DuckDBPyConnection, day_to_ingest_df: pd.DataFrame, day: date, table: str) -> int:
     """Inserts the chunks of a day in the table (rows already present ignored), in one transaction, rolled back if
-    a statement fails or if the table does not hold every chunk of the day after the insertion.
+    a statement fails or if the table does not hold every chunk of the day after the insertion. The texts are
+    written twice, as read in S3 (*_with_ads) and to be cleaned of their ads, with is_ad NULL (ads not removed yet).
     Returns the number of chunks of the day in the table."""
     n_expected = day_to_ingest_df["id"].nunique()
     # day_to_ingest_df is read by DuckDB from the local DataFrame of the same name
@@ -121,7 +127,11 @@ def ingest_day(con: duckdb.DuckDBPyConnection, day_to_ingest_df: pd.DataFrame, d
     try:
         con.execute(f"""
             INSERT INTO {table} BY NAME
-            SELECT *, now() AS created_at
+            SELECT *,
+                plaintext_normalized AS plaintext_normalized_with_ads,
+                plaintext_normalized_prev AS plaintext_normalized_prev_with_ads,
+                plaintext_normalized_next AS plaintext_normalized_next_with_ads,
+                NULL::BOOLEAN AS is_ad, now() AS created_at
             FROM day_to_ingest_df
             ON CONFLICT (id) DO NOTHING
         """)
@@ -138,6 +148,13 @@ def ingest_day(con: duckdb.DuckDBPyConnection, day_to_ingest_df: pd.DataFrame, d
         con.rollback()
         raise
     return n_in_table
+
+
+def days_in_table(con: duckdb.DuckDBPyConnection, table: str) -> set[date]:
+    """Days (Paris time) with at least one chunk in the table: the days already ingested, skipped by MODE=resume
+    (a day is ingested whole or not at all, see ingest_day)."""
+    rows = con.execute(f"SELECT DISTINCT CAST(start AT TIME ZONE 'Europe/Paris' AS DATE) FROM {table}").fetchall()
+    return {row[0] for row in rows}
 
 
 ### ADS ###
@@ -158,10 +175,11 @@ def ingest_day(con: duckdb.DuckDBPyConnection, day_to_ingest_df: pd.DataFrame, d
 #    the first word whose context is an ad has this context removed and the reading goes on after it, so a context
 #    is removed whole or not at all, as a stop word; the rest of a long ad is removed only if one of its own
 #    contexts is an ad too. keywords_found is recomputed and a chunk without any term left outside the exclusions
-#    is deleted, as the barometre.
-# The margins are read and ingested as the periods (find_thematic_chunks_and_adjacent, neighbours included), used
-# to find the ads, then deleted, except the chunks inside a period of the yaml; a margin day missing in S3 is
-# logged and skipped.
+#    is kept with is_ad = true (the barometre would not keep it: the queries keep only the rows NOT is_ad).
+# The texts as read in S3 stay in the table (*_with_ads): the ads are found again on them, and on the margins, at
+# each run, for every period with new chunks (is_ad NULL), so that a resumed run gives the same table as a full one.
+# The margins are never written to the table: read again in S3 at each run (find_thematic_chunks_and_adjacent,
+# neighbours included), only kept in memory to find the ads; a margin day missing in S3 is logged and skipped.
 # Nothing is written to the stop_word table of the barometre.
 AD_CONTEXT_LENGTH = 79
 AD_MIN_LENGTH_CONTEXT = 20
@@ -221,89 +239,143 @@ def remove_ads(text_normalized: str, ad_hashes: set[int]) -> str:
     return "".join(kept) + text[end_of_removed:]
 
 
-def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema: str, destination_table: str,
-                        periods: list[dict], keywords: list[str], exclusions: list[str]) -> None:
-    """Removes the ads of every period of the table, then the margins outside every period of the yaml.
-    For each period: 1. reads from the table the chunks of the period and its margins, with their neighbours,
-    2. finds the ad contexts on all of them, 3. removes these contexts from the texts of the table,
-    4. updates the rows with an ad, deletes the ones without any term left.
-    Then 5. deletes the margin chunks, except the ones inside a period of the yaml."""
-    table = f"{postgres_db}.{schema}.{destination_table}"
-    keywords_regex = utils.terms_to_regex(keywords)
-    exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None #to clean up keywords found
+TEXT_COLUMNS = ["plaintext_normalized", "plaintext_normalized_prev", "plaintext_normalized_next"]
+CHUNK_COLUMNS = ["channel_name", "start", "start_prev", "start_next"] + TEXT_COLUMNS
+
+
+def periods_to_clean(con: duckdb.DuckDBPyConnection, table: str, periods: list[dict]) -> list[dict]:
+    """Periods with chunks ingested since their ads were last removed (is_ad NULL)."""
+    return [p for p in periods if con.execute(f"""
+        SELECT count(*) FROM {table}
+        WHERE is_ad IS NULL
+            AND start >= TIMESTAMP '{p['start']}' AT TIME ZONE 'Europe/Paris'
+            AND start < TIMESTAMP '{p['end']}' AT TIME ZONE 'Europe/Paris'
+    """).fetchone()[0]]
+
+
+def read_margin_chunks(con: duckdb.DuckDBPyConnection, period: dict, country_conf: dict, s3_bucket_name: str,
+                       keywords: list[str], exclusions: list[str], channel_titles: dict[str, str]) -> pd.DataFrame:
+    """Thematic chunks of the AD_MARGIN_DAYS before and after the period, with their neighbours, read in S3 and
+    only kept in memory (CHUNK_COLUMNS) to find the ads; a margin day missing in S3 is skipped."""
+    margin = timedelta(days=AD_MARGIN_DAYS)
+    days = [d + timedelta(days=i) for d in (period["start"] - margin, period["end"]) for i in range(AD_MARGIN_DAYS)]
+    frames = [find_thematic_chunks_and_adjacent(con, day, country_conf, s3_bucket_name, keywords, exclusions,
+                                                channel_titles, is_margin=True)[0] for day in days]
+    frames = [f[CHUNK_COLUMNS] for f in frames if not f.empty]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=CHUNK_COLUMNS)
+
+
+def distinct_chunks(chunks: pd.DataFrame) -> pd.DataFrame:
+    """Every distinct chunk (channel_name, start, plaintext_normalized) of chunks (CHUNK_COLUMNS): the chunks and
+    their neighbours, a neighbour that is itself one of the chunks counted once."""
     columns = ["channel_name", "start", "plaintext_normalized"]
-    text_columns = ["plaintext_normalized", "plaintext_normalized_prev", "plaintext_normalized_next"]
-    for period in periods:
-        ### 1. Chunks of the period and its margins (by their start: a margin day inside another period
-        # keeps the id of that period), with their neighbours
-        # first_day: start of the first week (week_nb 0)
-        first_day = period["start"] - timedelta(days=AD_MARGIN_DAYS)
-        last_day = period["end"] + timedelta(days=AD_MARGIN_DAYS)  # excluded
-        chunks = con.execute(f"""
-            SELECT id, channel_name, start, start_prev, start_next, {', '.join(text_columns)}
+    return pd.concat([
+        chunks[columns],
+        chunks[["channel_name", "start_prev", "plaintext_normalized_prev"]].set_axis(columns, axis=1),
+        chunks[["channel_name", "start_next", "plaintext_normalized_next"]].set_axis(columns, axis=1),
+    ]).dropna(subset=["plaintext_normalized"]).drop_duplicates(subset=["channel_name", "start"])
+
+
+def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dict, margin_chunks: pd.DataFrame,
+                         keywords: list[str], exclusions: list[str]) -> None:
+    """Removes the ads of a period (see ADS), all its rows recomputed from their texts as read in S3:
+    1. reads the rows of the period, 2. finds the ads on them and on the margin chunks (read_margin_chunks),
+    3. cleans the texts of every row, recomputes keywords_found and is_ad, 4. writes the rows that changed."""
+    keywords_regex = utils.terms_to_regex(keywords)
+    exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None
+    with_ads_columns = [f"{col}_with_ads" for col in TEXT_COLUMNS]
+    compared = TEXT_COLUMNS + ["keywords_found", "is_ad"]
+    ### 1. Rows of the period: their texts as read in S3, and their current values
+    rows = con.execute(f"""
+        SELECT id, channel_name, start, start_prev, start_next, keywords_found, is_ad,
+            {', '.join(TEXT_COLUMNS + with_ads_columns)}
+        FROM {table}
+        WHERE start >= TIMESTAMP '{period['start']}' AT TIME ZONE 'Europe/Paris'
+            AND start < TIMESTAMP '{period['end']}' AT TIME ZONE 'Europe/Paris'
+    """).df()
+    if rows.empty:
+        logging.info(f"[ADS] Period {period['id']}: no chunk in {table}")
+        return
+    n_days = (period["end"] - period["start"]).days
+    if n_days % AD_WINDOW_DAYS:
+        logging.warning(f"[ADS] Period {period['id']}: {n_days} days, its last week is shorter than "
+                        f"{AD_WINDOW_DAYS} days and reaches {AD_MIN_REPETITION} repetitions less easily")
+
+    ### 2. Ads found on every distinct chunk of the period (texts with ads) and of its margins
+    period_chunks = rows[CHUNK_COLUMNS[:4] + with_ads_columns].set_axis(CHUNK_COLUMNS, axis=1)
+    chunks = pd.concat([c for c in (period_chunks, margin_chunks) if not c.empty])
+    # first_day: start of the first week (week_nb 0), the first margin day
+    ad_hashes = find_ad_hashes(distinct_chunks(chunks), period["start"] - timedelta(days=AD_MARGIN_DAYS))
+
+    ### 3. Every row cleaned from its texts with ads (a missing neighbour stays None); keywords_found
+    # recomputed on the chunk only, is_ad: no term left outside the exclusions
+    new = rows[["id"]].copy()
+    for col in TEXT_COLUMNS:
+        new[col] = rows[f"{col}_with_ads"].map(lambda t: remove_ads(t, ad_hashes) if isinstance(t, str) else t)
+    new["keywords_found"] = new["plaintext_normalized"].map(
+        lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex))
+    new["is_ad"] = new["keywords_found"] == ""
+
+    ### 4. Only the rows that changed are written (new ads, or is_ad NULL: not cleaned yet); to_update is read by
+    # DuckDB from the local DataFrame of the same name
+    to_update = new[(new[compared].astype(str) != rows[compared].astype(str)).any(axis=1)]
+    if not to_update.empty:
+        con.execute(f"""
+            UPDATE {table} AS t
+            SET plaintext_normalized = u.plaintext_normalized,
+                plaintext_normalized_prev = u.plaintext_normalized_prev,
+                plaintext_normalized_next = u.plaintext_normalized_next,
+                keywords_found = u.keywords_found,
+                is_ad = u.is_ad
+            FROM to_update AS u
+            WHERE t.id = u.id
+        """)
+    logging.info(f"[ADS] Period {period['id']}: {len(ad_hashes)} ad contexts, {len(to_update)} rows updated, "
+                 f"{int(new['is_ad'].sum())} rows is_ad (no term left without the ads)")
+
+
+### CHECKING RESULTS
+def check_thematic_s3(con: duckdb.DuckDBPyConnection, table: str, dry_run: bool,
+                      n_excluded: int = 0) -> pd.DataFrame | None:
+    """Per channel report on the whole destination table (every run, resumed ones included):
+    - n_chunks: rows of the table, n_is_ad: rows without any term left once the ads removed (left out by the queries),
+      n_kept: the other ones (is_ad false)
+    - n_ad_removed: kept rows whose own text lost an ad (plaintext_normalized differs from the text read in S3)
+    - missing_prev / missing_next: kept rows without previous / next chunk plaintext (no S3 chunk within gap, program
+      edges included), pct_missing_adj out of the 2 sides of every kept row
+    n_excluded (chunks of this run dropped by the exclusions) is logged even in dry run; the table report is skipped
+    in dry run (returns None)"""
+    logging.info(f"[CHECK] {n_excluded} thematic chunks dropped during this run (keywords only inside exclusions)")
+    if dry_run:
+        logging.info(f"[CHECK] DRY_RUN: nothing ingested, no check on {table}")
+        return None
+    report = con.sql(f"""
+        WITH per_channel AS (
+            SELECT channel_name,
+                count(*) AS n_chunks,
+                count(*) FILTER (WHERE is_ad) AS n_is_ad,
+                count(*) FILTER (WHERE NOT is_ad) AS n_kept,
+                count(*) FILTER (WHERE NOT is_ad AND plaintext_normalized <> plaintext_normalized_with_ads)
+                    AS n_ad_removed,
+                count(*) FILTER (WHERE NOT is_ad AND plaintext_normalized_prev IS NULL) AS missing_prev,
+                count(*) FILTER (WHERE NOT is_ad AND plaintext_normalized_next IS NULL) AS missing_next
             FROM {table}
-            WHERE start >= TIMESTAMP '{first_day}' AT TIME ZONE 'Europe/Paris'
-                AND start < TIMESTAMP '{last_day}' AT TIME ZONE 'Europe/Paris'
-        """).df()
-        if chunks.empty:
-            logging.info(f"[ADS] Period {period['id']}: no chunk in {destination_table}")
-            continue
-        n_days = (period["end"] - period["start"]).days
-        if n_days % AD_WINDOW_DAYS:
-            logging.warning(f"[ADS] Period {period['id']}: {n_days} days, its last week is shorter than "
-                            f"{AD_WINDOW_DAYS} days and reaches {AD_MIN_REPETITION} repetitions less easily")
-
-        ### 2. Ads found on every distinct chunk once: the thematic chunks (margins included) and their
-        # neighbours (a neighbour can itself be a thematic chunk), all as (channel_name, start, text)
-        distinct_chunks = pd.concat([
-            chunks[columns],
-            chunks[["channel_name", "start_prev", "plaintext_normalized_prev"]].set_axis(columns, axis=1),
-            chunks[["channel_name", "start_next", "plaintext_normalized_next"]].set_axis(columns, axis=1),
-        ]).dropna(subset=["plaintext_normalized"]).drop_duplicates(subset=["channel_name", "start"])
-        # a context that is an ad in one week is removed from the whole period
-        ad_hashes = find_ad_hashes(distinct_chunks, first_day)
-        logging.info(f"[ADS] Period {period['id']}: {len(ad_hashes)} ad contexts")
-
-        ### 3. Texts of the table without the ads
-        # the chunk and its neighbours without the ads (a missing neighbour stays None)
-        cleaned = chunks[["id"] + text_columns].copy()
-        for col in text_columns:
-            cleaned[col] = cleaned[col].map(lambda t: remove_ads(t, ad_hashes) if isinstance(t, str) else t)
-        # only the rows where an ad was removed from the chunk or one of its neighbours, are written
-        changed = (cleaned[text_columns].fillna("") != chunks[text_columns].fillna("")).any(axis=1)
-        # keywords_found recomputed on the chunk without its ads (the neighbours do not count)
-        with_ads = cleaned[changed].assign(keywords_found=lambda d: d["plaintext_normalized"].map(
-            lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex)))
-        # a chunk without any term left outside the exclusions is deleted, as the barometre would not keep it
-        to_update = with_ads[with_ads["keywords_found"] != ""]
-        to_delete = with_ads[with_ads["keywords_found"] == ""]
-
-        ### 4. Writing, in one transaction per period (nothing written if one statement fails)
-        # to_update and to_delete are read by DuckDB from the local DataFrames of the same name
-        con.begin()
-        try:
-            if not to_update.empty:
-                con.execute(f"""
-                    UPDATE {table} AS t
-                    SET plaintext_normalized = u.plaintext_normalized,
-                        plaintext_normalized_prev = u.plaintext_normalized_prev,
-                        plaintext_normalized_next = u.plaintext_normalized_next,
-                        keywords_found = u.keywords_found
-                    FROM to_update AS u
-                    WHERE t.id = u.id
-                """)
-            if not to_delete.empty:
-                con.execute(f"DELETE FROM {table} WHERE id IN (SELECT id FROM to_delete)")
-            con.commit()
-        except Exception:
-            con.rollback()
-            raise
-
-    ### 5. Margins deleted, except the chunks inside a period of the yaml
-    in_a_period = " OR ".join(
-        f"(start >= TIMESTAMP '{p['start']}' AT TIME ZONE 'Europe/Paris' "
-        f"AND start < TIMESTAMP '{p['end']}' AT TIME ZONE 'Europe/Paris')"
-        for p in periods)
-    n_margins = con.execute(f"SELECT count(*) FROM {table} WHERE NOT ({in_a_period})").fetchone()[0]
-    con.execute(f"DELETE FROM {table} WHERE NOT ({in_a_period})")
-    logging.info(f"[ADS] {n_margins} margin chunks deleted")
+            GROUP BY channel_name
+        )
+        SELECT *, round(100.0 * (missing_prev + missing_next) / nullif(2 * n_kept, 0), 2) AS pct_missing_adj
+        FROM per_channel
+        ORDER BY n_chunks DESC, channel_name
+    """).df()
+    total = report.drop(columns=["channel_name", "pct_missing_adj"]).sum()
+    pct_total = round(100 * (total["missing_prev"] + total["missing_next"]) / (2 * total["n_kept"]), 2) \
+        if total["n_kept"] else None
+    logging.info(
+        f"[CHECK] {table}: {total['n_chunks']} thematic chunks on {len(report)} channels\n"
+        f"is_ad, no term left once the ads removed (left out by the queries): {total['n_is_ad']}\n"
+        f"kept: {total['n_kept']}, of which {total['n_ad_removed']} lost an ad in their own text\n"
+        f"kept chunks without neighbour plaintext: {total['missing_prev']} before, {total['missing_next']} after "
+        f"({pct_total} % of the sides), program edges included\n"
+        f"thematic chunks dropped, keywords only inside exclusions (this run): {n_excluded}"
+    )
+    logging.info(f"[CHECK] per channel:\n{report.to_string(index=False)}")
+    return report

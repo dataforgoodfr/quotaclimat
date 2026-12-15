@@ -78,21 +78,23 @@ def test_read_s3_missing_day(monkeypatch):
 
 def test_read_s3_exclusions(read_s3):
     """A chunk whose terms are all inside exclusions is dropped and counted; keywords_found keeps the terms said
-    outside the exclusions only."""
+    outside the exclusions only; the terms are searched without the <unk> tokens, kept in the stored text."""
     rows = [("tf1", _t("10:00"), "Cessez-le-feu au Proche-Orient"),
             ("tf1", _t("10:02"), "cessez le feu puis un feu de forêt"),
             ("tf1", _t("10:04"), "cessez le feu puis un incendie"),
             ("tf1", _t("10:06"), "un incendie et un feu"),
-            ("tf1", _t("10:08"), "rien à voir")]
-    chunks, n_excluded = read_s3(rows, ["feu", "incendie"], ["cessez le feu"])
+            ("tf1", _t("10:08"), "rien à voir"),
+            ("tf1", _t("10:10"), "des feux <unk> de forêt")]
+    chunks, n_excluded = read_s3(rows, ["feu", "incendie", "feux de forêt"], ["cessez le feu"])
     assert n_excluded == 1
     assert chunks["keywords_found"].to_dict() == {
         "cessez le feu puis un feu de foret": "feu",
         "cessez le feu puis un incendie": "incendie",
-        "un incendie et un feu": "feu,incendie"}
+        "un incendie et un feu": "feu,incendie",
+        "des feux <unk> de foret": "feux de foret"}
     # without exclusions, every chunk with a term is kept
-    chunks, n_excluded = read_s3(rows, ["feu", "incendie"])
-    assert n_excluded == 0 and len(chunks) == 4
+    chunks, n_excluded = read_s3(rows, ["feu", "incendie", "feux de forêt"])
+    assert n_excluded == 0 and len(chunks) == 5
     assert chunks.loc["cessez le feu au proche orient", "keywords_found"] == "feu"
 
 
@@ -212,11 +214,12 @@ def _ad_rows():
 def test_remove_ads_in_period_cleans_and_flags(con):
     """A chunk whose term was only in the ad is kept with is_ad; the others lose the ad, keep their keywords_found
     and are not is_ad; the ad is removed from the neighbours too, the chunk keeping its own text; a chunk without
-    ad is unchanged; the texts as read in S3 stay in *_with_ads."""
+    ad is unchanged; the texts as read in S3 stay in *_with_ads; a term cut by <unk> is still found."""
     text = "le black friday vu par le journal"
     neighbour_start = T0 + timedelta(hours=3)
     _insert(con, _ad_rows() + [
         {"id": "no_ad", "start": T0 + timedelta(hours=2), "plaintext_normalized": text},
+        {"id": "unk", "start": T0 + timedelta(hours=4), "plaintext_normalized": "le black <unk> friday du journal"},
         {"id": "with_ad_neighbour", "start": neighbour_start + STEP, "plaintext_normalized": text,
          "start_prev": neighbour_start, "plaintext_normalized_prev": f"avant {AD}"}])
     _remove(con)
@@ -231,6 +234,7 @@ def test_remove_ads_in_period_cleans_and_flags(con):
     assert rows.loc["no_ad", "plaintext_normalized"] == text and not rows.loc["no_ad", "is_ad"]
     assert "magasin dupont" not in rows.loc["with_ad_neighbour", "plaintext_normalized_prev"]
     assert rows.loc["with_ad_neighbour", "plaintext_normalized"] == text
+    assert rows.loc["unk", "keywords_found"] == "black friday" and not rows.loc["unk", "is_ad"]
 
 
 def test_remove_ads_in_period_margins_and_resume(con):

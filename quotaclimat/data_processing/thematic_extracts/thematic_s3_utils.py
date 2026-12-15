@@ -64,9 +64,11 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
     if not keywords:
         raise ValueError("keywords is empty")
     keywords_regex = utils.terms_to_regex(keywords)
+    # the terms are searched without the <unk> tokens, as the barometre (detect_keywords), the stored text keeps them
+    without_unk = f"replace(plaintext_normalized, '{MEDIATREE_TRANSCRIPTION_PROBLEM}', '')"
     # the exclusions replaced by ' # ', as utils.mask_exclusions
-    outside_exclusions = (f"regexp_replace(plaintext_normalized, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
-                          if exclusions else "plaintext_normalized")
+    outside_exclusions = (f"regexp_replace({without_unk}, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
+                          if exclusions else without_unk)
     try:
         # read by its name in the SQL below
         s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
@@ -90,7 +92,7 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
             -- chunks with a core term, exclusions included; exclusions masked by ' # '
             SELECT *, {outside_exclusions} AS text_outside_exclusions
             FROM normalized
-            WHERE regexp_matches(plaintext_normalized, '{keywords_regex}')
+            WHERE regexp_matches({without_unk}, '{keywords_regex}')
         )
         SELECT
             -- same id as public.keywords: sha256 of str(start in UTC) + channel_name
@@ -314,8 +316,9 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
     new = rows[["id"]].copy()
     for col in TEXT_COLUMNS:
         new[col] = rows[f"{col}_with_ads"].map(lambda t: remove_ads(t, ad_hashes) if isinstance(t, str) else t)
-    new["keywords_found"] = new["plaintext_normalized"].map(
-        lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex))
+    # without the <unk> tokens, as find_thematic_chunks_and_adjacent (remove_ads keeps them without any ad)
+    new["keywords_found"] = new["plaintext_normalized"].map(lambda t: utils.keywords_found(
+        t.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, ""), keywords_regex, exclusions_regex))
     new["is_ad"] = new["keywords_found"] == ""
 
     ### 4. Only the rows that changed are written (new ads, or is_ad NULL: not cleaned yet); to_update is read by

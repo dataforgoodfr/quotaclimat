@@ -214,14 +214,8 @@ def create_advertising_tables(db_connection):
                 ('pytest_ad_3', '2000-01-01', 10, '[]', 'AD', 'pending', NULL, NULL, 'Pytest Škoda'),
                 -- classified, then corrected by hand to another content type: left out of publicites
                 ('pytest_other', '2000-01-01', 15, '[]', 'OTHER', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
-                -- broadcast on franceinfotv: a sponsorship (ad_sponsorship_rules), left out of publicites
-                ('pytest_ad_franceinfo', '2000-01-01', 30, '[]', 'AD', 'subcat_done', 'PYTEST_AUTO', 'PYTEST_AUTO_EV', 'Pytest Škoda'),
-                -- sponsorship rules (ad_content_type), occurrences of 2000 (no program, no keyword)
-                ('pytest_ad_sponsor_night', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
-                ('pytest_ad_sponsor_winter', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
-                ('pytest_ad_sponsor_f24', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
-                ('pytest_ad_before_20h', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
-                ('pytest_ad_deleted_night', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits')
+                -- sponsorship rules (macros/sponsorship_slot.sql), occurrences of 2000 (no program, no keyword)
+                ('pytest_ad_sponsor', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits')
         """)
         cur.execute("""
             INSERT INTO advertising.ad_occurrence (id, deleted_at, occurrence_date, channel_name, ad_id) VALUES
@@ -236,26 +230,26 @@ def create_advertising_tables(db_connection):
                 ('pytest_occ_4', NULL, '2000-01-01 11:00:00', 'arte', 'pytest_ad_1'),
                 -- OTHER fragment: ignored by tunnels
                 ('pytest_occ_other', NULL, '2000-01-01 12:00:00', 'arte', 'pytest_other'),
-                -- 21:05 Paris (summer, UTC+2) on france2: a sponsorship, so is its broadcast on tf1
-                ('sponsor_pytest_sponsor_night_fr2', NULL, '2000-07-03 19:05:00', 'france2', 'pytest_ad_sponsor_night'),
-                ('sponsor_pytest_sponsor_night_tf1', NULL, '2000-07-03 12:00:00', 'tf1', 'pytest_ad_sponsor_night'),
+                -- 21:05 Paris (summer, UTC+2) on france2: a sponsorship, the same spot on tf1 stays an ad
+                ('sponsor_pytest_sponsor_night_fr2', NULL, '2000-07-03 19:05:00', 'france2', 'pytest_ad_sponsor'),
+                ('sponsor_pytest_sponsor_night_tf1', NULL, '2000-07-03 12:00:00', 'tf1', 'pytest_ad_sponsor'),
                 -- 20:30 Paris (winter, UTC+1) on fr3-idf, 19:30 UTC
-                ('sponsor_pytest_sponsor_winter', NULL, '2000-01-03 19:30:00', 'fr3-idf', 'pytest_ad_sponsor_winter'),
+                ('sponsor_pytest_sponsor_winter', NULL, '2000-01-03 19:30:00', 'fr3-idf', 'pytest_ad_sponsor'),
                 -- france24, midday
-                ('sponsor_pytest_sponsor_f24', NULL, '2000-01-03 12:00:00', 'france24', 'pytest_ad_sponsor_f24'),
+                ('sponsor_pytest_sponsor_f24', NULL, '2000-01-03 12:00:00', 'france24', 'pytest_ad_sponsor'),
                 -- 19:59:50 Paris (winter) on france2 and 21:00 on tf1: an ad
-                ('sponsor_pytest_before_20h', NULL, '2000-01-03 18:59:50', 'france2', 'pytest_ad_before_20h'),
-                ('sponsor_pytest_tf1_night', NULL, '2000-01-03 20:00:00', 'tf1', 'pytest_ad_before_20h'),
-                -- 21:00 Paris on france2 but deleted: does not make a sponsorship
-                ('sponsor_pytest_deleted_night', '2000-01-04', '2000-01-03 20:00:00', 'france2', 'pytest_ad_deleted_night'),
-                ('sponsor_pytest_deleted_night_tf1', NULL, '2000-01-03 13:00:00', 'tf1', 'pytest_ad_deleted_night')
+                ('sponsor_pytest_before_20h', NULL, '2000-01-03 18:59:50', 'france2', 'pytest_ad_sponsor'),
+                ('sponsor_pytest_tf1_night', NULL, '2000-01-03 20:00:00', 'tf1', 'pytest_ad_sponsor'),
+                -- 21:00 Paris on france2 but deleted: ignored
+                ('sponsor_pytest_deleted_night', '2000-01-04', '2000-01-03 20:00:00', 'france2', 'pytest_ad_sponsor'),
+                ('sponsor_pytest_deleted_night_tf1', NULL, '2000-01-03 13:00:00', 'tf1', 'pytest_ad_sponsor')
         """)
         # next to the validated misinformation of the labelstudio seeds (not prefixed pytest_,
         # to leave the other advertising tests as they are)
         cur.execute("""
             INSERT INTO advertising.ad_occurrence (id, deleted_at, occurrence_date, channel_name, ad_id) VALUES
                 -- 30 min after a 'Correct' misinformation (2025-04-05 13:08)
-                ('mesinfo_pytest_near', NULL, '2025-04-05 13:38:00', 'franceinfotv', 'pytest_ad_franceinfo'),
+                ('mesinfo_pytest_near', NULL, '2025-04-05 13:38:00', 'franceinfotv', 'pytest_ad_1'),
                 -- between two 'Correct' ones (2025-04-02 09:10 and 2025-04-06 07:10): the nearest
                 ('mesinfo_pytest_between', NULL, '2025-04-04 09:10:00', 'sud-radio', 'pytest_ad_1'),
                 -- annotated twice (2025-04-10 04:54): the first annotation only
@@ -263,9 +257,9 @@ def create_advertising_tables(db_connection):
                 -- only an 'Incorrect' one (2025-06-12 20:34)
                 ('mesinfo_pytest_incorrect', NULL, '2025-06-12 20:40:00', 'itele', 'pytest_ad_1'),
                 -- 15 days after the nearest 'Correct' one: out of the window
-                ('mesinfo_pytest_out_of_window', NULL, '2025-04-20 13:08:00', 'franceinfotv', 'pytest_ad_franceinfo'),
+                ('mesinfo_pytest_out_of_window', NULL, '2025-04-20 13:08:00', 'franceinfotv', 'pytest_ad_1'),
                 -- deleted: ignored
-                ('mesinfo_pytest_deleted', '2025-04-06', '2025-04-05 13:10:00', 'franceinfotv', 'pytest_ad_franceinfo')
+                ('mesinfo_pytest_deleted', '2025-04-06', '2025-04-05 13:10:00', 'franceinfotv', 'pytest_ad_1')
         """)
         # around the france2 programs of Monday 2025-04-07 (Paris time, UTC+2), 30 s tunnels
         cur.execute("""
@@ -1258,38 +1252,41 @@ def test_publicites(db_connection):
     assert rows == expected
 
 
-def test_ad_content_type(db_connection):
-    """An AD ad broadcast on franceinfotv, france24, or france2 / fr3-idf from 20:00 to 06:00 Paris time is a
-    sponsorship on every channel, left out of publicites."""
+def test_ad_occurrence_sponsorship(db_connection):
+    """An occurrence of an AD ad on franceinfotv, france24, or france2 / fr3-idf from 20:00 to 06:00 Paris time is a
+    sponsorship, left out of publicites. The same spot elsewhere stays an ad."""
     with db_connection.cursor() as cur:
         cur.execute("""
-            SELECT ad_id, fragment_type, content_type, is_corrected_sponsorship
-            FROM advertising.ad_content_type
-            WHERE ad_id LIKE 'pytest_%'
-            ORDER BY ad_id
+            SELECT occurrence_id
+            FROM advertising.ad_occurrence_sponsorship
+            WHERE occurrence_id LIKE 'sponsor_pytest_%' OR occurrence_id LIKE 'mesinfo_pytest_%'
+            ORDER BY occurrence_id
         """)
-        rows = cur.fetchall()
+        sponsorships = [r[0] for r in cur.fetchall()]
         cur.execute("""
             SELECT occurrence_id
             FROM analytics.publicites
-            WHERE occurrence_id LIKE 'sponsor_pytest_%'
+            WHERE occurrence_id LIKE 'sponsor_pytest_%' OR occurrence_id LIKE 'mesinfo_pytest_%'
             ORDER BY occurrence_id
         """)
         occurrences = [r[0] for r in cur.fetchall()]
-    assert rows == [
-        ("pytest_ad_1", "AD", "AD", False),
-        ("pytest_ad_2", "AD", "AD", False),
-        ("pytest_ad_3", "AD", "AD", False),
-        ("pytest_ad_before_20h", "AD", "AD", False),
-        ("pytest_ad_deleted_night", "AD", "AD", False),
-        ("pytest_ad_franceinfo", "AD", "SPONSORSHIP", True),
-        ("pytest_ad_sponsor_f24", "AD", "SPONSORSHIP", True),
-        ("pytest_ad_sponsor_night", "AD", "SPONSORSHIP", True),
-        ("pytest_ad_sponsor_winter", "AD", "SPONSORSHIP", True),
-        ("pytest_other", "OTHER", "OTHER", False),
+    assert sponsorships == [
+        # franceinfotv, any hour (the deleted one left out)
+        "mesinfo_pytest_near",
+        "mesinfo_pytest_out_of_window",
+        "sponsor_pytest_sponsor_f24",
+        "sponsor_pytest_sponsor_night_fr2",
+        "sponsor_pytest_sponsor_winter",
     ]
-    # the tf1 broadcast of a sponsorship is left out too
-    assert occurrences == ["sponsor_pytest_before_20h", "sponsor_pytest_deleted_night_tf1", "sponsor_pytest_tf1_night"]
+    assert occurrences == [
+        "mesinfo_pytest_between",
+        "mesinfo_pytest_incorrect",
+        "mesinfo_pytest_two_versions",
+        "sponsor_pytest_before_20h",
+        "sponsor_pytest_deleted_night_tf1",
+        "sponsor_pytest_sponsor_night_tf1",
+        "sponsor_pytest_tf1_night",
+    ]
 
 
 def test_publicites_mesinfo(db_connection):

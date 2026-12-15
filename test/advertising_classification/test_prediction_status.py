@@ -25,8 +25,6 @@ CLASSIFICATION_DIR = ADVERTISING_DIR / "s03_classification"
 DICTIONARY_MODULE = ADVERTISING_DIR / "tools" / "brand_dictionary.py"
 DBT_PROJECT = Path("my_dbt_project/dbt_project.yml")
 PUBLICITES_MODEL = Path("my_dbt_project/models/analytics/publicites.sql")
-# content type of each ad, corrected for the sponsorships labelled AD, read by publicites
-AD_CONTENT_TYPE_MODEL = Path("my_dbt_project/models/advertising/ad_content_type.sql")
 
 
 def _strings(node: ast.AST) -> list[str]:
@@ -184,9 +182,7 @@ def test_dbt_var_is_the_python_list():
 def test_publicites_uses_the_dbt_list():
     sql = PUBLICITES_MODEL.read_text()
     assert "prediction_status IN ({{ final_prediction_statuses() }})" in sql
-    # the AD content type of the code, through the corrected content type of ad_content_type
-    assert f"ct.content_type = '{AD_CONTENT_TYPE}'" in sql
-    assert f"a.fragment_type = '{AD_CONTENT_TYPE}'" in AD_CONTENT_TYPE_MODEL.read_text()
+    assert f"a.fragment_type = '{AD_CONTENT_TYPE}'" in sql
     for status in FINAL_PREDICTION_STATUSES:
         assert f"'{status}'" not in sql, (
             f"{status} written in publicites.sql instead of the macro"

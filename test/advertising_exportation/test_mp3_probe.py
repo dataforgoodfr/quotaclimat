@@ -3,10 +3,10 @@ CAVS video, and ffmpeg, guessing the format, takes it for a video without audio.
 copied into Matroska before the concatenation (bucket_mediatree._merge_audio_parts)."""
 
 import asyncio
-import hashlib
 import subprocess
 from datetime import timedelta
 
+import numpy as np
 import pytest
 
 from quotaclimat.data_ingestion.advertising.tools.mediatree import bucket_mediatree
@@ -24,12 +24,23 @@ def _noise_mp3(path, seed, duration_sec=10):
     return str(path)
 
 
-def _pcm_md5(path):
+# One mp3 frame at 48 kHz: the precision of a cut without re-encoding
+FRAME_SAMPLES = 1152
+
+
+def _pcm(path):
     out = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-f", "s16le", "-"],
         check=True, capture_output=True,
     )  # fmt: skip
-    return hashlib.md5(out.stdout).hexdigest()
+    return np.frombuffer(out.stdout, dtype="<i2").astype(np.float64)
+
+
+def _lag(reference, other):
+    """Shift, in samples, of `other` against `reference` (noise: one clear peak)."""
+    n = min(len(reference), len(other))
+    correlation = np.correlate(reference[:n], other[:n], "full")
+    return int(correlation.argmax()) - (n - 1)
 
 
 def _duration(path):
@@ -94,11 +105,15 @@ def test_parts_not_read_as_mp3_are_remuxed(parts, tmp_path, monkeypatch, nb_part
 
     assert sorted(remuxed) == sorted(part_paths)
     assert _duration(output) == pytest.approx(4, abs=0.1)
-    # the same audio as the usual path (parts read as mp3)
+    # the same audio as the usual path (parts read as mp3), to the frame: the same start, and the
+    # same length
     monkeypatch.undo()
     expected = str(tmp_path / "expected.mp3")
     _merge(part_paths, expected, 8 if nb_parts == 2 else 2, 4)
-    assert _pcm_md5(output) == _pcm_md5(expected)
+    reference, merged = _pcm(expected), _pcm(output)
+    lag, length_gap = _lag(reference, merged), len(merged) - len(reference)
+    assert abs(lag) <= FRAME_SAMPLES, f"lag {lag} samples"
+    assert abs(length_gap) <= FRAME_SAMPLES, f"length gap {length_gap} samples"
     # the Matroska copies are deleted
     assert not list(tmp_path.glob("remux_*"))
 

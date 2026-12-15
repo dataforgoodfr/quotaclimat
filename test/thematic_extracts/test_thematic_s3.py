@@ -5,7 +5,6 @@ import pandas as pd
 import pytest
 
 import quotaclimat.data_processing.thematic_extracts.thematic_s3_utils as s3_utils
-import quotaclimat.data_processing.thematic_extracts.thematic_utils as utils
 
 PARIS = "Europe/Paris"
 DB, SCHEMA, TABLE = "barometre", "thematic_extracts", "black_friday_s3_fr"
@@ -13,10 +12,10 @@ D1 = date(2025, 3, 10)
 T0 = pd.Timestamp("2025-03-10 10:00", tz=PARIS)
 STEP = timedelta(minutes=2)
 KEYWORDS = ["black friday"]
-# an ad: the term far enough from its start (AD_BEFORE_CONTEXT) and its end for the whole context to stay inside it
+# an ad longer than a context (AD_CONTEXT_LENGTH), its term inside its first context
 AD = ("offre exceptionnelle chez magasin dupont pour le black friday avec des remises incroyables sur tous les "
       "produits de la maison")
-AD_CYBER = AD.replace("black friday", "cyber monday")
+FIRST_CONTEXT = AD[:s3_utils.AD_CONTEXT_LENGTH].strip()
 
 
 def _chunks(texts, channel="tf1", start=T0):
@@ -25,8 +24,13 @@ def _chunks(texts, channel="tf1", start=T0):
                          for i, text in enumerate(texts)])
 
 
-def _contexts(chunks, keywords=KEYWORDS, first_day=D1):
-    return s3_utils.find_ad_contexts(chunks, first_day, keywords)["context"].tolist()
+def _ads(chunks, first_day=D1):
+    return s3_utils.find_ad_hashes(chunks, first_day)
+
+
+def _programme(i):
+    """Programme text different in each chunk."""
+    return f"journal numero {i} et la meteo du jour {i} avec le reportage {i}"
 
 
 # ───────────────────────── reading S3: exclusions and neighbours ─────────────────────────
@@ -117,73 +121,68 @@ def test_read_s3_neighbours(read_s3):
     assert s3_utils.utils.normalize_text("Cessez-le-feu, avant") not in chunks.index
 
 
-# ───────────────────────── keyword_contexts ─────────────────────────
-def test_keyword_contexts_window_and_short_words():
-    """The context starts AD_BEFORE_CONTEXT characters before the term, is AD_CONTEXT_LENGTH long at most, loses the
-    1-2 letter words at its boundaries and the <unk>; a context too short is None."""
-    regex = utils.terms_to_regex(KEYWORDS)
-    [(term, context)] = s3_utils.keyword_contexts(AD, regex)
-    assert term == "black friday"
-    assert context in AD and "black friday" in context
-    assert len(context) <= s3_utils.AD_CONTEXT_LENGTH
-    assert AD.index(context) == AD.index("black friday") - s3_utils.AD_BEFORE_CONTEXT
-
-    # the window starts on "de ": removed
-    text = "de " + "y" * (s3_utils.AD_BEFORE_CONTEXT - 3) + " black friday " + "z" * 60
-    [(_, context)] = s3_utils.keyword_contexts(text, regex)
-    assert context.startswith("y")
-    # <unk> removed before the context is taken
-    [(_, with_unk)] = s3_utils.keyword_contexts(AD.replace("pour le", "pour <unk> le"), regex)
-    assert "<unk>" not in with_unk
-    # too short: None
-    assert s3_utils.keyword_contexts("black friday", regex) == [("black friday", None)]
+# ───────────────────────── word_contexts ─────────────────────────
+def test_word_contexts():
+    """One context per word: the AD_CONTEXT_LENGTH characters from its first letter, with its position and its
+    hash; the contexts shorter than AD_MIN_LENGTH_CONTEXT, at the end of the text, are ignored."""
+    contexts = s3_utils.word_contexts(AD)
+    start, end, h = contexts[0]
+    assert (start, end, h) == (0, len(FIRST_CONTEXT), s3_utils.context_hash(FIRST_CONTEXT))
+    assert AD[contexts[1][0]:].startswith("exceptionnelle")
+    # the last contexts kept are the last ones long enough
+    assert all(end - start >= s3_utils.AD_MIN_LENGTH_CONTEXT for start, end, _ in contexts)
+    assert len(contexts) < len(AD.split())
 
 
-# ───────────────────────── find_ad_contexts ─────────────────────────
-def test_find_ad_contexts_threshold():
-    """A context said in AD_MIN_REPETITION distinct chunks is an ad, not in one chunk less."""
+# ───────────────────────── find_ad_hashes ─────────────────────────
+def test_find_ad_hashes_threshold():
+    """A context said in AD_MIN_REPETITION distinct chunks is an ad, not in one chunk less; the programme text,
+    different in each chunk, is not."""
     n = s3_utils.AD_MIN_REPETITION
-    assert len(_contexts(_chunks([AD] * n))) == 1
-    assert _contexts(_chunks([AD] * (n - 1))) == []
+    ads = _ads(_chunks([f"{_programme(i)} {AD}" for i in range(n)]))
+    # every context starting in the ad, none starting in the programme (each one says its number)
+    assert ads == {h for _, _, h in s3_utils.word_contexts(AD)}
+    assert _ads(_chunks([AD] * (n - 1))) == set()
 
 
-def test_find_ad_contexts_counts_distinct_chunks():
+def test_find_ad_hashes_all_channels_and_unk():
+    """The chunks of every channel are counted together, and the contexts are taken without <unk>."""
+    n = s3_utils.AD_MIN_REPETITION
+    chunks = pd.concat([_chunks([AD] * (n - 1)),
+                        _chunks([AD.replace("pour le", "pour <unk> le")], channel="m6")])
+    assert s3_utils.context_hash(FIRST_CONTEXT) in _ads(chunks)
+
+
+def test_find_ad_hashes_counts_distinct_chunks():
     """The same context repeated many times in one chunk is not an ad."""
-    assert _contexts(_chunks([" ".join([AD] * s3_utils.AD_MIN_REPETITION)])) == []
+    assert _ads(_chunks([" ".join([AD] * s3_utils.AD_MIN_REPETITION)])) == set()
 
 
-def test_find_ad_contexts_top_per_channel(monkeypatch):
-    """A term in the top of one channel only is searched on every channel: the ad of tf1 is found through m6."""
-    monkeypatch.setattr(s3_utils, "AD_TOP_KEYWORDS", 1)
-    keywords = ["black friday", "cyber monday"]
-    # tf1: the ad says "cyber monday", the programme says "black friday" more (top 1 of tf1), never the same way
-    tf1 = _chunks([f"{AD_CYBER} emission {i} sur le black friday {i} encore black friday {i} et black friday {i}"
-                   for i in range(s3_utils.AD_MIN_REPETITION)])
-    # m6: "cyber monday" once, its top 1
-    m6 = _chunks(["reportage de la chaine sur le cyber monday et ses consequences"], channel="m6")
-    found = _contexts(pd.concat([tf1, m6]), keywords)
-    assert found and all("cyber monday" in c for c in found)
-    # without m6, "cyber monday" is in no top: no ad
-    assert _contexts(tf1, keywords) == []
-
-
-def test_find_ad_contexts_blocks_of_7_days():
-    """Repetitions are counted per block of AD_WINDOW_DAYS days: one less than the threshold in two blocks is no
-    ad."""
+def test_find_ad_hashes_weeks_of_7_days():
+    """Repetitions are counted per week (week_nb) of AD_WINDOW_DAYS days: one less than the threshold in two weeks
+    is no ad."""
     n = s3_utils.AD_MIN_REPETITION - 1
     chunks = pd.concat([_chunks([AD] * n),
                         _chunks([AD] * n, start=T0 + timedelta(days=s3_utils.AD_WINDOW_DAYS))])
-    assert _contexts(chunks) == []
+    assert _ads(chunks) == set()
 
 
 # ───────────────────────── remove_ads ─────────────────────────
 def test_remove_ads_unchanged_without_ad():
     text = "le journal <unk> parle du black friday"
-    assert s3_utils.remove_ads(text, ["offre exceptionnelle"]) == text
+    assert s3_utils.remove_ads(text, {s3_utils.context_hash(FIRST_CONTEXT)}) == text
 
 
-def test_remove_ads_removes_context_and_unk():
-    assert s3_utils.remove_ads("intro <unk> offre exceptionnelle fin", ["offre exceptionnelle"]) == "intro  fin"
+def test_remove_ads_left_to_right_and_unk():
+    """The first context that is an ad is removed whole, with the <unk> of the text; the words it covers are not
+    read again, and the rest of the ad stays unless its own context is an ad too."""
+    first = {s3_utils.context_hash(FIRST_CONTEXT)}
+    rest = AD[len(FIRST_CONTEXT):]
+    assert s3_utils.remove_ads(f"intro <unk> {AD}", first) == f"intro {rest}"
+    # every context of the ad is an ad: the rest is removed too, from the next word (the end of the word cut by the
+    # first context stays)
+    all_contexts = {h for _, _, h in s3_utils.word_contexts(AD)}
+    assert s3_utils.remove_ads(f"intro {AD}", all_contexts) == f"intro {rest[:rest.index(' ') + 1]}"
 
 
 # ───────────────────────── remove_ads_in_table ─────────────────────────

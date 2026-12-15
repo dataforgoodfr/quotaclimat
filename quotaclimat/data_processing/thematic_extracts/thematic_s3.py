@@ -10,9 +10,9 @@
 ### their start in start_prev / start_next.
 ### id: same hash as public.keywords.id (sha256 of the UTC start and the channel name).
 ### Ads: the S3 transcripts keep the ads. At the end of each run, they are removed from plaintext_normalized of
-### every period, with a home version of the stop words of the barometre (top 5 terms of each channel in each
-### block of 7 days, a context of these terms said in at least 15 chunks of the block, on the period plus one week
-### before and after), and the chunks without any term left are deleted (see "ADS" in thematic_s3_utils.py).
+### every period, with a home version of the stop words of the barometre (a context of 79 characters from every
+### word, said in at least 15 chunks of a week of 7 days, on the period plus one week before and after), and the
+### chunks without any term left are deleted (see "ADS" in thematic_s3_utils.py).
 ### The margins are read and ingested as the periods (s3_utils.find_thematic_chunks_and_adjacent, neighbours
 ### included), then deleted once the ads are removed (s3_utils.remove_ads_in_table), except their chunks inside a
 ### period of the yaml.
@@ -205,37 +205,15 @@ def run() -> None:
             day_to_ingest_df = day_to_ingest_df.assign(country=COUNTRY_CONF["country"], period=period["id"])
 
             counter_to_ingest += len(day_to_ingest_df)
-            n_expected_day = day_to_ingest_df["id"].nunique()
 
             if DRY_RUN:
                 continue
 
-            # 2. Ingesting into destination table
-            _con.begin()
-            try:
-                _con.execute(f"""
-                    INSERT INTO {POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table} BY NAME
-                    SELECT *, now() AS created_at
-                    FROM day_to_ingest_df
-                    ON CONFLICT (id) DO NOTHING
-                """)
-                n_in_table = _con.execute(f"""
-                    SELECT count(*) FROM {POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table}
-                    WHERE start >= TIMESTAMP '{day}' AT TIME ZONE 'Europe/Paris'
-                        AND start <  TIMESTAMP '{day + timedelta(days=1)}' AT TIME ZONE 'Europe/Paris'
-                        AND id IN (SELECT id FROM day_to_ingest_df)
-                """).fetchone()[0]
-                if n_in_table != n_expected_day:
-                    raise RuntimeError(
-                        f"{day}: {n_in_table} chunks found in the table after ingestion, "
-                        f"{n_expected_day} expected"
-                    )
-                _con.commit()
-                logging.info(f"[{destination_table}] {day}: {n_in_table} chunks ingested.")
-                ingested += len(day_to_ingest_df)
-            except Exception:
-                _con.rollback()
-                raise
+            # 2. Ingesting into destination table (one transaction, rolled back on failure)
+            n_in_table = s3_utils.ingest_day(_con, day_to_ingest_df, day,
+                                             f"{POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table}")
+            logging.info(f"[{destination_table}] {day}: {n_in_table} chunks ingested.")
+            ingested += len(day_to_ingest_df)
 
         except Exception:
             logging.exception(f"[{destination_table}] {day}: failed")

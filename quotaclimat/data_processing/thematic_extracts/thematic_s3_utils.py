@@ -1,10 +1,12 @@
 ### Functions only used by thematic_s3.py (the ones shared with thematic_keywords.py are in thematic_utils.py)
 
+import hashlib
 import logging
 import re
 from datetime import date, timedelta
 
 import duckdb
+import numpy as np
 import pandas as pd
 
 import quotaclimat.data_processing.thematic_extracts.thematic_utils as utils
@@ -109,95 +111,114 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
     return chunks, n_excluded
 
 
+def ingest_day(con: duckdb.DuckDBPyConnection, day_to_ingest_df: pd.DataFrame, day: date, table: str) -> int:
+    """Inserts the chunks of a day in the table (rows already present ignored), in one transaction, rolled back if
+    a statement fails or if the table does not hold every chunk of the day after the insertion.
+    Returns the number of chunks of the day in the table."""
+    n_expected = day_to_ingest_df["id"].nunique()
+    # day_to_ingest_df is read by DuckDB from the local DataFrame of the same name
+    con.begin()
+    try:
+        con.execute(f"""
+            INSERT INTO {table} BY NAME
+            SELECT *, now() AS created_at
+            FROM day_to_ingest_df
+            ON CONFLICT (id) DO NOTHING
+        """)
+        n_in_table = con.execute(f"""
+            SELECT count(*) FROM {table}
+            WHERE start >= TIMESTAMP '{day}' AT TIME ZONE 'Europe/Paris'
+                AND start <  TIMESTAMP '{day + timedelta(days=1)}' AT TIME ZONE 'Europe/Paris'
+                AND id IN (SELECT id FROM day_to_ingest_df)
+        """).fetchone()[0]
+        if n_in_table != n_expected:
+            raise RuntimeError(f"{day}: {n_in_table} chunks found in the table after ingestion, {n_expected} expected")
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    return n_in_table
+
+
 ### ADS ###
 # The S3 transcripts keep the ads. Home version of the stop words of the barometre (stop_word/main.py, no code
-# reused), with its thresholds, on the period of the yaml plus AD_MARGIN_DAYS before and
-# after it (a short period gives too few repetitions), by blocks of 7 days from the start of this window:
-# 1. the AD_TOP_KEYWORDS terms said the most in the block by each channel, as the barometre;
-# 2. the context of each occurrence of these terms, on every channel (from 35 characters before the term, cut to
-#    79 characters, as SUBSTRING(context, 0, 80)), taken on the normalized plaintext of every distinct chunk of the
-#    block: the thematic chunks of the period and of its margins, and their neighbours (a neighbour that is a
-#    thematic chunk is counted once);
-# 3. a context said in at least AD_MIN_REPETITION chunks of a block (15, as the barometre) is an ad in the whole
-#    period (the barometre removes a stop word only from the days imported after it is found: no ad of the last
-#    week would be removed);
-# 4. as the barometre, the ad contexts are removed from plaintext_normalized and from the neighbours,
-#    keywords_found is recomputed and a chunk without any term left outside the exclusions is deleted.
+# reused), with its context of 79 characters (SUBSTRING(context, 0, 80)) and its thresholds, but with a context
+# starting at every word instead of around its top terms only, on the period of the yaml plus AD_MARGIN_DAYS before
+# and after it (a short period gives too few repetitions), week by week (week_nb: number of the week of 7 days from
+# the start of this window, 0 for the first one):
+# 1. the context of each word: the AD_CONTEXT_LENGTH characters from its first letter (ignored when shorter than
+#    AD_MIN_LENGTH_CONTEXT, at the end of the text), taken on the normalized plaintext without <unk> of every
+#    distinct chunk of the week: the thematic chunks of the period and of its margins, and their neighbours (a
+#    neighbour that is a thematic chunk is counted once). Each context is kept as a 64-bit hash, not as text: a
+#    week of every chunk would take gigabytes of text (one context per word, each character in about 14 of them);
+# 2. a context said in at least AD_MIN_REPETITION chunks of a week, on all channels together (15, as the
+#    barometre), is an ad in the whole period (the barometre removes a stop word only from the days imported after
+#    it is found: no ad of the last week would be removed);
+# 3. the ads are removed from plaintext_normalized and from the neighbours, reading the words from left to right:
+#    the first word whose context is an ad has this context removed and the reading goes on after it, so a context
+#    is removed whole or not at all, as a stop word; the rest of a long ad is removed only if one of its own
+#    contexts is an ad too. keywords_found is recomputed and a chunk without any term left outside the exclusions
+#    is deleted, as the barometre.
 # The margins are read and ingested as the periods (find_thematic_chunks_and_adjacent, neighbours included), used
 # to find the ads, then deleted, except the chunks inside a period of the yaml; a margin day missing in S3 is
 # logged and skipped.
 # Nothing is written to the stop_word table of the barometre.
-AD_TOP_KEYWORDS = 5
-AD_BEFORE_CONTEXT = 35
-AD_AFTER_CONTEXT = 140
 AD_CONTEXT_LENGTH = 79
 AD_MIN_LENGTH_CONTEXT = 20
 AD_MIN_REPETITION = 15
 AD_WINDOW_DAYS = 7
 AD_MARGIN_DAYS = 7
-AD_BOUNDARY_SHORT_WORDS = re.compile(r"^\w{1,2}\s+|\s+\w{1,2}\s*$")
+WORD_START = re.compile(r"\b\w")  # first letter of every word
 # as detect_keywords.MEDIATREE_TRANSCRIPTION_PROBLEM (not imported: it loads spacy and modin)
 MEDIATREE_TRANSCRIPTION_PROBLEM = "<unk> "
 
 
-def keyword_contexts(text_normalized: str, keywords_regex: str) -> list[tuple[str, str | None]]:
-    """(term found, its context) for each occurrence of a term. The context is None when it is too short
-    (too generic to be an ad)."""
-    text = text_normalized.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, "")
+def context_hash(context: str) -> int:
+    """64-bit hash of a context: the same text always gives the same number (also from one run to another)."""
+    return int.from_bytes(hashlib.blake2b(context.encode(), digest_size=8).digest(), "little", signed=True)
+
+
+def word_contexts(text: str) -> list[tuple[int, int, int]]:
+    """(start, end, hash) of the context of each word of a text without <unk>: the AD_CONTEXT_LENGTH characters
+    from its first letter, ignored when shorter than AD_MIN_LENGTH_CONTEXT (end of the text)."""
     contexts = []
-    for match in re.finditer(keywords_regex, text):
-        keyword = match.group(0)
-        start = max(match.start() - AD_BEFORE_CONTEXT, 0)
-        window = text[start:start + AD_AFTER_CONTEXT + len(keyword)]
-        context = AD_BOUNDARY_SHORT_WORDS.sub("", window).strip()[:AD_CONTEXT_LENGTH]
-        contexts.append((keyword, context.strip() if len(context) > len(keyword) + AD_MIN_LENGTH_CONTEXT else None))
+    for match in WORD_START.finditer(text):
+        context = text[match.start():match.start() + AD_CONTEXT_LENGTH].strip()
+        if len(context) >= AD_MIN_LENGTH_CONTEXT:
+            contexts.append((match.start(), match.start() + len(context), context_hash(context)))
     return contexts
 
 
-def find_ad_contexts(chunks: pd.DataFrame, first_day: date,
-                     keywords: list[str]) -> pd.DataFrame:
-    """chunks: start (Paris time), plaintext_normalized, one row per distinct chunk. See ADS.
-    Returns the ad contexts (week, context, n_chunks)."""
-    chunks = chunks.reset_index(drop=True)
-    chunks = chunks.assign(week=chunks["start"].map(lambda s: (s.date() - first_day).days // AD_WINDOW_DAYS))
-    # 1. top terms of each channel in each block
-    keywords_regex = utils.terms_to_regex(keywords)
-    occurrences = pd.DataFrame(
-        [(row.week, row.channel_name, keyword) for row in chunks.itertuples()
-         for keyword in re.findall(keywords_regex, row.plaintext_normalized)],
-        columns=["week", "channel_name", "keyword"],
-    )
-    top_keywords = (occurrences.groupby(["week", "channel_name", "keyword"]).size().rename("n_occurrences")
-                    .reset_index()
-                    .sort_values(["week", "channel_name", "n_occurrences", "keyword"],
-                                 ascending=[True, True, False, True])
-                    .groupby(["week", "channel_name"]).head(AD_TOP_KEYWORDS))
-    # 2. contexts of the top terms of every channel of each block, in every chunk of the block (all channels, as
-    # the barometre: an ad found through one channel is counted on all of them)
-    top_regex = {week: utils.terms_to_regex(sorted(set(terms)))
-                 for week, terms in top_keywords.groupby("week")["keyword"]}
-    contexts = pd.DataFrame(
-        [(row.week, row.Index, context) for row in chunks.itertuples() if row.week in top_regex
-         for _, context in keyword_contexts(row.plaintext_normalized, top_regex[row.week])],
-        columns=["week", "chunk", "context"],
-    )
-    # 3. contexts said in at least AD_MIN_REPETITION chunks of the block
-    counts = (contexts.dropna(subset=["context"])
-              .groupby(["week", "context"])["chunk"].nunique().rename("n_chunks").reset_index())
-    ad_contexts = (counts[counts["n_chunks"] >= AD_MIN_REPETITION]
-                   .sort_values(["week", "n_chunks"], ascending=[True, False]).reset_index(drop=True))
-    return ad_contexts
+def find_ad_hashes(chunks: pd.DataFrame, first_day: date) -> set[int]:
+    """chunks: start (Paris time), plaintext_normalized, one row per distinct chunk.
+    Returns the hashes of the contexts said in at least AD_MIN_REPETITION chunks of a week."""
+    week_nb = chunks["start"].map(lambda s: (s.date() - first_day).days // AD_WINDOW_DAYS)
+    ad_hashes = set()
+    for _, texts in chunks["plaintext_normalized"].groupby(week_nb):
+        # each chunk adds each of its contexts once: the number of copies of a hash is its number of chunks
+        hashes = np.fromiter(
+            (h for text in texts
+             for h in {h for _, _, h in word_contexts(text.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, ""))}),
+            dtype=np.int64)
+        values, n_chunks = np.unique(hashes, return_counts=True)
+        ad_hashes.update(values[n_chunks >= AD_MIN_REPETITION].tolist())
+        # freed before the next week: only the hashes of the ads are kept
+        del hashes, values, n_chunks
+    return ad_hashes
 
 
-def remove_ads(text_normalized: str, ad_contexts: list[str]) -> str:
-    """Removes every ad context from the text. The text is returned unchanged without any ad, otherwise
-    without its <unk> tokens too (the contexts are taken without them)."""
+def remove_ads(text_normalized: str, ad_hashes: set[int]) -> str:
+    """Removes the ads from the text, reading its words from left to right (see ADS, 3.). The text is returned
+    unchanged without any ad, otherwise without its <unk> tokens too (the contexts are taken without them)."""
     text = text_normalized.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, "")
-    if not any(context in text for context in ad_contexts):
+    kept, end_of_removed = [], 0
+    for start, end, h in word_contexts(text):
+        if start >= end_of_removed and h in ad_hashes:
+            kept.append(text[end_of_removed:start])
+            end_of_removed = end
+    if not kept:
         return text_normalized
-    for context in ad_contexts:
-        text = text.replace(context, "")
-    return text
+    return "".join(kept) + text[end_of_removed:]
 
 
 def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema: str, destination_table: str,
@@ -215,7 +236,7 @@ def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema
     for period in periods:
         ### 1. Chunks of the period and its margins (by their start: a margin day inside another period
         # keeps the id of that period), with their neighbours
-        # first_day: start of the first block of 7 days
+        # first_day: start of the first week (week_nb 0)
         first_day = period["start"] - timedelta(days=AD_MARGIN_DAYS)
         last_day = period["end"] + timedelta(days=AD_MARGIN_DAYS)  # excluded
         chunks = con.execute(f"""
@@ -229,25 +250,25 @@ def remove_ads_in_table(con: duckdb.DuckDBPyConnection, postgres_db: str, schema
             continue
         n_days = (period["end"] - period["start"]).days
         if n_days % AD_WINDOW_DAYS:
-            logging.warning(f"[ADS] Period {period['id']}: {n_days} days, its last block is shorter than "
+            logging.warning(f"[ADS] Period {period['id']}: {n_days} days, its last week is shorter than "
                             f"{AD_WINDOW_DAYS} days and reaches {AD_MIN_REPETITION} repetitions less easily")
 
-        ### 2. Ad contexts found on every distinct chunk once: the thematic chunks (margins included) and their
+        ### 2. Ads found on every distinct chunk once: the thematic chunks (margins included) and their
         # neighbours (a neighbour can itself be a thematic chunk), all as (channel_name, start, text)
         distinct_chunks = pd.concat([
             chunks[columns],
             chunks[["channel_name", "start_prev", "plaintext_normalized_prev"]].set_axis(columns, axis=1),
             chunks[["channel_name", "start_next", "plaintext_normalized_next"]].set_axis(columns, axis=1),
         ]).dropna(subset=["plaintext_normalized"]).drop_duplicates(subset=["channel_name", "start"])
-        ad_contexts = find_ad_contexts(distinct_chunks, first_day, keywords)
+        # a context that is an ad in one week is removed from the whole period
+        ad_hashes = find_ad_hashes(distinct_chunks, first_day)
+        logging.info(f"[ADS] Period {period['id']}: {len(ad_hashes)} ad contexts")
 
         ### 3. Texts of the table without the ads
-        # a context that is an ad in one block is removed from the whole period
-        contexts = ad_contexts["context"].unique().tolist()
         # the chunk and its neighbours without the ads (a missing neighbour stays None)
         cleaned = chunks[["id"] + text_columns].copy()
         for col in text_columns:
-            cleaned[col] = cleaned[col].map(lambda t: remove_ads(t, contexts) if isinstance(t, str) else t)
+            cleaned[col] = cleaned[col].map(lambda t: remove_ads(t, ad_hashes) if isinstance(t, str) else t)
         # only the rows where an ad was removed from the chunk or one of its neighbours, are written
         changed = (cleaned[text_columns].fillna("") != chunks[text_columns].fillna("")).any(axis=1)
         # keywords_found recomputed on the chunk without its ads (the neighbours do not count)

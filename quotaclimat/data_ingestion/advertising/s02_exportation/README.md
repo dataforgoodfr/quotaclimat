@@ -79,8 +79,9 @@ data, bytes that look like a CAVS video (`00 00 01 B0 ...`): ffmpeg then takes i
 without audio and the cut fails with "Output file #0 does not contain any stream" (tf1, 2026-11-04 19:40
 UTC). The detection reads the audio with `soundfile` and does not see it. Before a cut, every part is
 probed (`_probed_as_mp3` in `tools/mediatree/bucket_mediatree.py`); when one is not read as mp3, every
-part of the cut is copied into Matroska with `-f mp3` (no re-encoding) before the concatenation, which
-gives the same audio. The other cuts are unchanged.
+part of the cut is copied into Matroska with `-f mp3` (no re-encoding) before the concatenation: the
+audio has the start and the length of the usual cut to one mp3 frame (24 ms). The other cuts are
+unchanged.
 
 The `no_data` ads whose media are now in the bucket get `fragment_type = 'advertising'` with the same
 group commit (before, only at the end of a run, so never when the run timed out).

@@ -476,8 +476,9 @@ async def _merge_audio_parts(
     When a part is not read as mp3 (see `_probed_as_mp3`), every part is first copied into
     Matroska (`_remux_mp3_to_mka`, no re-encoding), its inpoint skipped by that copy: all of them,
     since parts in different containers break the timestamps of the concatenation. Measured on
-    noise, the result is the same audio as the mp3 path with the usual inpoint (encoder delay), and
-    one frame (24 ms) off after the join with a longer one. The other merges are unchanged.
+    noise, the result has the start and the length of the mp3 path to one frame (24 ms): the same
+    audio with ffmpeg 6.1 and the usual inpoint (encoder delay), not bit for bit with ffmpeg 5.1
+    (the images). The other merges are unchanged.
     """
     overlaps = await asyncio.gather(
         *(

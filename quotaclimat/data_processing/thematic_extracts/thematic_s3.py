@@ -153,13 +153,6 @@ def run() -> None:
     ### starts over
     table = f"{POSTGRES_DB}.{utils.DESTINATION_SCHEMA}.{destination_table}"
     table_exists = utils.destination_table_exists(_con, destination_table, POSTGRES_DB, utils.DESTINATION_SCHEMA)
-    if table_exists:
-        # a table created before the texts with ads were kept: is_ad and *_with_ads are missing
-        try:
-            _con.execute(f"SELECT is_ad, plaintext_normalized_with_ads FROM {table} LIMIT 0")
-        except duckdb.Error as e:
-            raise ValueError(f"[RUN] {destination_table} has no is_ad or *_with_ads columns: drop it by hand, "
-                             f"then rerun with MODE=new") from e
     if MODE == "new":
         if table_exists:
             raise ValueError(f"[RUN] {destination_table} already exists: rerun with MODE=resume or MODE=reset")
@@ -196,6 +189,8 @@ def run() -> None:
         ingested_days = s3_utils.days_in_table(_con, table)
         days_to_read = {day: p for day, p in days_to_read.items() if day not in ingested_days}
         logging.info(f"[RUN] Resume: {len(ingested_days)} days already in the table, {len(days_to_read)} to read")
+        if not days_to_read:
+            logging.info("[RUN] Resume: no day to read, every day of the periods is already in the table")
 
     ### For each day, by date:
     ### 1. reading every channel of the country in S3, keeping the chunks with a keyword outside exclusions,
@@ -254,7 +249,10 @@ def run() -> None:
     ### cleaned whole or not at all) (nothing in the table with DRY_RUN)
     if not DRY_RUN:
         logging.info("[ADS] ############### STARTING REMOVING ADS ################")
-        for period in s3_utils.periods_with_new_chunks(_con, table, periods):
+        periods_to_recompute = s3_utils.periods_with_new_chunks(_con, table, periods)
+        if not periods_to_recompute:
+            logging.info("[ADS] No period with new chunks (is_ad NULL): no ad to remove, no row to update")
+        for period in periods_to_recompute:
             margin_chunks = s3_utils.read_margin_chunks(_con, period, COUNTRY_CONF, S3_BUCKET_NAME, kw_list,
                                                         exclusions, channel_titles)
             s3_utils.remove_ads_in_period(_con, table, period, margin_chunks, kw_list, exclusions)

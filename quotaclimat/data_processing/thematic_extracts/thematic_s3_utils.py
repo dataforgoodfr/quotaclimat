@@ -263,6 +263,8 @@ def read_margin_chunks(con: duckdb.DuckDBPyConnection, period: dict, country_con
     only kept in memory (CHUNK_COLUMNS) to find the ads; a margin day missing in S3 is skipped."""
     margin = timedelta(days=AD_MARGIN_DAYS)
     days = [d + timedelta(days=i) for d in (period["start"] - margin, period["end"]) for i in range(AD_MARGIN_DAYS)]
+    logging.info(f"[ADS] Period {period['id']}: reading its margins in S3 ({days[0]} to {days[AD_MARGIN_DAYS - 1]} "
+                 f"and {days[AD_MARGIN_DAYS]} to {days[-1]})")
     frames = [find_thematic_chunks_and_adjacent(con, day, country_conf, s3_bucket_name, keywords, exclusions,
                                                 channel_titles, is_margin=True)[0] for day in days]
     frames = [f[CHUNK_COLUMNS] for f in frames if not f.empty]
@@ -307,12 +309,16 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
 
     ### 2. Ads found on every distinct chunk of the period (texts with ads) and of its margins
     period_chunks = rows[CHUNK_COLUMNS[:4] + with_ads_columns].set_axis(CHUNK_COLUMNS, axis=1)
-    chunks = pd.concat([c for c in (period_chunks, margin_chunks) if not c.empty])
+    chunks = distinct_chunks(pd.concat([c for c in (period_chunks, margin_chunks) if not c.empty]))
+    logging.info(f"[ADS] Period {period['id']}: counting the contexts of {len(chunks)} distinct chunks "
+                 f"(period and margins, neighbours included) to find the ads")
     # first_day: start of the first week (week_nb 0), the first margin day
-    ad_hashes = find_ad_hashes(distinct_chunks(chunks), period["start"] - timedelta(days=AD_MARGIN_DAYS))
+    ad_hashes = find_ad_hashes(chunks, period["start"] - timedelta(days=AD_MARGIN_DAYS))
 
     ### 3. Every row cleaned from its texts with ads (a missing neighbour stays None); keywords_found
     # recomputed on the chunk only, is_ad: no term left outside the exclusions
+    logging.info(f"[ADS] Period {period['id']}: removing {len(ad_hashes)} ad contexts from the {len(rows)} rows "
+                 f"of the period and their neighbours")
     new = rows[["id"]].copy()
     for col in TEXT_COLUMNS:
         new[col] = rows[f"{col}_with_ads"].map(lambda t: remove_ads(t, ad_hashes) if isinstance(t, str) else t)
@@ -348,9 +354,8 @@ def check_thematic_s3(con: duckdb.DuckDBPyConnection, table: str, dry_run: bool,
     - n_ad_removed: kept rows whose own text lost an ad (plaintext_normalized differs from the text read in S3)
     - missing_prev / missing_next: kept rows without previous / next chunk plaintext (no S3 chunk within gap, program
       edges included), pct_missing_adj out of the 2 sides of every kept row
-    n_excluded (chunks of this run dropped by the exclusions) is logged even in dry run; the table report is skipped
+    n_excluded (chunks of this run dropped by the exclusions) is logged with the totals; the table report is skipped
     in dry run (returns None)"""
-    logging.info(f"[CHECK] {n_excluded} thematic chunks dropped during this run (keywords only inside exclusions)")
     if dry_run:
         logging.info(f"[CHECK] DRY_RUN: nothing ingested, no check on {table}")
         return None

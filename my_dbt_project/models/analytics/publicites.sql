@@ -81,6 +81,9 @@ LEFT JOIN {{ ref('ad_tunnel_programs') }} tp ON tp.tunnel_id = t.tunnel_id
 -- of an advertising (a manual correction can change the content type of a classified ad, e.g. to BUMPER)
 WHERE a.prediction_status IN ({{ final_prediction_statuses() }})
   AND a.fragment_type = 'AD'
+  -- sponsorships labelled AD: occurrences on a channel and at an hour without advertising (ad_sponsorship_rules,
+  -- listed by ad_occurrence_sponsorship)
+  AND NOT {{ sponsorship_slot('occ.channel_name', 'occ.occurrence_date') }}
   AND occ.deleted_at IS NULL
   -- first day of the ads analysed (occurrence_date is stored in UTC)
   AND occ.occurrence_date >= '{{ var("ad_analysis_start_date", "2025-09-29") }}'::timestamp

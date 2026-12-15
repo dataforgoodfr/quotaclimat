@@ -202,7 +202,7 @@ def create_advertising_tables(db_connection):
         """)
         # soft delete of an ad (s04_consolidation/e02_manual_corrections), read by ad_keyword_overlap
         cur.execute("ALTER TABLE advertising.ad ADD COLUMN IF NOT EXISTS deleted_at timestamp")
-        cur.execute("DELETE FROM advertising.ad_occurrence WHERE id LIKE 'pytest_%' OR id LIKE 'mesinfo_pytest_%' OR id LIKE 'program_pytest_%' OR id LIKE 'emission_pytest_%' OR id LIKE 'keyword_pytest_%'")
+        cur.execute("DELETE FROM advertising.ad_occurrence WHERE id LIKE 'pytest_%' OR id LIKE 'mesinfo_pytest_%' OR id LIKE 'program_pytest_%' OR id LIKE 'emission_pytest_%' OR id LIKE 'keyword_pytest_%' OR id LIKE 'sponsor_pytest_%'")
         cur.execute("DELETE FROM advertising.ad WHERE id LIKE 'pytest_%' OR id LIKE 'keyword_pytest_%'")
         cur.execute("""
             INSERT INTO advertising.ad (
@@ -213,7 +213,9 @@ def create_advertising_tables(db_connection):
                 ('pytest_ad_2', '2000-01-01', 20, '[]', 'AD', 'dict_tier1', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
                 ('pytest_ad_3', '2000-01-01', 10, '[]', 'AD', 'pending', NULL, NULL, 'Pytest Škoda'),
                 -- classified, then corrected by hand to another content type: left out of publicites
-                ('pytest_other', '2000-01-01', 15, '[]', 'OTHER', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits')
+                ('pytest_other', '2000-01-01', 15, '[]', 'OTHER', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
+                -- sponsorship rules (macros/sponsorship_slot.sql), occurrences of 2000 (no program, no keyword)
+                ('pytest_ad_sponsor', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits')
         """)
         cur.execute("""
             INSERT INTO advertising.ad_occurrence (id, deleted_at, occurrence_date, channel_name, ad_id) VALUES
@@ -227,7 +229,20 @@ def create_advertising_tables(db_connection):
                 -- tunnel 2: 11:00:00 -> 11:00:30
                 ('pytest_occ_4', NULL, '2000-01-01 11:00:00', 'arte', 'pytest_ad_1'),
                 -- OTHER fragment: ignored by tunnels
-                ('pytest_occ_other', NULL, '2000-01-01 12:00:00', 'arte', 'pytest_other')
+                ('pytest_occ_other', NULL, '2000-01-01 12:00:00', 'arte', 'pytest_other'),
+                -- 21:05 Paris (summer, UTC+2) on france2: a sponsorship, the same spot on tf1 stays an ad
+                ('sponsor_pytest_sponsor_night_fr2', NULL, '2000-07-03 19:05:00', 'france2', 'pytest_ad_sponsor'),
+                ('sponsor_pytest_sponsor_night_tf1', NULL, '2000-07-03 12:00:00', 'tf1', 'pytest_ad_sponsor'),
+                -- 20:30 Paris (winter, UTC+1) on fr3-idf, 19:30 UTC
+                ('sponsor_pytest_sponsor_winter', NULL, '2000-01-03 19:30:00', 'fr3-idf', 'pytest_ad_sponsor'),
+                -- france24, midday
+                ('sponsor_pytest_sponsor_f24', NULL, '2000-01-03 12:00:00', 'france24', 'pytest_ad_sponsor'),
+                -- 19:59:50 Paris (winter) on france2 and 21:00 on tf1: an ad
+                ('sponsor_pytest_before_20h', NULL, '2000-01-03 18:59:50', 'france2', 'pytest_ad_sponsor'),
+                ('sponsor_pytest_tf1_night', NULL, '2000-01-03 20:00:00', 'tf1', 'pytest_ad_sponsor'),
+                -- 21:00 Paris on france2 but deleted: ignored
+                ('sponsor_pytest_deleted_night', '2000-01-04', '2000-01-03 20:00:00', 'france2', 'pytest_ad_sponsor'),
+                ('sponsor_pytest_deleted_night_tf1', NULL, '2000-01-03 13:00:00', 'tf1', 'pytest_ad_sponsor')
         """)
         # next to the validated misinformation of the labelstudio seeds (not prefixed pytest_,
         # to leave the other advertising tests as they are)
@@ -1237,14 +1252,53 @@ def test_publicites(db_connection):
     assert rows == expected
 
 
-def test_publicites_mesinfo(db_connection):
-    """Distance to the nearest validated misinformation on the same channel, within 7 days."""
+def test_ad_occurrence_sponsorship(db_connection):
+    """An occurrence of an AD ad on franceinfotv, france24, or france2 / fr3-idf from 20:00 to 06:00 Paris time is a
+    sponsorship, left out of publicites. The same spot elsewhere stays an ad."""
     with db_connection.cursor() as cur:
         cur.execute("""
-            SELECT occurrence_id, mesinfo_distance_sec, nearest_mesinfo_task_aggregate_id
-            FROM analytics.publicites
-            WHERE occurrence_id LIKE 'mesinfo_pytest_%'
+            SELECT occurrence_id
+            FROM advertising.ad_occurrence_sponsorship
+            WHERE occurrence_id LIKE 'sponsor_pytest_%' OR occurrence_id LIKE 'mesinfo_pytest_%'
             ORDER BY occurrence_id
+        """)
+        sponsorships = [r[0] for r in cur.fetchall()]
+        cur.execute("""
+            SELECT occurrence_id
+            FROM analytics.publicites
+            WHERE occurrence_id LIKE 'sponsor_pytest_%' OR occurrence_id LIKE 'mesinfo_pytest_%'
+            ORDER BY occurrence_id
+        """)
+        occurrences = [r[0] for r in cur.fetchall()]
+    assert sponsorships == [
+        # franceinfotv, any hour (the deleted one left out)
+        "mesinfo_pytest_near",
+        "mesinfo_pytest_out_of_window",
+        "sponsor_pytest_sponsor_f24",
+        "sponsor_pytest_sponsor_night_fr2",
+        "sponsor_pytest_sponsor_winter",
+    ]
+    assert occurrences == [
+        "mesinfo_pytest_between",
+        "mesinfo_pytest_incorrect",
+        "mesinfo_pytest_two_versions",
+        "sponsor_pytest_before_20h",
+        "sponsor_pytest_deleted_night_tf1",
+        "sponsor_pytest_sponsor_night_tf1",
+        "sponsor_pytest_tf1_night",
+    ]
+
+
+def test_publicites_mesinfo(db_connection):
+    """Distance to the nearest validated misinformation on the same channel, within 7 days (ad_occurrence_mesinfo,
+    read from the occurrences: the franceinfotv ones are sponsorships, out of publicites)."""
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT o.id, mi.mesinfo_distance_sec, mi.nearest_mesinfo_task_aggregate_id
+            FROM advertising.ad_occurrence o
+            LEFT JOIN advertising.ad_occurrence_mesinfo mi ON mi.occurrence_id = o.id
+            WHERE o.id LIKE 'mesinfo_pytest_%' AND o.deleted_at IS NULL
+            ORDER BY o.id
         """)
         rows = cur.fetchall()
     assert rows == [

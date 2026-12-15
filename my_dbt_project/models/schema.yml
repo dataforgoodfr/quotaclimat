@@ -604,6 +604,26 @@ models:
       - name: program_after_gap_sec
         description: Seconds between the tunnel end and the start of the program after, 0 when it starts during the tunnel.
 
+  - name: ad_occurrence_sponsorship
+    description: >
+      View, for the audit of the sponsorship rules: one row per non-deleted occurrence of an AD ad broadcast on a
+      channel and at an hour of the dbt var ad_sponsorship_rules (Paris time, see macros/sponsorship_slot.sql):
+      franceinfotv and france24 broadcast no advertising, france2 and fr3-idf none from 20:00 to 06:00. These
+      occurrences are sponsorships, left out of analytics.publicites; the same spot elsewhere stays an ad. The raw
+      tables are not changed.
+    columns:
+      - name: occurrence_id
+        description: Identifier of the occurrence (advertising.ad_occurrence.id).
+        tests:
+          - unique
+          - not_null
+      - name: ad_id
+        description: Identifier of the ad (advertising.ad.id), labelled AD by the classification.
+      - name: channel_name
+        description: Channel of the occurrence.
+      - name: occurrence_date
+        description: Start of the occurrence (UTC).
+
   - name: ad_occurrence_mesinfo
     description: >
       One row per non-deleted ad occurrence (from ad_analysis_start_date) with a validated

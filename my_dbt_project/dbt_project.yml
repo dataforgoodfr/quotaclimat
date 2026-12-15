@@ -160,6 +160,16 @@ vars:
     - SPONSORSHIP
     - OTHER
   ad_classified_min_pct: 90
+  # Sponsorships labelled AD by the classification (macros/sponsorship_slot.sql, applied by analytics.publicites,
+  # listed by ad_occurrence_sponsorship): an occurrence of an AD ad on one of these channels, within from_hour
+  # (included) and to_hour (excluded), hours of Paris time, is a sponsorship. The same spot elsewhere stays an ad.
+  # No hours: the whole day. France Televisions broadcasts no advertising from 20:00 to 06:00 (loi n° 86-1067,
+  # article 53), franceinfo and France 24: sponsorship only (decision of 2026-12-15)
+  ad_sponsorship_rules:
+    - {channel_name: franceinfotv}
+    - {channel_name: france24}
+    - {channel_name: france2, from_hour: 20, to_hour: 6}
+    - {channel_name: fr3-idf, from_hour: 20, to_hour: 6}
   # "Hors pub" columns of the barometer (the historical columns are unchanged): the ads of the content types
   # ad_keyword_content_types from ad_keyword_start_date leave the airtime analysed (ad_airtime_intervals,
   # ad_airtime_program_day, emission_jour.pub_heures) and their keywords the counts (keywords_hors_pub).

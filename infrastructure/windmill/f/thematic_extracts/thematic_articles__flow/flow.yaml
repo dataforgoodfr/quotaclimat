@@ -23,7 +23,7 @@ value:
                 "DRY_RUN": (flow_input.dry_run ?? "false"),
                 "MODE": (flow_input.mode ?? "new"),
                 "THEMATIC": flow_input.thematic,
-                "COUNTRY": flow_input.country,
+                "COUNTRY": (flow_input.country ?? "france"),
                 "LOGLEVEL": "INFO",
                 "POSTGRES_DB": "print_media_db",
                 "POSTGRES_PORT": 22737

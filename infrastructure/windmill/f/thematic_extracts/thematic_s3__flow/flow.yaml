@@ -1,12 +1,12 @@
-summary: quotaclimat/thematic_keywords_flow
-description: Creates a light thematic table from
-  scaleway_postgres.public.keyword and s3 in schema thematic_extracts.
-  The entrypoint (entrypoints/thematic_keywords.sh) applies the Alembic
+summary: quotaclimat/thematic_s3_flow
+description: Creates a light thematic table from the S3 transcripts (mediatree
+  bucket), ads removed, in schema thematic_extracts.
+  The entrypoint (entrypoints/thematic_s3.sh) applies the Alembic
   migrations of the barometre first, then runs the job.
 value:
   modules:
-    - id: run_thematic_keywords
-      summary: run thematic_keywords
+    - id: run_thematic_s3
+      summary: run thematic_s3
       value:
         type: script
         input_transforms:
@@ -15,7 +15,7 @@ value:
             value:
               - /bin/sh
               - -c
-              - cd /app && /app/entrypoints/thematic_keywords.sh
+              - cd /app && /app/entrypoints/thematic_s3.sh
           env:
             type: javascript
             expr: |-
@@ -23,7 +23,7 @@ value:
                 "DRY_RUN": (flow_input.dry_run ?? "false"),
                 "MODE": (flow_input.mode ?? "new"),
                 "THEMATIC": flow_input.thematic,
-                "COUNTRY": flow_input.country,
+                "COUNTRY": (flow_input.country ?? "france"),
                 "LOGLEVEL": "INFO",
                 "POSTGRES_DB": "barometre",
                 "POSTGRES_PORT": 22737,
@@ -81,8 +81,9 @@ schema:
         - "false"
     mode:
       type: string
-      description: new creates a new table, resume appends new period or days if later
-        end_date and reset clears table and starts over.
+      description: new creates a new table, resume reads the days missing in the
+        table (a stopped run, a period added) and removes the ads again on the
+        periods with new chunks, reset clears table and starts over.
       default: new
       enum:
         - new

@@ -13,7 +13,8 @@
 ### its neighbours, for every period with new chunks, with a home version of the stop words of the barometre (a
 ### context of 79 characters from every word, said in at least 15 chunks of a week of 7 days, on the period plus
 ### one week before and after), see "ADS" in thematic_s3_utils.py. The texts as read in S3 are kept in
-### plaintext_normalized*_with_ads. is_ad, decided on the text of the chunk only (not its neighbours):
+### plaintext_normalized*_with_ads. 
+### is_ad, decided on the text of the chunk only (not its neighbours):
 ### - true: no term left outside the exclusions once the ads removed (the text may not be empty, but is off topic)
 ### - false: at least one term left, whether an ad was removed or not (plaintext_normalized differs from
 ###   plaintext_normalized_with_ads when one was)

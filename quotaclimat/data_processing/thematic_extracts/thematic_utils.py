@@ -138,20 +138,6 @@ def get_exclusions(yml_file: str, thematic: str, language: str) -> list[str]:
     return exclusions
 
 
-### SCOPE ###
-# job allowed to run a thematic: ome (terms of the OME dictionary) for thematic_keywords.py and
-# thematic_articles.py, s3 for thematic_s3.py
-SCOPES = ("ome", "s3")
-
-def get_scope(yml_file: str, thematic: str) -> str:
-    """Returns [thematic]["scope"], raises if it is not one of SCOPES."""
-    with open(yml_file, "r", encoding="utf-8") as f:
-        scope = yaml.safe_load(f)[thematic].get("scope")
-    if scope not in SCOPES:
-        raise ValueError(f"Scope of '{thematic}' must be one of {list(SCOPES)}, got: {scope!r}")
-    return scope
-
-
 ### PERIODS ###
 PERIOD_KEYS = {"id", "start", "end"}
 

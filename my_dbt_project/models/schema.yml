@@ -604,6 +604,28 @@ models:
       - name: program_after_gap_sec
         description: Seconds between the tunnel end and the start of the program after, 0 when it starts during the tunnel.
 
+  - name: ad_content_type
+    description: >
+      One row per ad (advertising.ad): the content type predicted by the classification (fragment_type) and the
+      one used by the analyses (content_type, read by analytics.publicites). An AD ad broadcast at least once on a
+      channel and at an hour of the dbt var ad_sponsorship_rules (Paris time) is a sponsorship on every channel:
+      franceinfotv and france24 broadcast no advertising, france2 and fr3-idf none from 20:00 to 06:00. The raw
+      tables are not changed.
+    columns:
+      - name: ad_id
+        description: Identifier of the ad (advertising.ad.id).
+        tests:
+          - unique
+          - not_null
+      - name: fragment_type
+        description: Content type written by the detection and the classification (advertising.ad.fragment_type).
+      - name: content_type
+        description: Content type used by the analyses, SPONSORSHIP for a corrected ad, else fragment_type.
+      - name: is_corrected_sponsorship
+        description: True when an AD ad is turned into a SPONSORSHIP by ad_sponsorship_rules.
+        tests:
+          - not_null
+
   - name: ad_occurrence_mesinfo
     description: >
       One row per non-deleted ad occurrence (from ad_analysis_start_date) with a validated

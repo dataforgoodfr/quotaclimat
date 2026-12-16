@@ -61,7 +61,7 @@ def read_s3(monkeypatch):
 
     def read(rows, keywords, exclusions=(), index=True):
         day = pd.DataFrame(rows, columns=["channel_name", "start", "plaintext"])
-        monkeypatch.setattr(s3_utils.utils, "read_day_from_s3", lambda *a, **k: day)
+        monkeypatch.setattr(s3_utils, "read_day_from_s3", lambda *a, **k: day)
         chunks, n_excluded = s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", keywords,
                                                                         list(exclusions), TITLES)
         return (chunks.set_index("plaintext_normalized") if index else chunks), n_excluded
@@ -74,7 +74,7 @@ def test_read_s3_missing_day(monkeypatch):
     """A day of a period missing in S3 raises; a margin day gives no chunk."""
     def missing(*args, **kwargs):
         raise FileNotFoundError("no file for this day")
-    monkeypatch.setattr(s3_utils.utils, "read_day_from_s3", missing)
+    monkeypatch.setattr(s3_utils, "read_day_from_s3", missing)
     con = duckdb.connect()
     with pytest.raises(FileNotFoundError):
         s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", ["feu"], [], TITLES)
@@ -363,9 +363,9 @@ class Env:
         monkeypatch.setattr(ts, "THEMATIC_YML", self.yml)
         monkeypatch.setattr(ts.duckdb, "connect", lambda *a, **k: self.con)
         monkeypatch.setattr(ts.utils, "configure_barometre_source", lambda *a, **k: None)
-        monkeypatch.setattr(ts.utils, "_configure_s3", lambda *a, **k: None)
+        monkeypatch.setattr(ts.s3_utils, "_configure_s3", lambda *a, **k: None)
         monkeypatch.setattr(ts.utils, "USERS_TO_GRANT", [])
-        monkeypatch.setattr(ts.utils, "read_day_from_s3", self.read_day_from_s3)
+        monkeypatch.setattr(ts.s3_utils, "read_day_from_s3", self.read_day_from_s3)
         for name, value in dict(THEMATIC="black_friday", COUNTRY="france", COUNTRY_CONF=ts.utils.COUNTRIES["france"],
                                 DRY_RUN=False, HIGH_RISK_OF_ADS=False, POSTGRES_USER="u", POSTGRES_PASSWORD="p",
                                 POSTGRES_HOST="h", POSTGRES_PORT="5432", POSTGRES_DB=DB, S3_ENDPOINT_URL="http://s3",

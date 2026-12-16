@@ -179,7 +179,7 @@ def run() -> None:
             s3_utils.create_thematic_s3_table(_con, DRY_RUN, destination_table, POSTGRES_DB,
                                               utils.DESTINATION_SCHEMA, utils.USERS_TO_GRANT)
 
-    utils._configure_s3(_con, S3_ENDPOINT_URL, S3_REGION, S3_ACCESS_KEY, S3_SECRET_KEY)
+    s3_utils._configure_s3(_con, S3_ENDPOINT_URL, S3_REGION, S3_ACCESS_KEY, S3_SECRET_KEY)
 
     counter_to_ingest = 0
     n_excluded = 0  # thematic chunks dropped: keywords only inside exclusions

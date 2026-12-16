@@ -14,6 +14,99 @@ from quotaclimat.data_processing.mediatree.i8n.country import BELGIUM, BELGIUM_F
 
 # channel titles of each country (the S3 transcripts only have channel_name)
 CHANNEL_TITLES = {"france": FRANCE.titles, "belgiumfr": BELGIUM.titles, "belgiumnl": BELGIUM_FLANDERS.titles}
+# timedelta that defines the range in which a s3 chunk is considered adjacent to a thematic chunk
+GAP = timedelta(minutes=2, seconds=30)
+# channel_name written differently by the Mediatree API in S3: {name in S3: name of public.keywords}, applied by
+# read_day_from_s3 before deduplicating the chunks
+S3_CHANNEL_NAMES = {"sudradio": "sud-radio"}
+
+
+### S3 ###
+def _configure_s3(con: duckdb.DuckDBPyConnection,
+                  s3_endpoint_url: str, s3_region: str,
+                  s3_access_key: str, s3_secret_key: str) -> None:
+    endpoint = s3_endpoint_url.removeprefix("https://").removeprefix("http://")
+    try:
+        con.execute("INSTALL httpfs; LOAD httpfs;")
+        con.execute(f"""
+            SET s3_region='{s3_region}';
+            SET s3_endpoint='{endpoint}';
+            SET s3_access_key_id='{s3_access_key}';
+            SET s3_secret_access_key='{s3_secret_key}';
+            SET s3_url_style='path';
+        """)
+        logging.info("[S3] CONFIGURATION OK")
+
+    except Exception as e:
+        logging.error("[S3] CONFIGURATION ERROR:")
+        logging.error(e)
+        raise e
+
+
+def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[str], country: str,
+                     s3_bucket_name: str) -> pd.DataFrame:
+    """Read parquet files for a specific day and channels: channel_name, start, plaintext.
+    The bucket is hive partitioned ([country=/]year=/month=/day=/channel=): the partitions are read as columns.
+    The day is written in the path (with day=*, DuckDB lists the whole bucket before pruning the partitions:
+    minutes instead of seconds), the channels are filtered in the WHERE (only their files are read)."""
+    country_prefix = "" if country == "france" else f"country={country}/"
+    day_glob = (f"s3://{s3_bucket_name}/{country_prefix}"
+                f"year={day.year}/month={day.month}/day={day.day}/channel=*/*.parquet")
+    channels_sql = ", ".join("'" + c.replace("'", "''") + "'" for c in channels)
+    try:
+        try:
+            df = con.sql(f"""
+                SELECT channel, channel_name, start, plaintext
+                FROM read_parquet('{day_glob}', hive_partitioning = true, union_by_name = true)
+                WHERE channel IN ({channels_sql})
+            """).df()
+        except duckdb.IOException as e:
+            if "No files found" in str(e):
+                raise FileNotFoundError(f"No parquet found on S3 for {day}") from e
+            raise
+        # Channels without any chunk on that day (no file, or empty files)
+        missing = [ch for ch in channels if ch not in set(df["channel"])]
+        if missing:
+            logging.warning(f"[S3] No S3 data for {day}: {', '.join(missing)}")
+        df = df.drop(columns="channel")
+
+        # channel names standardized before deduplicating (see S3_CHANNEL_NAMES)
+        df["channel_name"] = df["channel_name"].replace(S3_CHANNEL_NAMES)
+
+        if df.empty:
+            logging.warning(f"[S3] No S3 chunks for {day}")
+            raise FileNotFoundError(f"No S3 chunks for {day}")
+        else:
+            logging.info(f"[S3] {day}: {len(df)} chunks read from S3")
+
+    except Exception as e:
+        logging.error(f"[S3] ERROR READING S3 FOR {day}: {e}")
+        raise e
+    df = df.drop_duplicates(subset=["channel_name", "start"], keep="last").reset_index(drop=True)
+
+    df["start"] = df["start"].dt.tz_convert("Europe/Paris")
+
+    return df
+
+
+### EXCLUSIONS ###
+# An exclusion expression (e.g. "cessez le feu") is replaced by " # " in the normalized text before
+# searching the terms again: a chunk whose terms only appear inside exclusions is dropped.
+# " # " is not a space: no term can be formed by the words around the removed expression.
+
+
+def mask_exclusions(text_normalized: str | None, exclusions_regex: str) -> str | None:
+    """Replaces every exclusion of a normalized text by " # " (None stays None)."""
+    if text_normalized is None:
+        return None
+    return re.sub(exclusions_regex, " # ", text_normalized)
+
+
+def keywords_found(text_normalized: str, keywords_regex: str, exclusions_regex: str | None) -> str:
+    """Distinct terms found outside the exclusions, sorted, separated by ','."""
+    if exclusions_regex:
+        text_normalized = mask_exclusions(text_normalized, exclusions_regex)
+    return ",".join(sorted(set(re.findall(keywords_regex, text_normalized))))
 
 
 def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, destination_table: str,
@@ -76,19 +169,19 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
     if not keywords:
         raise ValueError("keywords is empty")
     keywords_regex = utils.terms_to_regex(keywords)
-    # the exclusions replaced by ' # ', as utils.mask_exclusions
+    # the exclusions replaced by ' # ', as mask_exclusions
     outside_exclusions = (f"regexp_replace(plaintext_normalized, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
                           if exclusions else "plaintext_normalized")
     try:
         # read by its name in the SQL below
-        s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
-                                           s3_bucket_name)
+        s3_day_df = read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
+                                     s3_bucket_name)
     except FileNotFoundError:
         if not is_margin:
             raise
         logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
         return pd.DataFrame(), 0
-    gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
+    gap = f"INTERVAL '{int(GAP.total_seconds())} seconds'"
     chunks = con.sql(f"""
         WITH normalized AS (
             -- every chunk of the day, normalized with its neighbours taken
@@ -331,7 +424,7 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
     for col in TEXT_COLUMNS:
         new[col] = rows[f"{col}_with_ads"].map(lambda t: remove_ads(t, ad_hashes) if isinstance(t, str) else t)
     new["keywords_found"] = new["plaintext_normalized"].map(
-        lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex))
+        lambda t: keywords_found(t, keywords_regex, exclusions_regex))
     new["is_ad"] = new["keywords_found"] == ""
     if high_risk_of_ads:
         new["is_ad"] |= new["plaintext_normalized"] != rows["plaintext_normalized_with_ads"]

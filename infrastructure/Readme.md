@@ -38,7 +38,7 @@ infrastructure/
 │       │   └── terragrunt.hcl
 │       └── template/
 │           ├── instance.tf    # Elastic Metal server (EM-A610R-NVMe), SSH keys, offer/OS
-│           ├── database.tf    # Kestra + GlitchTip databases on managed PG (and the former Keycloak one)
+│           ├── database.tf    # Kestra + GlitchTip databases on managed PG
 │           ├── s3.tf          # GlitchTip S3 bucket, scoped IAM application + API key
 │           ├── variables.tf
 │           └── outputs.tf
@@ -276,7 +276,7 @@ They send back the realm's discovery URL (`https://<keycloak>/realms/<realm>/.we
 
 **Which Metabase groups a login grants.** By default SSO grants one group only: **`Droit à l'info - publique`**. At every login the adapter adds the user to the groups of `SSO_DEFAULT_GROUPS` (default `Droit à l'info - publique`), whatever Keycloak says, so a user without any Keycloak group still gets it. On top of that it adds the user to the **existing** Metabase groups whose name equals one of their Keycloak groups, but only for the names of `SSO_GROUPS` (default: the lines of `compose/sso/groups.txt`, exact names, which holds the same one group). Whatever other group Keycloak sends (`Administrators`, `Belgique`...) is ignored: to let SSO grant more, add names to `compose/sso/groups.txt` (or set `SSO_GROUPS`). The group must already exist in Metabase with exactly that name; if it does not, the adapter logs a warning and the user only has Metabase's built-in *All Users* group. The adapter assigns memberships only: what the group lets people see is set in Metabase (Admin, Permissions), and everyone is also in *All Users*, so keep that group's permissions at the minimum. Accounts that already exist keep every group they had (nothing is ever removed). Keycloak's administrator creates the groups there, with the same names. This is additive: it never creates, renames or empties a group, never changes its permissions, and never removes a membership, so a user removed from a Keycloak group keeps the Metabase group until you remove it in Metabase. If you ever add `Administrators` to `SSO_GROUPS`, a Keycloak group of that name makes its members Metabase admins.
 
-**Moving from the Keycloak that ran on this host**: `make tags=traefik,sso ansible` removes its container and realm file. The users and passwords of that Keycloak are not transferred. Afterwards, `docker network rm sso-keycloak` on the server removes the unused network. Its database (`keycloak`, in `live/orchestrator`) is still there: removing it from OpenTofu destroys its content for good, so do it only once nothing in it is needed (until then `TF_VAR_postgres_password_keycloak` stays required). The `KEYCLOAK_*` variables of `.env.secrets` are not read by Ansible any more.
+**Moving from the Keycloak that ran on this host**: `make tags=traefik,sso ansible` removes its container and realm file. The users and passwords of that Keycloak are not transferred. Afterwards, `docker network rm sso-keycloak` on the server removes the unused network. Its database, user and privilege (`live/orchestrator`) have been removed from OpenTofu and deleted. The `KEYCLOAK_*` variables of `.env.secrets` and `TF_VAR_postgres_password_keycloak` are not read any more.
 
 **Caveats**
 - **Reaching Keycloak**: the adapter must reach it from the server. Check with `docker network create t && docker run --rm --network t curlimages/curl -sSI <SSO_OIDC_DISCOVERY_URL>`, then `docker network rm t`.
@@ -534,9 +534,6 @@ Resources marked *per country* are `for_each` over the `countries` input (addres
 | RDB user | `scaleway_rdb_user.glitchtip` | GlitchTip app DB user |
 | RDB database | `scaleway_rdb_database.glitchtip` | GlitchTip database |
 | RDB privilege | `scaleway_rdb_privilege.glitchtip` | Grants for `glitchtip` user |
-| RDB user | `scaleway_rdb_user.keycloak` | Keycloak app DB user |
-| RDB database | `scaleway_rdb_database.keycloak` | Keycloak database |
-| RDB privilege | `scaleway_rdb_privilege.keycloak` | Grants for `keycloak` user |
 | RDB user | `scaleway_rdb_user.windmill` | Windmill app DB user, Scaleway admin only while `TF_VAR_windmill_bootstrap=true` |
 | Terraform data | `terraform_data.windmill_database` | Creates the `windmill` database (owned by the `windmill` user) and the `windmill_admin`/`windmill_user` roles with `psql`; drops them on destroy |
 | IAM SSH key | `scaleway_iam_ssh_key.paul_gabriel` | SSH access to the baremetal server |

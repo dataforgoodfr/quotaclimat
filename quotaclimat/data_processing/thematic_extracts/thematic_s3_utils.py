@@ -53,22 +53,32 @@ def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, dest
         logging.info(f"[{destination_table}] SELECT GRANTED TO {', '.join(users_to_grant)}")
 
 
+# <unk>: word mediatree could not transcribe, removed from every text read in S3 (chunks and neighbours), the
+# stored ones included, so that a text differs from its *_with_ads only by its ads: each one with the space after it,
+# those that end the text with the space before them (the last one has no space after it)
+UNK_REGEX = "( <unk>)+$|<unk>( |$)"
+
+
+def normalize_without_unk_sql(col: str) -> str:
+    """The duckdb expression that normalizes a text column (utils.normalize_sql) and removes its <unk>."""
+    return f"regexp_replace({utils.normalize_sql(col)}, '{UNK_REGEX}', '', 'g')"
+
+
 def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict,
                                       s3_bucket_name: str, keywords: list[str], exclusions: list[str],
                                       channel_titles: dict[str, str],
                                       is_margin: bool = False) -> tuple[pd.DataFrame, int]:
     """Thematic chunks of a day (core terms outside the exclusions), with the previous and the next chunk of the
-    same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms).
+    same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms), every text
+    normalized and without <unk> (UNK_REGEX).
     A day of a period missing in S3 raises; a margin day (is_margin, see ADS) gives no chunk, with a warning.
     Returns the rows to ingest and the number of chunks dropped by the exclusions."""
     if not keywords:
         raise ValueError("keywords is empty")
     keywords_regex = utils.terms_to_regex(keywords)
-    # the terms are searched without the <unk> tokens, as the barometre (detect_keywords), the stored text keeps them
-    without_unk = f"replace(plaintext_normalized, '{MEDIATREE_TRANSCRIPTION_PROBLEM}', '')"
     # the exclusions replaced by ' # ', as utils.mask_exclusions
-    outside_exclusions = (f"regexp_replace({without_unk}, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
-                          if exclusions else without_unk)
+    outside_exclusions = (f"regexp_replace(plaintext_normalized, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
+                          if exclusions else "plaintext_normalized")
     try:
         # read by its name in the SQL below
         s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
@@ -83,7 +93,7 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
         WITH normalized AS (
             -- every chunk of the day, normalized with its neighbours taken
             -- before keeping the thematic ones
-            SELECT channel_name, start, {utils.normalize_sql("plaintext")} AS plaintext_normalized,
+            SELECT channel_name, start, {normalize_without_unk_sql("plaintext")} AS plaintext_normalized,
                 LAG(start) OVER w AS start_prev, LAG(plaintext) OVER w AS plaintext_prev,
                 LEAD(start) OVER w AS start_next, LEAD(plaintext) OVER w AS plaintext_next
             FROM s3_day_df
@@ -92,7 +102,7 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
             -- chunks with a core term, exclusions included; exclusions masked by ' # '
             SELECT *, {outside_exclusions} AS text_outside_exclusions
             FROM normalized
-            WHERE regexp_matches({without_unk}, '{keywords_regex}')
+            WHERE regexp_matches(plaintext_normalized, '{keywords_regex}')
         )
         SELECT
             -- same id as public.keywords: sha256 of str(start in UTC) + channel_name
@@ -105,10 +115,10 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
                 regexp_extract_all(text_outside_exclusions, '{keywords_regex}'))), ',') AS keywords_found,
             -- a neighbour further than GAP is not adjacent
             CASE WHEN start - start_prev <= {gap} THEN start_prev END AS start_prev,
-            CASE WHEN start - start_prev <= {gap} THEN {utils.normalize_sql("plaintext_prev")} END
+            CASE WHEN start - start_prev <= {gap} THEN {normalize_without_unk_sql("plaintext_prev")} END
                 AS plaintext_normalized_prev,
             CASE WHEN start_next - start <= {gap} THEN start_next END AS start_next,
-            CASE WHEN start_next - start <= {gap} THEN {utils.normalize_sql("plaintext_next")} END
+            CASE WHEN start_next - start <= {gap} THEN {normalize_without_unk_sql("plaintext_next")} END
                 AS plaintext_normalized_next
         FROM with_core_term
     """).df()
@@ -167,7 +177,7 @@ def days_in_table(con: duckdb.DuckDBPyConnection, table: str) -> set[date]:
 # and after it (a short period gives too few repetitions), week by week (week_nb: number of the week of 7 days from
 # the start of this window, 0 for the first one):
 # 1. the context of each word: the AD_CONTEXT_LENGTH characters from its first letter (ignored when shorter than
-#    AD_MIN_LENGTH_CONTEXT, at the end of the text), taken on the normalized plaintext without <unk> of every
+#    AD_MIN_LENGTH_CONTEXT, at the end of the text), taken on the normalized plaintext (without <unk>) of every
 #    distinct chunk of the week: the thematic chunks of the period and of its margins, and their neighbours (a
 #    neighbour that is a thematic chunk is counted once). Each context is kept as a 64-bit hash, not as text: a
 #    week of every chunk would take gigabytes of text (one context per word, each character in about 14 of them);
@@ -191,8 +201,6 @@ AD_MIN_REPETITION = 15
 AD_WINDOW_DAYS = 7
 AD_MARGIN_DAYS = 7
 WORD_START = re.compile(r"\b\w")  # first letter of every word
-# as detect_keywords.MEDIATREE_TRANSCRIPTION_PROBLEM (not imported: it loads spacy and modin)
-MEDIATREE_TRANSCRIPTION_PROBLEM = "<unk> "
 
 
 def context_hash(context: str) -> int:
@@ -201,7 +209,7 @@ def context_hash(context: str) -> int:
 
 
 def word_contexts(text: str) -> list[tuple[int, int, int]]:
-    """(start, end, hash) of the context of each word of a text without <unk>: the AD_CONTEXT_LENGTH characters
+    """(start, end, hash) of the context of each word of a text: the AD_CONTEXT_LENGTH characters
     from its first letter, ignored when shorter than AD_MIN_LENGTH_CONTEXT (end of the text)."""
     contexts = []
     for match in WORD_START.finditer(text):
@@ -219,8 +227,7 @@ def find_ad_hashes(chunks: pd.DataFrame, first_day: date) -> set[int]:
     for _, texts in chunks["plaintext_normalized"].groupby(week_nb):
         # each chunk adds each of its contexts once: the number of copies of a hash is its number of chunks
         hashes = np.fromiter(
-            (h for text in texts
-             for h in {h for _, _, h in word_contexts(text.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, ""))}),
+            (h for text in texts for h in {h for _, _, h in word_contexts(text)}),
             dtype=np.int64)
         values, n_chunks = np.unique(hashes, return_counts=True)
         ad_hashes.update(values[n_chunks >= AD_MIN_REPETITION].tolist())
@@ -229,17 +236,14 @@ def find_ad_hashes(chunks: pd.DataFrame, first_day: date) -> set[int]:
     return ad_hashes
 
 
-def remove_ads(text_normalized: str, ad_hashes: set[int]) -> str:
+def remove_ads(text: str, ad_hashes: set[int]) -> str:
     """Removes the ads from the text, reading its words from left to right (see ADS, 3.). The text is returned
-    unchanged without any ad, otherwise without its <unk> tokens too (the contexts are taken without them)."""
-    text = text_normalized.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, "")
+    unchanged without any ad."""
     kept, end_of_removed = [], 0
     for start, end, h in word_contexts(text):
         if start >= end_of_removed and h in ad_hashes:
             kept.append(text[end_of_removed:start])
             end_of_removed = end
-    if not kept:
-        return text_normalized
     return "".join(kept) + text[end_of_removed:]
 
 
@@ -326,9 +330,8 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
     new = rows[["id"]].copy()
     for col in TEXT_COLUMNS:
         new[col] = rows[f"{col}_with_ads"].map(lambda t: remove_ads(t, ad_hashes) if isinstance(t, str) else t)
-    # without the <unk> tokens, as find_thematic_chunks_and_adjacent (remove_ads keeps them without any ad)
-    new["keywords_found"] = new["plaintext_normalized"].map(lambda t: utils.keywords_found(
-        t.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, ""), keywords_regex, exclusions_regex))
+    new["keywords_found"] = new["plaintext_normalized"].map(
+        lambda t: utils.keywords_found(t, keywords_regex, exclusions_regex))
     new["is_ad"] = new["keywords_found"] == ""
     if high_risk_of_ads:
         new["is_ad"] |= new["plaintext_normalized"] != rows["plaintext_normalized_with_ads"]

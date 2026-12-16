@@ -109,6 +109,26 @@ schema:
         folder_id: '529'
         search_id: '238719'
         subject: environmental_health
+      - name: État, dépense publique, dette et fraude
+        folder_id: '1308'
+        search_id: '245115'
+        subject: purchase_power
+      - name: Travail, salaires, aides sociales et retraites
+        folder_id: '1308'
+        search_id: '245112'
+        subject: purchase_power
+      - name: Coût de la vie – prix, courses, fins de mois
+        folder_id: '1308'
+        search_id: '213279'
+        subject: purchase_power
+      - name: Coût de la vie – logement, énergie, transports, famille, santé
+        folder_id: '1308'
+        search_id: '245109'
+        subject: purchase_power
+      - name: Défiance et contestation des chiffres
+        folder_id: '1308'
+        search_id: '245119'
+        subject: purchase_power
     relevance_mention_tag_ids:
       type: array
       items:

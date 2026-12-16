@@ -11,15 +11,12 @@
     state: directory
     mode: "0755"
 
-# One network per SSO service, so that Keycloak and the adapter cannot reach each other by container name: they only
-# meet through Traefik, on the public URL. They must exist before Traefik starts (declared external in its compose).
-- name: Create the Docker networks of the SSO services
+# The SSO adapter has its own network, shared with Traefik only. It must exist before Traefik starts (declared
+# external in its compose).
+- name: Create the Docker network of the SSO adapter
   community.docker.docker_network:
-    name: "{{ item }}"
+    name: sso-adapter
     state: present
-  loop:
-    - sso-keycloak
-    - sso-adapter
 
 - name: Copy traefik docker-compose
   copy:

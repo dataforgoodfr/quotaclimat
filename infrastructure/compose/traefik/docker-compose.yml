@@ -35,9 +35,7 @@ services:
       - ./dynamic:/etc/traefik/dynamic:ro
     networks:
       - traefik-public
-      # Keycloak and the SSO adapter each live on their own network and cannot reach each other: Traefik is the
-      # only thing on both (created by the traefik role, see compose/sso/docker-compose.yml.j2)
-      - sso-keycloak
+      # The SSO adapter's own network (created by the traefik role, see compose/sso/docker-compose.yml.j2)
       - sso-adapter
     security_opt:
       - no-new-privileges:true
@@ -69,9 +67,6 @@ volumes:
 networks:
   traefik-public:
     name: traefik-public
-    external: true
-  sso-keycloak:
-    name: sso-keycloak
     external: true
   sso-adapter:
     name: sso-adapter

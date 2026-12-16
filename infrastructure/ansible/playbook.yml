@@ -12,7 +12,6 @@
     kestra_domain: "{{ lookup('env', 'KESTRA_DOMAIN') }}"
     glitchtip_domain: "{{ lookup('env', 'GLITCHTIP_DOMAIN') }}"
     windmill_domain: "{{ lookup('env', 'WINDMILL_DOMAIN') }}"
-    keycloak_domain: "{{ lookup('env', 'KEYCLOAK_DOMAIN') }}"
     # Public domain of Metabase: Traefik sends it to the Metabase container and the SSO adapter
     metabase_domain: "{{ lookup('env', 'METABASE_DOMAIN') }}"
 
@@ -52,16 +51,10 @@
     # Windmill email (instance SMTP, same BREVO_SMTP_* credentials as GlitchTip); skipped when they are empty
     windmill_from_email: "{{ lookup('env', 'WINDMILL_FROM_EMAIL') | default('windmill@quotaclimat.org', true) }}"
 
-    # Keycloak + Metabase SSO adapter (role sso)
-    keycloak_db_user: "{{ lookup('env', 'KEYCLOAK_DB_USER') }}"
-    keycloak_db_password: "{{ lookup('env', 'KEYCLOAK_DB_PASSWORD') }}"
-    keycloak_db_name: "{{ lookup('env', 'KEYCLOAK_DB_NAME') }}"
-    keycloak_admin_user: "{{ lookup('env', 'KEYCLOAK_ADMIN_USER') }}"
-    keycloak_admin_password: "{{ lookup('env', 'KEYCLOAK_ADMIN_PASSWORD') }}"
-    keycloak_realm: "{{ lookup('env', 'KEYCLOAK_REALM') | default('metabase', true) }}"
-    # Comma separated CIDRs allowed on /admin and /realms/master; empty leaves the admin console public
-    keycloak_admin_allowed_ips: "{{ lookup('env', 'KEYCLOAK_ADMIN_ALLOWED_IPS') }}"
-    keycloak_from_email: "{{ lookup('env', 'KEYCLOAK_FROM_EMAIL') | default('sso@quotaclimat.org', true) }}"
+    # Metabase SSO adapter (role sso), an OIDC client of a Keycloak run elsewhere
+    # https://<keycloak>/realms/<realm>/.well-known/openid-configuration
+    sso_oidc_discovery_url: "{{ lookup('env', 'SSO_OIDC_DISCOVERY_URL') }}"
+    sso_client_id: "{{ lookup('env', 'SSO_CLIENT_ID') | default('metabase-sso', true) }}"
     # URL of the Metabase serverless container (https://<id>.functions.fnc.fr-par.scw.cloud, no trailing slash)
     metabase_upstream_url: "{{ lookup('env', 'METABASE_UPSTREAM_URL') }}"
     # Existing Metabase admin account the adapter uses to create users and open their sessions
@@ -71,7 +64,7 @@
     sso_session_secret: "{{ lookup('env', 'SSO_SESSION_SECRET') }}"
     sso_allowed_email_domains: "{{ lookup('env', 'SSO_ALLOWED_EMAIL_DOMAINS') | default('dataforgood.fr,quotaclimat.org', true) }}"
     # Metabase groups (exact names) an SSO login may add the user to, from the Keycloak groups of the same name.
-    # Default: the lines of compose/sso/groups.txt (also read by bin/keycloak_create_groups.sh);
+    # Default: the lines of compose/sso/groups.txt;
     # SSO_GROUPS (comma separated) overrides it.
     sso_groups_default: "{{ lookup('file', playbook_dir ~ '/../compose/sso/groups.txt').splitlines() | select | join(',') }}"
     sso_groups: "{{ lookup('env', 'SSO_GROUPS') | default(sso_groups_default, true) }}"

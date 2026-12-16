@@ -22,6 +22,7 @@ value:
               ({
                 "DRY_RUN": (flow_input.dry_run ?? "false"),
                 "MODE": (flow_input.mode ?? "new"),
+                "HIGH_RISK_OF_ADS": (flow_input.high_risk_of_ads ?? "false"),
                 "THEMATIC": flow_input.thematic,
                 "COUNTRY": (flow_input.country ?? "france"),
                 "LOGLEVEL": "INFO",
@@ -63,6 +64,7 @@ schema:
     - mode
     - thematic
     - country
+    - high_risk_of_ads
   properties:
     country:
       type: string
@@ -71,6 +73,15 @@ schema:
         - france
         - belgiumfr
         - belgiumnl
+    high_risk_of_ads:
+      type: string
+      description: If true, a chunk that lost an ad is left out (is_ad), even with
+        a core_term left. For thematics whose ads are hard to remove whole (e.g. black
+        friday). Changing it requires reset mode on.
+      default: "false"
+      enum:
+        - "true"
+        - "false"
     dry_run:
       type: string
       description: Whether to run the flow in dry-run mode. If true, the flow will not

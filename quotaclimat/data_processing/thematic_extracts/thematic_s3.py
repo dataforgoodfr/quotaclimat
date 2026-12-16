@@ -15,9 +15,10 @@
 ### one week before and after), see "ADS" in thematic_s3_utils.py. The texts as read in S3 are kept in
 ### plaintext_normalized*_with_ads. 
 ### is_ad, decided on the text of the chunk only (not its neighbours):
-### - true: no term left outside the exclusions once the ads removed (the text may not be empty, but is off topic)
+### - true: no term left outside the exclusions once the ads removed (the text may not be empty, but is off topic),
+###   or, with HIGH_RISK_OF_ADS, an ad removed from the chunk itself
 ### - false: at least one term left, whether an ad was removed or not (plaintext_normalized differs from
-###   plaintext_normalized_with_ads when one was)
+###   plaintext_normalized_with_ads when one was); with HIGH_RISK_OF_ADS, no ad removed from the chunk
 ### - NULL: ingested, its ads never searched yet (texts and keywords_found as read in S3)
 ### THE QUERIES KEEP ONLY THE ROWS NOT is_ad (the NULL ones are left out too).
 ### The margins (one week before and after each period) are never written to the table: read again in S3 when
@@ -30,6 +31,9 @@
 ### - THEMATIC (mandatory): keywords and periods fetched in yaml (period start included, end excluded)
 ### - COUNTRY (default france): one of utils.COUNTRIES
 ### - DRY_RUN (default false): reads and counts, writes nothing
+### - HIGH_RISK_OF_ADS (default false): true for the thematics whose ads are hard to remove whole (e.g. black
+###   friday): a chunk that lost an ad is is_ad, even with a term left. Changing it needs MODE=reset (a resumed run
+###   recomputes is_ad only on the periods with new chunks).
 ### - MODE (default new): one of MODES
 ###     - new: creates the table, raises if it already exists
 ###     - resume: reads only the days of the periods missing in the table (a stopped run, a period added), then
@@ -68,7 +72,7 @@ REQUIRED_ENV = [
 def load_env() -> None:
     """Read environment variables (credentials and parameters) and expose them as module globals.
     Raises if a required one is missing or invalid."""
-    global THEMATIC, COUNTRY, COUNTRY_CONF, DRY_RUN, MODE, LOGLEVEL
+    global THEMATIC, COUNTRY, COUNTRY_CONF, DRY_RUN, MODE, LOGLEVEL, HIGH_RISK_OF_ADS
     global POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB
     global S3_ACCESS_KEY, S3_SECRET_KEY, S3_ENDPOINT_URL, S3_BUCKET_NAME, S3_REGION
     missing = [k for k in REQUIRED_ENV if not os.getenv(k)]
@@ -83,6 +87,7 @@ def load_env() -> None:
     COUNTRY_CONF = utils.COUNTRIES[COUNTRY]
 
     DRY_RUN = os.getenv("DRY_RUN") == "true"
+    HIGH_RISK_OF_ADS = os.getenv("HIGH_RISK_OF_ADS") == "true"
     MODE = (os.getenv("MODE") or "new").strip().lower()
     if MODE not in MODES:
         raise ValueError(f"MODE must be one of {list(MODES)}, got: {MODE!r}")
@@ -126,6 +131,7 @@ def run() -> None:
         f"THEMATIC = {THEMATIC}\n"
         f"COUNTRY = {COUNTRY} (deducted LANGUAGE = {COUNTRY_CONF['language']})\n"
         f"MODE={MODE}\n"
+        f"HIGH_RISK_OF_ADS={HIGH_RISK_OF_ADS}\n"
     )
     logging.warning(f"[PARAMS] DRY_RUN={DRY_RUN}\n")
 
@@ -255,7 +261,7 @@ def run() -> None:
         for period in periods_to_recompute:
             margin_chunks = s3_utils.read_margin_chunks(_con, period, COUNTRY_CONF, S3_BUCKET_NAME, kw_list,
                                                         exclusions, channel_titles)
-            s3_utils.remove_ads_in_period(_con, table, period, margin_chunks, kw_list, exclusions)
+            s3_utils.remove_ads_in_period(_con, table, period, margin_chunks, kw_list, exclusions, HIGH_RISK_OF_ADS)
 
     ### Checking results
     s3_utils.check_thematic_s3(_con, table, DRY_RUN, n_excluded)

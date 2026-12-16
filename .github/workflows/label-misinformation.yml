@@ -12,6 +12,7 @@ on:
     types: [opened, synchronize]
     paths:
       - 'detect_misinformation/jobs/label_misinformation/**'
+      - '!detect_misinformation/jobs/label_misinformation/**/*.md'
       - 'pyproject.toml'
       - 'poetry.lock'
       - '.github/workflows/label-misinformation.yml'
@@ -20,6 +21,7 @@ on:
       - main
     paths:
       - 'detect_misinformation/jobs/label_misinformation/**'
+      - '!detect_misinformation/jobs/label_misinformation/**/*.md'
       - 'pyproject.toml'
       - 'poetry.lock'
       - '.github/workflows/label-misinformation.yml'

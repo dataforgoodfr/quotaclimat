@@ -178,7 +178,8 @@ def days_in_table(con: duckdb.DuckDBPyConnection, table: str) -> set[date]:
 #    the first word whose context is an ad has this context removed and the reading goes on after it, so a context
 #    is removed whole or not at all, as a stop word; the rest of a long ad is removed only if one of its own
 #    contexts is an ad too. keywords_found is recomputed and a chunk without any term left outside the exclusions
-#    is kept with is_ad = true (the barometre would not keep it: the queries keep only the rows NOT is_ad).
+#    is kept with is_ad = true (the barometre would not keep it: the queries keep only the rows NOT is_ad); with
+#    HIGH_RISK_OF_ADS, so is a chunk whose own text lost an ad, even with a term left.
 # The texts as read in S3 stay in the table (*_with_ads): the ads are found again on them, and on the margins, at
 # each run, for every period with new chunks (is_ad NULL), so that a resumed run gives the same table as a full one.
 # The margins are never written to the table: read again in S3 at each run (find_thematic_chunks_and_adjacent,
@@ -283,10 +284,12 @@ def distinct_chunks(chunks: pd.DataFrame) -> pd.DataFrame:
 
 
 def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dict, margin_chunks: pd.DataFrame,
-                         keywords: list[str], exclusions: list[str]) -> None:
+                         keywords: list[str], exclusions: list[str], high_risk_of_ads: bool = False) -> None:
     """Removes the ads of a period (see ADS), all its rows recomputed from their texts as read in S3:
     1. reads the rows of the period, 2. finds the ads on them and on the margin chunks (read_margin_chunks),
-    3. cleans the texts of every row, recomputes keywords_found and is_ad, 4. writes the rows that changed."""
+    3. cleans the texts of every row, recomputes keywords_found and is_ad, 4. writes the rows that changed.
+    high_risk_of_ads: a chunk whose own text lost an ad is is_ad too, even with a term left (thematics whose ads
+    are hard to remove whole, e.g. black friday)."""
     keywords_regex = utils.terms_to_regex(keywords)
     exclusions_regex = utils.terms_to_regex(exclusions) if exclusions else None
     with_ads_columns = [f"{col}_with_ads" for col in TEXT_COLUMNS]
@@ -316,7 +319,8 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
     ad_hashes = find_ad_hashes(chunks, period["start"] - timedelta(days=AD_MARGIN_DAYS))
 
     ### 3. Every row cleaned from its texts with ads (a missing neighbour stays None); keywords_found
-    # recomputed on the chunk only, is_ad: no term left outside the exclusions
+    # recomputed on the chunk only, is_ad: no term left outside the exclusions (high_risk_of_ads: or an ad removed
+    # from the chunk itself, its neighbours not counted)
     logging.info(f"[ADS] Period {period['id']}: removing {len(ad_hashes)} ad contexts from the {len(rows)} rows "
                  f"of the period and their neighbours")
     new = rows[["id"]].copy()
@@ -326,6 +330,8 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
     new["keywords_found"] = new["plaintext_normalized"].map(lambda t: utils.keywords_found(
         t.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, ""), keywords_regex, exclusions_regex))
     new["is_ad"] = new["keywords_found"] == ""
+    if high_risk_of_ads:
+        new["is_ad"] |= new["plaintext_normalized"] != rows["plaintext_normalized_with_ads"]
 
     ### 4. Only the rows that changed are written (new ads, or is_ad NULL: not cleaned yet); to_update is read by
     # DuckDB from the local DataFrame of the same name
@@ -342,7 +348,8 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
             WHERE t.id = u.id
         """)
     logging.info(f"[ADS] Period {period['id']}: {len(ad_hashes)} ad contexts, {len(to_update)} rows updated, "
-                 f"{int(new['is_ad'].sum())} rows is_ad (no term left without the ads)")
+                 f"{int(new['is_ad'].sum())} rows is_ad (no term left without the ads"
+                 f"{', or an ad removed from the chunk: HIGH_RISK_OF_ADS' if high_risk_of_ads else ''})")
 
 
 ### CHECKING RESULTS
@@ -381,7 +388,8 @@ def check_thematic_s3(con: duckdb.DuckDBPyConnection, table: str, dry_run: bool,
         if total["n_kept"] else None
     logging.info(
         f"[CHECK] {table}: {total['n_chunks']} thematic chunks on {len(report)} channels\n"
-        f"is_ad, no term left once the ads removed (left out by the queries): {total['n_is_ad']}\n"
+        f"is_ad, no term left once the ads removed, or with HIGH_RISK_OF_ADS an ad removed from the chunk "
+        f"(left out by the queries): {total['n_is_ad']}\n"
         f"kept: {total['n_kept']}, of which {total['n_ad_removed']} lost an ad in their own text\n"
         f"kept chunks without neighbour plaintext: {total['missing_prev']} before, {total['missing_next']} after "
         f"({pct_total} % of the sides), program edges included\n"

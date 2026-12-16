@@ -38,7 +38,7 @@ infrastructure/
 │       │   └── terragrunt.hcl
 │       └── template/
 │           ├── instance.tf    # Elastic Metal server (EM-A610R-NVMe), SSH keys, offer/OS
-│           ├── database.tf    # Kestra + GlitchTip + Keycloak databases on managed PG
+│           ├── database.tf    # Kestra + GlitchTip databases on managed PG
 │           ├── s3.tf          # GlitchTip S3 bucket, scoped IAM application + API key
 │           ├── variables.tf
 │           └── outputs.tf
@@ -47,7 +47,7 @@ infrastructure/
 │   ├── kestra/
 │   ├── glitchtip/
 │   ├── windmill/
-│   └── sso/                   # Keycloak + Metabase SSO adapter (adapter/ source built on the host)
+│   └── sso/                   # Metabase SSO adapter (adapter/ source built on the host)
 ├── kestra/
 │   └── flows/                 # Kestra flow definitions (uploaded by Ansible)
 ├── windmill/                  # Windmill copy of the Kestra flows (wmill project, pushed by Ansible)
@@ -63,7 +63,7 @@ infrastructure/
         ├── kestra/            # Orchestrator + secrets/KV provisioning + flow upload
         ├── glitchtip/         # Error tracking + Redis
         ├── windmill/          # Windmill server + workers (Kestra alternative) + secrets sync + flow push
-        └── sso/               # Keycloak + Metabase SSO adapter + Traefik route to the Metabase container
+        └── sso/               # Metabase SSO adapter + Traefik route to the Metabase container
 ```
 
 The root `live/terragrunt.hcl` generates the S3 backend and Scaleway provider configuration for every environment automatically, so there is no duplicated `backend.tf` or `provider.tf` to maintain. Each environment folder only needs a `terragrunt.hcl` with its specific input values.
@@ -208,7 +208,7 @@ cd ansible && cp inventory.yml.j2 inventory.yml
 
 # 5b. Point DNS records to the server IP
 #     traefik.<domain>, kestra.<domain>, glitchtip.<domain>, windmill.<domain>,
-#     keycloak.<domain>, and the Metabase domain (METABASE_DOMAIN)
+#     and the Metabase domain (METABASE_DOMAIN)
 
 # 6. Deploy services
 cd .. && make ansible
@@ -220,7 +220,7 @@ cd .. && make ansible
 make tags=kestra ansible     # Redeploy Kestra + re-upload flows + sync secrets
 make tags=glitchtip ansible  # Redeploy GlitchTip only
 make tags=windmill ansible   # Redeploy Windmill + sync secrets + push flows
-make tags=sso ansible        # Redeploy Keycloak + the Metabase SSO adapter + the Traefik route to Metabase
+make tags=sso ansible        # Redeploy the Metabase SSO adapter + the Traefik route to Metabase
 ```
 
 [Windmill](https://www.windmill.dev/docs/advanced/self_host) (Kestra alternative) runs as a server plus default, native and `dbt` workers (`compose/windmill/docker-compose.yml.j2`, role `windmill`), on its own `windmill` database on the managed Postgres. Traefik routes `WINDMILL_DOMAIN` to the server (port 8000) with automatic TLS. Set `WINDMILL_DOMAIN`, `WINDMILL_DB_USER`, `WINDMILL_DB_PASSWORD`, `WINDMILL_DB_NAME` in `.env.secrets` and `TF_VAR_postgres_password_windmill` (same value as `WINDMILL_DB_PASSWORD`) for OpenTofu. First login is `admin@windmill.dev` / `changeme`: change it right away.
@@ -241,37 +241,49 @@ Before removing Windmill, apply once with `TF_VAR_windmill_bootstrap=true`: the 
 GlitchTip stores files and archived events/logs (DuckDB cold storage) in S3. After `make env=prod target=orchestrator tg-apply`, copy the `glitchtip_s3_*` outputs into `GLITCHTIP_S3_ACCESS_KEY`, `GLITCHTIP_S3_SECRET_KEY` and `GLITCHTIP_S3_BUCKET` in `.env.secrets` (rendered by `compose/glitchtip/.env.s3.j2`). Invitation emails go through [Brevo](https://www.brevo.com) SMTP (`compose/glitchtip/.env.email.j2`, loaded after `.env`). Verify the `quotaclimat.org` domain in Brevo (DKIM/DMARC), create an SMTP key (SMTP & API), then set in `.env.secrets`: `BREVO_SMTP_LOGIN` (Brevo login email), `BREVO_SMTP_KEY`, and optionally `GLITCHTIP_FROM_EMAIL` (default `glitchtip@quotaclimat.org`), `BREVO_SMTP_HOST` (default `smtp-relay.brevo.com`), `BREVO_SMTP_PORT` (default `587`). Without `BREVO_SMTP_LOGIN`/`BREVO_SMTP_KEY`, emails are only printed in the container logs (`consolemail://`). Redeploy with `make tags=glitchtip ansible`. If sending fails, check the Brevo logs and try port 465 with `smtp+ssl` in the template.
 The managed Postgres sets `max_locks_per_transaction = 512` for GlitchTip (`live/barometre/template/database.tf`).
 
-### Metabase SSO (Keycloak + adapter)
+### Metabase SSO (adapter + external Keycloak)
 
-Metabase Community has no OIDC/SAML, so [Keycloak](https://www.keycloak.org) (identity provider: users with a password, invited from its console) is paired with a small FastAPI adapter (`compose/sso/adapter/app.py`) that turns a Keycloak OIDC login into a Metabase session. Role `sso` (`compose/sso/docker-compose.yml.j2`, `ansible/roles/sso/`) deploys both on the orchestrator host, behind the shared Traefik. How it works, with diagrams (topology, sign-in, page guard, sign-out): [`docs/metabase_sso.md`](../docs/metabase_sso.md).
+Metabase Community has no OIDC/SAML, so a small FastAPI adapter (`compose/sso/adapter/app.py`) turns a Keycloak OIDC login into a Metabase session. **Keycloak runs on a separate cluster, outside this repo**: the role `sso` (`compose/sso/docker-compose.yml.j2`, `ansible/roles/sso/`) only deploys the adapter on the orchestrator host, behind the shared Traefik, as an ordinary OIDC client. How it works, with diagrams: [`docs/metabase_sso.md`](../docs/metabase_sso.md).
 
-**Two separate services.** Keycloak and the adapter are deliberately not on the same Docker network: Keycloak is on `sso-keycloak`, the adapter on `sso-adapter`, and only Traefik is on both (the networks are created by the `traefik` role, declared external in `compose/traefik/docker-compose.yml`, and each container tells Traefik which one to use with `traefik.docker.network`). They cannot reach each other by container name: the adapter reads Keycloak on its public URL (`OIDC_DISCOVERY_URL`, `https://<KEYCLOAK_DOMAIN>/realms/<realm>/.well-known/openid-configuration`), like it would an identity provider run by someone else, and does not depend on Keycloak at startup. There is no Google login: users are Keycloak users. The Keycloak admin API is not used by default (the adapter turns it off when `KC_ADMIN_CLIENT_SECRET` is empty), so groups are managed in Keycloak only.
+The adapter is on its own Docker network, `sso-adapter`, shared with Traefik only (created by the `traefik` role). It reaches Keycloak on its public URL and does not need it at startup.
 
 **How a request flows.** Metabase itself is a Scaleway serverless container, outside this host. Traefik serves the Metabase domain (`METABASE_DOMAIN`) with these routers: the adapter's (docker labels, priority 100/110) takes `/sso/*`, `/auth/login`, `/` without a `metabase.SESSION` cookie and Metabase's sign-out; `metabase-pages` (priority 50) takes every **page navigation** (the browser marks it with `Sec-Fetch-Mode: navigate`) and first asks the adapter, through Traefik's forwardAuth (`/sso/auth-check`), whether the session cookie is still valid in Metabase; everything else (API calls, scripts, images, other clients) goes straight to the container (`metabase`, priority 10; all three in `compose/traefik/dynamic/metabase.yml.j2`, Traefik file provider, `passHostHeader: false` because Scaleway routes a container by its own Host header). The adapter must share the Metabase hostname: the `metabase.SESSION` cookie is host-scoped.
 
 **Keycloak is always the way in.** Metabase is a single-page app: when it finds no valid session it shows its own login form from inside the browser, where no request exists for Traefik to redirect. Checking that the cookie exists is not enough (a stale or expired one lets the page load), hence the forward-auth guard: a navigation without a valid session is redirected to Keycloak, including deep links such as `/dashboard/1`. Not guarded: `/public` and `/embed` (links meant for visitors without an account), API calls and assets (an XHR must get its 401, not an HTML redirect), and clients that are not browsers (no `Sec-Fetch-Mode`). If the adapter is down, page navigations fail instead of reaching Metabase. If Metabase refuses a session the adapter has just created (within 15 s), the adapter answers 502 with an explanation instead of looping through Keycloak. One gap remains: a session that expires while a page is already open is only caught at the next page load, because the browser then navigates inside the app.
 
+**What Keycloak's administrator sets up** (in their console), one client for the adapter:
+
+| Setting | Value |
+|---|---|
+| Client type | OpenID Connect, ID `metabase-sso` (another ID goes in `SSO_CLIENT_ID`) |
+| Client authentication | On (confidential client, with a secret); standard flow only |
+| Valid redirect URI | `https://<METABASE_DOMAIN>/sso/callback/keycloak` |
+| Valid post logout redirect URI | `https://<METABASE_DOMAIN>/sso/` |
+| PKCE (advanced settings) | `S256` |
+| Scopes | `email` and `profile` |
+| Mapper (only to grant groups) | Group Membership, claim name `groups`, full path off, in the ID token and userinfo |
+| Users | with an email marked as verified: the adapter refuses the others |
+
+They send back the realm's discovery URL (`https://<keycloak>/realms/<realm>/.well-known/openid-configuration`) and the client secret.
+
 **Setup**
-1. OpenTofu: set `TF_VAR_postgres_password_keycloak` (same value as `KEYCLOAK_DB_PASSWORD`) and apply `live/orchestrator` (`keycloak` user, database and privilege on the shared managed Postgres, like Kestra and GlitchTip; Keycloak 26 needs Postgres 13+).
-2. Users are created in the Keycloak console (see "Inviting users"). The adapter enforces `SSO_ALLOWED_EMAIL_DOMAINS` (default `dataforgood.fr,quotaclimat.org`); `SSO_ALLOW_ANY_DOMAIN=true` lets users from other domains in. It also refuses a user whose email is not verified: with SMTP configured the realm requires the verification at the first login, otherwise tick *Email verified* when creating the user.
-3. Metabase container: set `MB_SITE_URL=https://<METABASE_DOMAIN>`. The adapter needs an existing Metabase admin account (`SSO_METABASE_ADMIN_EMAIL`/`SSO_METABASE_ADMIN_PASSWORD`); the adapter's first-time setup only runs on a fresh Metabase.
-4. DNS: `KEYCLOAK_DOMAIN` and `METABASE_DOMAIN` to the server IP (the Metabase domain moves from the container to Traefik).
-5. `.env.secrets`: `KEYCLOAK_*`, `METABASE_DOMAIN`, `METABASE_UPSTREAM_URL` (container URL without trailing slash), `SSO_*` (see `.env.secrets.dist`), then `make tags=sso ansible`. `KEYCLOAK_ADMIN_ALLOWED_IPS` (comma separated CIDRs) restricts `/admin` and `/realms/master`; empty leaves the admin console public. Invitation emails use the same Brevo SMTP credentials as GlitchTip (`KEYCLOAK_FROM_EMAIL`, default `sso@quotaclimat.org`).
+1. `.env.secrets`: `SSO_OIDC_DISCOVERY_URL`, `SSO_CLIENT_SECRET`, `SSO_CLIENT_ID` (optional, `metabase-sso`), `SSO_SESSION_SECRET`, `SSO_METABASE_ADMIN_EMAIL`, `SSO_METABASE_ADMIN_PASSWORD`, `METABASE_DOMAIN`, `METABASE_UPSTREAM_URL` (container URL without trailing slash).
+2. Metabase container: `MB_SITE_URL=https://<METABASE_DOMAIN>`. The adapter needs an existing Metabase admin account.
+3. DNS: `METABASE_DOMAIN` to the server IP.
+4. `make tags=traefik,sso ansible`. The role stops with the variable's name if a required one is empty, and before changing the SSO containers if the discovery URL does not answer (Traefik is already updated by then).
 
-**First login: Metabase groups to Keycloak (optional, off by default).** The adapter code can copy, at a user's first login, their Metabase groups into the Keycloak groups of the same name (limited to `SSO_GROUPS`, marker group `sso-metabase-synced`). It needs a Keycloak client with a service account (`manage-users`, `view-users`, `query-groups`) and its secret in the adapter's `KC_ADMIN_CLIENT_SECRET`, `KC_URL` and `KC_REALM`; none of this is deployed by the role any more, so with Keycloak and the adapter on separate networks the feature is off and groups are maintained in Keycloak only. Each login still adds the user, in Metabase, to the groups Keycloak gives them (additive, below).
+**Who can sign in.** Any user of the realm with a verified email in `SSO_ALLOWED_EMAIL_DOMAINS` (default `dataforgood.fr,quotaclimat.org`); `SSO_ALLOW_ANY_DOMAIN=true` removes that limit, so leave it `false` unless every user of the realm should get in. Accounts are matched by email: whoever administers Keycloak can sign in as any Metabase user of an allowed domain, except the adapter's admin account.
 
-**Inviting users**: Keycloak admin console, realm `KEYCLOAK_REALM`, Users, Add user (email, and *Email verified* unless the realm's SMTP verification applies), then Credentials, send the update-password email. There is no other way to sign in: no Google, no self-registration.
+**Which Metabase groups a login grants.** By default SSO grants one group only: **`Droit à l'info - publique`**. At every login the adapter adds the user to the groups of `SSO_DEFAULT_GROUPS` (default `Droit à l'info - publique`), whatever Keycloak says, so a user without any Keycloak group still gets it. On top of that it adds the user to the **existing** Metabase groups whose name equals one of their Keycloak groups, but only for the names of `SSO_GROUPS` (default: the lines of `compose/sso/groups.txt`, exact names, which holds the same one group). Whatever other group Keycloak sends (`Administrators`, `Belgique`...) is ignored: to let SSO grant more, add names to `compose/sso/groups.txt` (or set `SSO_GROUPS`). The group must already exist in Metabase with exactly that name; if it does not, the adapter logs a warning and the user only has Metabase's built-in *All Users* group. The adapter assigns memberships only: what the group lets people see is set in Metabase (Admin, Permissions), and everyone is also in *All Users*, so keep that group's permissions at the minimum. Accounts that already exist keep every group they had (nothing is ever removed). Keycloak's administrator creates the groups there, with the same names. This is additive: it never creates, renames or empties a group, never changes its permissions, and never removes a membership, so a user removed from a Keycloak group keeps the Metabase group until you remove it in Metabase. If you ever add `Administrators` to `SSO_GROUPS`, a Keycloak group of that name makes its members Metabase admins.
 
-**Which Metabase groups a login grants.** By default SSO grants one group only: **`Droit à l'info - publique`**. At every login the adapter adds the user to the groups of `SSO_DEFAULT_GROUPS` (default `Droit à l'info - publique`), whatever Keycloak says, so a user without any Keycloak group still gets it. On top of that it adds the user to the **existing** Metabase groups whose name equals one of their Keycloak groups, but only for the names of `SSO_GROUPS` (default: the lines of `compose/sso/groups.txt`, exact names, the single list shared by the playbook and the script below, which holds the same one group). Whatever other group Keycloak sends (`Administrators`, `Belgique`...) is ignored: to let SSO grant more, add names to `compose/sso/groups.txt` (or set `SSO_GROUPS`). The group must already exist in Metabase with exactly that name; if it does not, the adapter logs a warning and the user only has Metabase's built-in *All Users* group. The adapter assigns memberships only: what the group lets people see is set in Metabase (Admin, Permissions), and everyone is also in *All Users*, so keep that group's permissions at the minimum. Accounts that already exist keep every group they had (nothing is ever removed). Create the Keycloak groups of `SSO_GROUPS` with `make keycloak-groups` (`dry=1` to only list what would be created): `bin/keycloak_create_groups.sh` calls Keycloak's admin API from your machine with `KEYCLOAK_DOMAIN`, `KEYCLOAK_ADMIN_USER`, `KEYCLOAK_ADMIN_PASSWORD` and `KEYCLOAK_REALM`, is idempotent, and only creates names (no members, no permissions); run it from an address allowed by `KEYCLOAK_ADMIN_ALLOWED_IPS` if you set it. This is additive: it never creates, renames or empties a group, never changes its permissions, and never removes a membership, so a user removed from a Keycloak group keeps the Metabase group until you remove it in Metabase. If you ever add `Administrators` to `SSO_GROUPS`, a Keycloak group of that name makes its members Metabase admins.
+**Moving from the Keycloak that ran on this host**: `make tags=traefik,sso ansible` removes its container and realm file. The users and passwords of that Keycloak are not transferred. Afterwards, `docker network rm sso-keycloak` on the server removes the unused network. Its database, user and privilege (`live/orchestrator`) have been removed from OpenTofu and deleted. The `KEYCLOAK_*` variables of `.env.secrets` and `TF_VAR_postgres_password_keycloak` are not read any more.
 
 **Caveats**
-- The realm (`compose/sso/realm.json.j2`) is imported on Keycloak's first start only: later changes to the file are ignored, edit the realm in the console (or delete it and redeploy). The exception is the client secret: at every deploy the role (`compose/sso/sync_keycloak.sh`, run inside the container) sets the secret of the client `metabase-sso` from `SSO_CLIENT_SECRET`, so a value that was empty or different at the first start is corrected by the next `make tags=sso ansible`. It logs in with `KEYCLOAK_ADMIN_USER`/`KEYCLOAK_ADMIN_PASSWORD`: if you changed that admin's password in the console, update `.env.secrets` too. The deploy stops with the name of the variable when a required secret is empty. A Keycloak that was deployed with the earlier version of the realm still has the Google identity provider (the login page shows a Google button) and the client `metabase-sso-admin`: delete them once in the console (Identity providers, Google, Delete; Clients, `metabase-sso-admin`, Delete). `SSO_GOOGLE_CLIENT_ID`, `SSO_GOOGLE_CLIENT_SECRET` and `SSO_ADMIN_CLIENT_SECRET` are not read any more and can be removed from `.env.secrets`.
-- **Public URL from the adapter**: the adapter reaches Keycloak through the server's own public address (DNS, then Traefik). If that does not work on the host (Docker or firewall setup), check it before deploying with `docker network create t && docker run --rm --network t curlimages/curl -sSI https://<KEYCLOAK_DOMAIN>/realms/<KEYCLOAK_REALM>/.well-known/openid-configuration`, then `docker network rm t`. The fallback is a network alias on Traefik, on `sso-adapter`, equal to the Keycloak domain.
-- **Traefik** is recreated when the networks are added, which interrupts every UI behind it (Kestra, GlitchTip, Windmill) for a few seconds; running jobs are not affected.
+- **Reaching Keycloak**: the adapter must reach it from the server. Check with `docker network create t && docker run --rm --network t curlimages/curl -sSI <SSO_OIDC_DISCOVERY_URL>`, then `docker network rm t`.
 - The adapter sets a random password on each SSO login and never shows it: a user who had a local Metabase password loses it, and users are matched by email. Keep a break-glass admin that never signs in through SSO.
 - The Metabase container stays reachable at its own `*.functions.fnc.fr-par.scw.cloud` URL, which bypasses SSO (password login still works there). Set the container to private and send its `X-Auth-Token` from Traefik to close it.
 - Disabling a user in Keycloak does not end an existing Metabase session before it expires.
-- **Sign out**: Metabase's own "Sign out" ends only the Metabase session, and the reload that follows would sign the user straight back in through the still-open Keycloak session. Traefik therefore sends `DELETE /api/session` (and only that call) to the adapter (router `sso-logout`, `compose/sso/docker-compose.yml.j2`): it ends the Metabase session as Metabase would, then the next page load (`/` or `/auth/login`) is redirected to Keycloak's end-session address with the user's ID token as hint, and comes back to `/sso/`, which shows Keycloak's sign-in page. The client `metabase-sso` must list `https://<METABASE_DOMAIN>/sso/` as a post-logout redirect URI (the realm import does; if you changed `METABASE_DOMAIN` after the first start, fix it in the console). After signing out, Keycloak asks for the password again.
+- **Sign out**: Metabase's own "Sign out" ends only the Metabase session, and the reload that follows would sign the user straight back in through the still-open Keycloak session. Traefik therefore sends `DELETE /api/session` (and only that call) to the adapter (router `sso-logout`, `compose/sso/docker-compose.yml.j2`): it ends the Metabase session as Metabase would, then the next page load (`/` or `/auth/login`) is redirected to Keycloak's end-session address with the user's ID token as hint, and comes back to `/sso/`, which shows Keycloak's sign-in page. The client `metabase-sso` must list `https://<METABASE_DOMAIN>/sso/` as a post-logout redirect URI (set by Keycloak's administrator, and to change if `METABASE_DOMAIN` changes). After signing out, Keycloak asks for the password again.
 - Keep the adapter at one replica: its per-user lock and the ID tokens it keeps for the sign-out are in memory. After an adapter restart, users already signed in are asked by Keycloak to confirm the sign-out (their ID token is unknown).
 
 ### Metabase (in `live/barometre`)
@@ -522,9 +534,6 @@ Resources marked *per country* are `for_each` over the `countries` input (addres
 | RDB user | `scaleway_rdb_user.glitchtip` | GlitchTip app DB user |
 | RDB database | `scaleway_rdb_database.glitchtip` | GlitchTip database |
 | RDB privilege | `scaleway_rdb_privilege.glitchtip` | Grants for `glitchtip` user |
-| RDB user | `scaleway_rdb_user.keycloak` | Keycloak app DB user |
-| RDB database | `scaleway_rdb_database.keycloak` | Keycloak database |
-| RDB privilege | `scaleway_rdb_privilege.keycloak` | Grants for `keycloak` user |
 | RDB user | `scaleway_rdb_user.windmill` | Windmill app DB user, Scaleway admin only while `TF_VAR_windmill_bootstrap=true` |
 | Terraform data | `terraform_data.windmill_database` | Creates the `windmill` database (owned by the `windmill` user) and the `windmill_admin`/`windmill_user` roles with `psql`; drops them on destroy |
 | IAM SSH key | `scaleway_iam_ssh_key.paul_gabriel` | SSH access to the baremetal server |

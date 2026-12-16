@@ -51,27 +51,6 @@ resource "scaleway_rdb_privilege" "glitchtip" {
   depends_on    = [scaleway_rdb_user.glitchtip, scaleway_rdb_database.glitchtip]
 }
 
-# --- Keycloak (role sso) ---
-
-resource "scaleway_rdb_user" "keycloak" {
-  instance_id = data.scaleway_rdb_instance.shared.id
-  name        = "keycloak"
-  password    = var.postgres_password_keycloak
-}
-
-resource "scaleway_rdb_database" "keycloak" {
-  instance_id = data.scaleway_rdb_instance.shared.id
-  name        = "keycloak"
-}
-
-resource "scaleway_rdb_privilege" "keycloak" {
-  instance_id   = data.scaleway_rdb_instance.shared.id
-  user_name     = scaleway_rdb_user.keycloak.name
-  database_name = scaleway_rdb_database.keycloak.name
-  permission    = "all"
-  depends_on    = [scaleway_rdb_user.keycloak, scaleway_rdb_database.keycloak]
-}
-
 # --- Windmill ---
 # Only the user: the windmill database is created and owned by this user itself (grants.tf), so that it owns the
 # `public` schema and can grant it to the Windmill roles. is_admin (CREATEDB + CREATEROLE) is only needed while

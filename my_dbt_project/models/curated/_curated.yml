@@ -82,7 +82,7 @@ models:
       Une ligne = une diffusion d'un spot publicitaire sur une chaîne française, détectée automatiquement et classée par secteur, catégorie de produit et marque.
       Période : depuis le 29 septembre 2025, début de l'analyse des publicités. Chaînes : chaînes de télévision françaises dont la publicité est analysée.
       Usage : compter les diffusions (une ligne = une diffusion) ou sommer leur durée (`duree_sec`) par secteur, marque, chaîne, jour ou programme ; voir quelles publicités passent autour des programmes et près des cas de mésinformation ; regarder ou écouter une diffusion (`lien_mediatree`, `lien_sauvegarde`, `lien_visualiseur`).
-      Pièges : un même spot diffusé plusieurs fois a plusieurs lignes, avec le même `spot_id` : compter les lignes pour le nombre de diffusions, les `spot_id` distincts pour le nombre de spots différents. Le classement (secteur, catégorie, marque) est automatique et peut se tromper : un chiffre publié se vérifie sur des exemples. Une marque absente de l'inventaire des marques garde l'orthographe détectée.
+      Pièges : un même spot diffusé plusieurs fois a plusieurs lignes, avec le même `spot_id` : compter les lignes pour le nombre de diffusions, les `spot_id` distincts pour le nombre de spots différents. Le classement (secteur, catégorie, marque) est automatique et peut se tromper : un chiffre publié se vérifie sur des exemples. Une marque absente de l'inventaire des marques garde l'orthographe détectée. Le `produit` est un texte libre du modèle, non harmonisé.
       Source : détection et classement des publicités (pipeline advertising), table analytics.publicites.
     config:
       meta:
@@ -241,6 +241,14 @@ models:
           meta:
             libelle: Société mère
             type_metabase: type/Company
+      - name: produit
+        data_type: text
+        description: >-
+          Produit ou service mis en avant par la publicité, tel que nommé par le modèle de langage qui la classe (ex. « Clio E-Tech », « livret A », « forfait mobile 5G »). Vide quand le modèle n'en a pas identifié, en particulier pour une publicité qui promeut la marque elle-même plutôt qu'un produit. Texte libre, non harmonisé : un même produit peut être écrit de plusieurs façons, et le modèle donne parfois un type de produit (« voiture électrique ») plutôt qu'un nom. Pour compter par produit, regrouper d'abord par `marque`, et vérifier les orthographes sur des exemples. Une correction manuelle de la marque ne change pas ce produit.
+        config:
+          meta:
+            libelle: Produit
+            type_metabase: type/Category
       - name: classement_par
         data_type: text
         description: "Méthode qui a classé la publicité : « dictionnaire » quand la marque figure dans le dictionnaire de l'Observatoire (classement le plus fiable), « modèle de langage » quand un modèle de langage a déterminé la catégorie, « repris des morceaux » pour une publicité que la détection avait coupée en morceaux, reconstituée ensuite, qui reprend la marque, le secteur et la catégorie de ses morceaux (chaque morceau classé par le dictionnaire ou par un modèle de langage) : ceux sur lesquels ils s'accordent, sinon ceux des morceaux qui couvrent la plus grande durée de la publicité, « en cours » quand le classement n'est pas terminé."

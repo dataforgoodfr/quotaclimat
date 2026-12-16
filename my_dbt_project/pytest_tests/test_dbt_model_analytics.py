@@ -207,15 +207,22 @@ def create_advertising_tables(db_connection):
         cur.execute("""
             INSERT INTO advertising.ad (
                 id, first_detection_date, duration_sec, chunks, fragment_type,
-                prediction_status, predicted_sector, predicted_product_category, predicted_brand
+                prediction_status, predicted_sector, predicted_product_category, predicted_brand, prediction
             ) VALUES
-                ('pytest_ad_1', '2000-01-01', 30, '[]', 'AD', 'subcat_done', 'PYTEST_AUTO', 'PYTEST_AUTO_EV', 'Pytest Škoda'),
-                ('pytest_ad_2', '2000-01-01', 20, '[]', 'AD', 'dict_tier1', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
-                ('pytest_ad_3', '2000-01-01', 10, '[]', 'AD', 'pending', NULL, NULL, 'Pytest Škoda'),
+                -- product of the ad_type entry, trimmed
+                ('pytest_ad_1', '2000-01-01', 30, '[]', 'AD', 'subcat_done', 'PYTEST_AUTO', 'PYTEST_AUTO_EV', 'Pytest Škoda',
+                 '[{"stage": "ad_type", "raw_response": {"brand_name": "Škoda", "product_name": " Pytest Enyaq "}},
+                   {"stage": "dict_match", "product_name": "not this one"}]'),
+                -- "null" answered as text: no product
+                ('pytest_ad_2', '2000-01-01', 20, '[]', 'AD', 'dict_tier1', 'PYTEST_FOOD', NULL, 'Pytest Biscuits',
+                 '[{"stage": "ad_type", "raw_response": {"product_name": "null"}}]'),
+                ('pytest_ad_3', '2000-01-01', 10, '[]', 'AD', 'pending', NULL, NULL, 'Pytest Škoda', NULL),
                 -- classified, then corrected by hand to another content type: left out of publicites
-                ('pytest_other', '2000-01-01', 15, '[]', 'OTHER', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits'),
-                -- sponsorship rules (macros/sponsorship_slot.sql), occurrences of 2000 (no program, no keyword)
-                ('pytest_ad_sponsor', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits')
+                ('pytest_other', '2000-01-01', 15, '[]', 'OTHER', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits', NULL),
+                -- sponsorship rules (macros/sponsorship_slot.sql), occurrences of 2000 (no program, no keyword);
+                -- prediction not a list (old rows): no product
+                ('pytest_ad_sponsor', '2000-01-01', 8, '[]', 'AD', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits',
+                 '{"product_name": "not a list"}')
         """)
         cur.execute("""
             INSERT INTO advertising.ad_occurrence (id, deleted_at, occurrence_date, channel_name, ad_id) VALUES
@@ -1393,6 +1400,25 @@ def test_publicites_brand_companies(db_connection):
         # brand_name: the spelling of ad_brands
         ("pytest_occ_1", "Pytest Škoda", "PYTEST SKODA", "Pytest Volkswagen", "Pytest Porsche SE"),
         ("pytest_occ_2", "Pytest Biscuits", "Pytest Biscuits", "Pytest Biscuits Company", "Pytest Biscuits Company"),
+    ]
+
+
+def test_publicites_product_name(db_connection):
+    """product_name: the one of the ad_type entry of the prediction, trimmed; NULL for a "null" answer and for a
+    prediction that is not a list. curated.publicite gives it as produit."""
+    with db_connection.cursor() as cur:
+        cur.execute("""
+            SELECT DISTINCT p.ad_id, p.product_name, c.produit
+            FROM analytics.publicites p
+            JOIN curated.publicite c ON c.publicite_id = p.occurrence_id
+            WHERE p.ad_id IN ('pytest_ad_1', 'pytest_ad_2', 'pytest_ad_sponsor')
+            ORDER BY p.ad_id
+        """)
+        rows = cur.fetchall()
+    assert rows == [
+        ("pytest_ad_1", "Pytest Enyaq", "Pytest Enyaq"),
+        ("pytest_ad_2", None, None),
+        ("pytest_ad_sponsor", None, None),
     ]
 
 

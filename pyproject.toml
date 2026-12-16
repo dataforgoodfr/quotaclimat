@@ -1,6 +1,6 @@
 [project]
 name = "quotaclimat"
-version = "2.1.339"
+version = "2.1.340"
 description = ""
 authors = [
     {name = "Rambier Estelle", "email"="estelle.rambier@hotmail.fr"},

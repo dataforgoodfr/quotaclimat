@@ -541,6 +541,12 @@ models:
         description: >
           Ultimate parent company of the company of the predicted brand (see ad_brands.brand_ultimate_parent),
           the predicted brand itself when it is not in ad_brands. NULL when no brand was predicted.
+      - name: product_name
+        description: >-
+          Product or service advertised, as named by the classification model (product_name of the ad_type entry
+          of advertising.ad.prediction, trimmed), e.g. "Clio E-Tech", "livret A". NULL when the model gave none
+          (ad promoting the brand itself, product not identified; "null" / "none" answers count as none). Not
+          normalised: the same product can be spelled several ways. Not changed by a manual brand correction.
       - name: mesinfo_distance_sec
         description: >
           Distance in seconds (absolute value) to the nearest validated misinformation on the same

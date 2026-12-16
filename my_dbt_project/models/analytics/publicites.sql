@@ -15,12 +15,34 @@
     labels are left empty instead of failing the run.
     Programs before / after the tunnel of the occurrence (see ad_tunnel_programs): id in analytics.program
     (monitored programs, split into their emissions when known), label and gap.
+    Product (product_name): the product or service named by the classification model (stage ad_type of
+    advertising.ad.prediction, field product_name of its raw_response), kept as written by the model.
     Index on occurrence_date for the queries on a period (Metabase). -#}
 WITH sector_ref AS (
   {{ source_or_empty('advertising', 'ad_sectors', ['sector_code', 'sector_label_fr']) }}
 ),
 cat_ref AS (
   {{ source_or_empty('advertising', 'ad_categories', ['cat_code', 'product_category_fr']) }}
+),
+ad_product AS (
+  -- one parse of the prediction per ad, not per occurrence. prediction is a list of stage entries (a few old
+  -- rows are not a list: no product). A merged ad keeps the ad_type entry of its longest piece.
+  SELECT
+    a.id AS ad_id,
+    CASE WHEN lower(btrim(pn.product_name)) NOT IN ('', 'null', 'none')
+      THEN btrim(pn.product_name)
+    END AS product_name
+  FROM {{ source('advertising', 'ad') }} a
+  CROSS JOIN LATERAL (
+    SELECT e -> 'raw_response' ->> 'product_name' AS product_name
+    FROM json_array_elements(
+      CASE WHEN json_typeof(a.prediction) = 'array' THEN a.prediction ELSE '[]'::json END
+    ) e
+    WHERE e ->> 'stage' = 'ad_type'
+    LIMIT 1
+  ) pn
+  WHERE a.prediction_status IN ({{ final_prediction_statuses() }})
+    AND a.fragment_type = 'AD'
 ),
 channel_ref AS (
   SELECT DISTINCT
@@ -52,6 +74,7 @@ SELECT
   -- company / ultimate parent company of the brand (see ad_brands), the predicted brand itself when not listed
   COALESCE(br.brand_company, a.predicted_brand) AS brand_company,
   COALESCE(br.brand_ultimate_parent, a.predicted_brand) AS brand_ultimate_parent,
+  pr.product_name,
   a.prediction_status,
   a.prediction_confidence,
   s.sector_label_fr,
@@ -71,6 +94,7 @@ JOIN {{ source('advertising', 'ad') }} a ON occ.ad_id = a.id
 LEFT JOIN sector_ref  s  ON s.sector_code  = a.predicted_sector
 LEFT JOIN cat_ref     c  ON c.cat_code     = a.predicted_product_category
 LEFT JOIN channel_ref ch ON ch.channel_name = occ.channel_name
+LEFT JOIN ad_product pr ON pr.ad_id = a.id
 LEFT JOIN {{ ref('ad_brands') }} br ON br.brand_key = {{ name_key('a.predicted_brand') }}
 -- inner join: the ad detection keeps inserting occurrences while dbt runs, so an occurrence inserted after
 -- ad_occurrence_tunnels was built would have no tunnel (nor tunnel programs). It is left out until the next build.

@@ -19,16 +19,29 @@
       SSO_METABASE_ADMIN_EMAIL: "{{ sso_metabase_admin_email }}"
       SSO_METABASE_ADMIN_PASSWORD: "{{ sso_metabase_admin_password }}"
 
-# Checked before anything is changed: a wrong address leaves the running containers untouched
-- name: Check that the identity provider answers at the discovery URL
+# Checked before the SSO containers are changed. Redirects are not followed, and the answer must be an OIDC
+# discovery document: an application behind a login page would redirect to it and answer 200.
+- name: Read the identity provider's discovery document
   uri:
     url: "{{ sso_oidc_discovery_url }}"
-    return_content: false
+    follow_redirects: none
+    return_content: true
   register: sso_discovery
   retries: 3
   delay: 5
-  until: sso_discovery.status == 200
+  until: sso_discovery.json is defined and sso_discovery.json.issuer is defined
   changed_when: false
+  ignore_errors: true
+
+- name: Check that the discovery URL is an identity provider
+  assert:
+    that:
+      - sso_discovery.json is defined
+      - sso_discovery.json.issuer is defined
+    fail_msg: >-
+      SSO_OIDC_DISCOVERY_URL does not return an OIDC discovery document (HTTP {{ sso_discovery.status | default('?') }}):
+      it must be https://<keycloak host>/realms/<realm>/.well-known/openid-configuration
+    quiet: true
 
 - name: Create sso directory
   file:

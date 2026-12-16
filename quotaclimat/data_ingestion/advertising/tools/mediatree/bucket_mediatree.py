@@ -389,6 +389,71 @@ async def download_days_audio_parts(
     )
 
 
+async def _run_ffmpeg_tool(*args: str) -> tuple[int, str, str]:
+    process = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await process.communicate()
+    return (
+        process.returncode,
+        stdout.decode(errors="replace"),
+        stderr.decode(errors="replace"),
+    )
+
+
+async def _probed_as_mp3(path: str) -> bool:
+    """Whether ffmpeg, guessing the format from the content, reads `path` as mp3.
+
+    A sound mp3 of mediatree can hold, in its audio data, bytes that look like the start of a
+    CAVS video (00 00 01 B0 ...): ffmpeg then takes it for a `cavsvideo` without audio, and a
+    merge fails with "Output file #0 does not contain any stream" (tf1 2026-11-04 19:40 UTC).
+    """
+    returncode, stdout, _ = await _run_ffmpeg_tool(
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=format_name",
+        "-of",
+        "csv=p=0",
+        path,
+    )
+    return returncode == 0 and stdout.strip() == "mp3"
+
+
+async def _remux_mp3_to_mka(
+    path: str, dest_dir: str, inpoint: timedelta | None = None
+) -> str:
+    """Copy (no re-encoding) the mp3 part `path`, read as mp3, into a Matroska file of `dest_dir`,
+    whose format ffmpeg cannot mistake. Returns its path.
+
+    `inpoint` is skipped here, by the mp3 demuxer, which cuts it exactly: the concat demuxer cuts a
+    Matroska file at its clusters and would keep the audio before an inpoint longer than a frame.
+    """
+    mka_path = os.path.join(
+        dest_dir, f"{os.path.splitext(os.path.basename(path))[0]}.mka"
+    )
+    returncode, _, stderr = await _run_ffmpeg_tool(
+        "ffmpeg",
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "mp3",
+        *(["-ss", str(inpoint.total_seconds())] if inpoint else []),
+        "-i",
+        path,
+        "-c",
+        "copy",
+        mka_path,
+    )
+    if returncode != 0:
+        raise RuntimeError(f"ffmpeg failed to remux {path} to Matroska: {stderr}")
+    return mka_path
+
+
 async def _merge_audio_parts(
     part_paths: list[str],
     output_path: str,
@@ -406,6 +471,14 @@ async def _merge_audio_parts(
     `trim_start`/`trim_duration` cut the concatenated audio down to the originally
     requested segment, since the parts cover the enclosing 2-minutes intervals and
     can therefore extend before/after the requested start/end dates.
+
+    The concat demuxer guesses the format of each part from its content, and cannot be told it.
+    When a part is not read as mp3 (see `_probed_as_mp3`), every part is first copied into
+    Matroska (`_remux_mp3_to_mka`, no re-encoding), its inpoint skipped by that copy: all of them,
+    since parts in different containers break the timestamps of the concatenation. Measured on
+    noise, the result has the start and the length of the mp3 path to one frame (24 ms): the same
+    audio with ffmpeg 6.1 and the usual inpoint (encoder delay), not bit for bit with ffmpeg 5.1
+    (the images). The other merges are unchanged.
     """
     overlaps = await asyncio.gather(
         *(
@@ -425,42 +498,63 @@ async def _merge_audio_parts(
             trim_duration.total_seconds(),
         )
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as filelist:
-        for i, part_path in enumerate(part_paths):
-            filelist.write(f"file '{os.path.abspath(part_path)}'\n")
-            if i > 0:
-                inpoint = overlay_correction.ENCODER_DELAY + overlaps[i - 1]
-                filelist.write(f"inpoint {inpoint.total_seconds()}\n")
-        filelist_path = filelist.name
-
+    inpoints = [None] + [overlay_correction.ENCODER_DELAY + o for o in overlaps]
+    remux_dir = None
     try:
-        process = await asyncio.create_subprocess_exec(
-            "ffmpeg",
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            filelist_path,
-            "-ss",
-            str(trim_start.total_seconds()),
-            "-t",
-            str(trim_duration.total_seconds()),
-            "-c",
-            "copy",
-            output_path,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await process.communicate()
-        if process.returncode != 0:
-            raise RuntimeError(
-                f"ffmpeg failed to merge audio parts into {output_path}: "
-                f"{stderr.decode(errors='replace')}"
+        probed = await asyncio.gather(*(_probed_as_mp3(p) for p in part_paths))
+        if not all(probed):
+            logger.warning(
+                "%s not read as mp3 by ffmpeg: parts copied into Matroska to merge %s",
+                ", ".join(p for p, ok in zip(part_paths, probed) if not ok),
+                output_path,
             )
+            remux_dir = tempfile.mkdtemp(
+                dir=os.path.dirname(os.path.abspath(output_path)), prefix="remux_"
+            )
+            part_paths = await asyncio.gather(
+                *(
+                    _remux_mp3_to_mka(p, remux_dir, inpoint)
+                    for p, inpoint in zip(part_paths, inpoints)
+                )
+            )
+            inpoints = [None] * len(part_paths)  # already skipped
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False
+        ) as filelist:
+            for part_path, inpoint in zip(part_paths, inpoints):
+                filelist.write(f"file '{os.path.abspath(part_path)}'\n")
+                if inpoint is not None:
+                    filelist.write(f"inpoint {inpoint.total_seconds()}\n")
+            filelist_path = filelist.name
+
+        try:
+            returncode, _, stderr = await _run_ffmpeg_tool(
+                "ffmpeg",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                filelist_path,
+                "-ss",
+                str(trim_start.total_seconds()),
+                "-t",
+                str(trim_duration.total_seconds()),
+                "-c",
+                "copy",
+                output_path,
+            )
+            if returncode != 0:
+                raise RuntimeError(
+                    f"ffmpeg failed to merge audio parts into {output_path}: {stderr}"
+                )
+        finally:
+            os.remove(filelist_path)
     finally:
-        os.remove(filelist_path)
+        if remux_dir is not None:
+            shutil.rmtree(remux_dir, ignore_errors=True)
 
 
 async def _merge_video_parts(

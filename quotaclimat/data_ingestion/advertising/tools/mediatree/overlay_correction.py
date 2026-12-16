@@ -32,7 +32,10 @@ async def _decode_pcm(
     seek_from_end: timedelta | None = None,
     duration: timedelta,
 ) -> np.ndarray:
-    """Decode `duration` of mono PCM audio from `path` into a numpy array of samples."""
+    """Decode `duration` of mono PCM audio from the mp3 part `path` into a numpy array of samples.
+
+    The format is given (`-f mp3`): guessed from the content, a sound mp3 can be taken for another
+    format (see bucket_mediatree._probed_as_mp3)."""
     seek_args = (
         ["-sseof", f"-{seek_from_end.total_seconds()}"]
         if seek_from_end is not None
@@ -45,6 +48,8 @@ async def _decode_pcm(
         "-v",
         "error",
         *seek_args,
+        "-f",
+        "mp3",
         "-i",
         path,
         "-t",

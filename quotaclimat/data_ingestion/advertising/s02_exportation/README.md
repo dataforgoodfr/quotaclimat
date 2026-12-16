@@ -72,6 +72,17 @@ mediatree, archive restored from GLACIER), set its `media_export` back to NULL. 
 upload, rebuild of a merged ad, whole group not downloaded) writes nothing: the next run tries again. A
 merged ad whose parts are missing is rebuilt from its sources instead, as before.
 
+#### mp3 parts that ffmpeg does not read as mp3
+
+ffmpeg guesses the format of a file from its content. A sound mediatree mp3 can hold, in its audio
+data, bytes that look like a CAVS video (`00 00 01 B0 ...`): ffmpeg then takes it for a `cavsvideo`
+without audio and the cut fails with "Output file #0 does not contain any stream" (tf1, 2026-11-04 19:40
+UTC). The detection reads the audio with `soundfile` and does not see it. Before a cut, every part is
+probed (`_probed_as_mp3` in `tools/mediatree/bucket_mediatree.py`); when one is not read as mp3, every
+part of the cut is copied into Matroska with `-f mp3` (no re-encoding) before the concatenation: the
+audio has the start and the length of the usual cut to one mp3 frame (24 ms). The other cuts are
+unchanged.
+
 The `no_data` ads whose media are now in the bucket get `fragment_type = 'advertising'` with the same
 group commit (before, only at the end of a run, so never when the run timed out).
 

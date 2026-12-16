@@ -61,7 +61,7 @@ def read_s3(monkeypatch):
 
     def read(rows, keywords, exclusions=(), index=True):
         day = pd.DataFrame(rows, columns=["channel_name", "start", "plaintext"])
-        monkeypatch.setattr(s3_utils.utils, "read_day_from_s3", lambda *a, **k: day)
+        monkeypatch.setattr(s3_utils, "read_day_from_s3", lambda *a, **k: day)
         chunks, n_excluded = s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", keywords,
                                                                         list(exclusions), TITLES)
         return (chunks.set_index("plaintext_normalized") if index else chunks), n_excluded
@@ -74,7 +74,7 @@ def test_read_s3_missing_day(monkeypatch):
     """A day of a period missing in S3 raises; a margin day gives no chunk."""
     def missing(*args, **kwargs):
         raise FileNotFoundError("no file for this day")
-    monkeypatch.setattr(s3_utils.utils, "read_day_from_s3", missing)
+    monkeypatch.setattr(s3_utils, "read_day_from_s3", missing)
     con = duckdb.connect()
     with pytest.raises(FileNotFoundError):
         s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", ["feu"], [], TITLES)
@@ -86,7 +86,7 @@ def test_read_s3_missing_day(monkeypatch):
 
 def test_read_s3_exclusions(read_s3):
     """A chunk whose terms are all inside exclusions is dropped and counted; keywords_found keeps the terms said
-    outside the exclusions only; the terms are searched without the <unk> tokens, kept in the stored text."""
+    outside the exclusions only; a term cut by <unk> is found (the <unk> are removed at the reading)."""
     rows = [("tf1", _t("10:00"), "Cessez-le-feu au Proche-Orient"),
             ("tf1", _t("10:02"), "cessez le feu puis un feu de forêt"),
             ("tf1", _t("10:04"), "cessez le feu puis un incendie"),
@@ -99,11 +99,20 @@ def test_read_s3_exclusions(read_s3):
         "cessez le feu puis un feu de foret": "feu",
         "cessez le feu puis un incendie": "incendie",
         "un incendie et un feu": "feu,incendie",
-        "des feux <unk> de foret": "feux de foret"}
+        "des feux de foret": "feux de foret"}
     # without exclusions, every chunk with a term is kept
     chunks, n_excluded = read_s3(rows, ["feu", "incendie", "feux de forêt"])
     assert n_excluded == 0 and len(chunks) == 5
     assert chunks.loc["cessez le feu au proche orient", "keywords_found"] == "feu"
+
+
+def test_read_s3_removes_unk(read_s3):
+    """Every <unk> is removed from the chunk and its neighbours, with one space: inside the text, at its start, at
+    its end (no space after it) and in a text made of <unk> only."""
+    rows = [("tf1", _t("09:58"), "<unk> <unk> avant <unk> <unk>"), ("tf1", _t("10:00"), "<unk> le <unk> feu <unk>"),
+            ("tf1", _t("10:02"), "<unk> <unk>")]
+    chunks, _ = read_s3(rows, ["feu"])
+    assert chunks.loc["le feu", ["plaintext_normalized_prev", "plaintext_normalized_next"]].tolist() == ["avant", ""]
 
 
 def test_read_s3_output_columns_timezone_and_id(read_s3):
@@ -176,15 +185,15 @@ def test_read_s3_shared_neighbour_counted_once(read_s3):
 # ───────────────────────── find_ad_hashes ─────────────────────────
 def test_find_ad_hashes_repetitions():
     """What counts as a repetition: a context said in AD_MIN_REPETITION distinct chunks of a week, all channels
-    together and without <unk>, is an ad; the programme text, different in each chunk, is not."""
+    together, is an ad; the programme text, different in each chunk, is not."""
     n = s3_utils.AD_MIN_REPETITION
     ads = _ads(_chunks([f"{_programme(i)} {AD}" for i in range(n)]))
     # every context starting in the ad, none starting in the programme (each one says its number)
     assert ads == {h for _, _, h in s3_utils.word_contexts(AD)}
     # one chunk less: no ad
     assert _ads(_chunks([AD] * (n - 1))) == set()
-    # the last chunk on another channel, with a <unk>: still an ad
-    chunks = pd.concat([_chunks([AD] * (n - 1)), _chunks([AD.replace("pour le", "pour <unk> le")], channel="m6")])
+    # the last chunk on another channel: still an ad
+    chunks = pd.concat([_chunks([AD] * (n - 1)), _chunks([AD], channel="m6")])
     assert s3_utils.context_hash(FIRST_CONTEXT) in _ads(chunks)
     # repeated in one chunk only: no ad
     assert _ads(_chunks([" ".join([AD] * n)])) == set()
@@ -208,15 +217,14 @@ def test_word_contexts_min_length():
 
 
 # ───────────────────────── remove_ads ─────────────────────────
-def test_remove_ads_left_to_right_and_unk():
-    """The first context that is an ad is removed whole, with the <unk> of the text; the words it covers are not
-    read again, and the rest of the ad stays unless its own context is an ad too. Without any ad, the text is
-    unchanged, <unk> included."""
+def test_remove_ads_left_to_right():
+    """The first context that is an ad is removed whole; the words it covers are not read again, and the rest of the
+    ad stays unless its own context is an ad too. Without any ad, the text is unchanged."""
     first = {s3_utils.context_hash(FIRST_CONTEXT)}
     rest = AD[len(FIRST_CONTEXT):]
-    text = "le journal <unk> parle du black friday"
+    text = "le journal parle du black friday"
     assert s3_utils.remove_ads(text, first) == text
-    assert s3_utils.remove_ads(f"intro <unk> {AD}", first) == f"intro {rest}"
+    assert s3_utils.remove_ads(f"intro {AD}", first) == f"intro {rest}"
     # every context of the ad is an ad: the rest is removed too, from the next word (the end of the word cut by the
     # first context stays)
     all_contexts = {h for _, _, h in s3_utils.word_contexts(AD)}
@@ -275,12 +283,11 @@ def _ad_rows():
 def test_remove_ads_in_period_cleans_and_flags(con):
     """A chunk whose term was only in the ad is kept with is_ad; the others lose the ad, keep their keywords_found
     and are not is_ad; the ad is removed from the neighbours too, the chunk keeping its own text; a chunk without
-    ad is unchanged; the texts as read in S3 stay in *_with_ads; a term cut by <unk> is still found."""
+    ad is unchanged; the texts as read in S3 stay in *_with_ads."""
     text = "le black friday vu par le journal"
     neighbour_start = T0 + timedelta(hours=3)
     _insert(con, _ad_rows() + [
         {"id": "no_ad", "start": T0 + timedelta(hours=2), "plaintext_normalized": text},
-        {"id": "unk", "start": T0 + timedelta(hours=4), "plaintext_normalized": "le black <unk> friday du journal"},
         {"id": "with_ad_neighbour", "start": neighbour_start + STEP, "plaintext_normalized": text,
          "start_prev": neighbour_start, "plaintext_normalized_prev": f"avant {AD}"}])
     _remove(con)
@@ -295,7 +302,6 @@ def test_remove_ads_in_period_cleans_and_flags(con):
     assert rows.loc["no_ad", "plaintext_normalized"] == text and not rows.loc["no_ad", "is_ad"]
     assert "magasin dupont" not in rows.loc["with_ad_neighbour", "plaintext_normalized_prev"]
     assert rows.loc["with_ad_neighbour", "plaintext_normalized"] == text
-    assert rows.loc["unk", "keywords_found"] == "black friday" and not rows.loc["unk", "is_ad"]
 
 
 def test_remove_ads_in_period_high_risk_of_ads(con):
@@ -357,9 +363,9 @@ class Env:
         monkeypatch.setattr(ts, "THEMATIC_YML", self.yml)
         monkeypatch.setattr(ts.duckdb, "connect", lambda *a, **k: self.con)
         monkeypatch.setattr(ts.utils, "configure_barometre_source", lambda *a, **k: None)
-        monkeypatch.setattr(ts.utils, "_configure_s3", lambda *a, **k: None)
+        monkeypatch.setattr(ts.s3_utils, "_configure_s3", lambda *a, **k: None)
         monkeypatch.setattr(ts.utils, "USERS_TO_GRANT", [])
-        monkeypatch.setattr(ts.utils, "read_day_from_s3", self.read_day_from_s3)
+        monkeypatch.setattr(ts.s3_utils, "read_day_from_s3", self.read_day_from_s3)
         for name, value in dict(THEMATIC="black_friday", COUNTRY="france", COUNTRY_CONF=ts.utils.COUNTRIES["france"],
                                 DRY_RUN=False, HIGH_RISK_OF_ADS=False, POSTGRES_USER="u", POSTGRES_PASSWORD="p",
                                 POSTGRES_HOST="h", POSTGRES_PORT="5432", POSTGRES_DB=DB, S3_ENDPOINT_URL="http://s3",

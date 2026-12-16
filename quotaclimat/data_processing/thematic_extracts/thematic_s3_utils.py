@@ -14,6 +14,99 @@ from quotaclimat.data_processing.mediatree.i8n.country import BELGIUM, BELGIUM_F
 
 # channel titles of each country (the S3 transcripts only have channel_name)
 CHANNEL_TITLES = {"france": FRANCE.titles, "belgiumfr": BELGIUM.titles, "belgiumnl": BELGIUM_FLANDERS.titles}
+# timedelta that defines the range in which a s3 chunk is considered adjacent to a thematic chunk
+GAP = timedelta(minutes=2, seconds=30)
+# channel_name written differently by the Mediatree API in S3: {name in S3: name of public.keywords}, applied by
+# read_day_from_s3 before deduplicating the chunks
+S3_CHANNEL_NAMES = {"sudradio": "sud-radio"}
+
+
+### S3 ###
+def _configure_s3(con: duckdb.DuckDBPyConnection,
+                  s3_endpoint_url: str, s3_region: str,
+                  s3_access_key: str, s3_secret_key: str) -> None:
+    endpoint = s3_endpoint_url.removeprefix("https://").removeprefix("http://")
+    try:
+        con.execute("INSTALL httpfs; LOAD httpfs;")
+        con.execute(f"""
+            SET s3_region='{s3_region}';
+            SET s3_endpoint='{endpoint}';
+            SET s3_access_key_id='{s3_access_key}';
+            SET s3_secret_access_key='{s3_secret_key}';
+            SET s3_url_style='path';
+        """)
+        logging.info("[S3] CONFIGURATION OK")
+
+    except Exception as e:
+        logging.error("[S3] CONFIGURATION ERROR:")
+        logging.error(e)
+        raise e
+
+
+def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[str], country: str,
+                     s3_bucket_name: str) -> pd.DataFrame:
+    """Read parquet files for a specific day and channels: channel_name, start, plaintext.
+    The bucket is hive partitioned ([country=/]year=/month=/day=/channel=): the partitions are read as columns.
+    The day is written in the path (with day=*, DuckDB lists the whole bucket before pruning the partitions:
+    minutes instead of seconds), the channels are filtered in the WHERE (only their files are read)."""
+    country_prefix = "" if country == "france" else f"country={country}/"
+    day_glob = (f"s3://{s3_bucket_name}/{country_prefix}"
+                f"year={day.year}/month={day.month}/day={day.day}/channel=*/*.parquet")
+    channels_sql = ", ".join("'" + c.replace("'", "''") + "'" for c in channels)
+    try:
+        try:
+            df = con.sql(f"""
+                SELECT channel, channel_name, start, plaintext
+                FROM read_parquet('{day_glob}', hive_partitioning = true, union_by_name = true)
+                WHERE channel IN ({channels_sql})
+            """).df()
+        except duckdb.IOException as e:
+            if "No files found" in str(e):
+                raise FileNotFoundError(f"No parquet found on S3 for {day}") from e
+            raise
+        # Channels without any chunk on that day (no file, or empty files)
+        missing = [ch for ch in channels if ch not in set(df["channel"])]
+        if missing:
+            logging.warning(f"[S3] No S3 data for {day}: {', '.join(missing)}")
+        df = df.drop(columns="channel")
+
+        # channel names standardized before deduplicating (see S3_CHANNEL_NAMES)
+        df["channel_name"] = df["channel_name"].replace(S3_CHANNEL_NAMES)
+
+        if df.empty:
+            logging.warning(f"[S3] No S3 chunks for {day}")
+            raise FileNotFoundError(f"No S3 chunks for {day}")
+        else:
+            logging.info(f"[S3] {day}: {len(df)} chunks read from S3")
+
+    except Exception as e:
+        logging.error(f"[S3] ERROR READING S3 FOR {day}: {e}")
+        raise e
+    df = df.drop_duplicates(subset=["channel_name", "start"], keep="last").reset_index(drop=True)
+
+    df["start"] = df["start"].dt.tz_convert("Europe/Paris")
+
+    return df
+
+
+### EXCLUSIONS ###
+# An exclusion expression (e.g. "cessez le feu") is replaced by " # " in the normalized text before
+# searching the terms again: a chunk whose terms only appear inside exclusions is dropped.
+# " # " is not a space: no term can be formed by the words around the removed expression.
+
+
+def mask_exclusions(text_normalized: str | None, exclusions_regex: str) -> str | None:
+    """Replaces every exclusion of a normalized text by " # " (None stays None)."""
+    if text_normalized is None:
+        return None
+    return re.sub(exclusions_regex, " # ", text_normalized)
+
+
+def keywords_found(text_normalized: str, keywords_regex: str, exclusions_regex: str | None) -> str:
+    """Distinct terms found outside the exclusions, sorted, separated by ','."""
+    if exclusions_regex:
+        text_normalized = mask_exclusions(text_normalized, exclusions_regex)
+    return ",".join(sorted(set(re.findall(keywords_regex, text_normalized))))
 
 
 def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, destination_table: str,
@@ -53,37 +146,47 @@ def create_thematic_s3_table(con: duckdb.DuckDBPyConnection, dry_run: bool, dest
         logging.info(f"[{destination_table}] SELECT GRANTED TO {', '.join(users_to_grant)}")
 
 
+# <unk>: word mediatree could not transcribe, removed from every text read in S3 (chunks and neighbours), the
+# stored ones included, so that a text differs from its *_with_ads only by its ads: each one with the space after it,
+# those that end the text with the space before them (the last one has no space after it)
+UNK_REGEX = "( <unk>)+$|<unk>( |$)"
+
+
+def normalize_without_unk_sql(col: str) -> str:
+    """The duckdb expression that normalizes a text column (utils.normalize_sql) and removes its <unk>."""
+    return f"regexp_replace({utils.normalize_sql(col)}, '{UNK_REGEX}', '', 'g')"
+
+
 def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict,
                                       s3_bucket_name: str, keywords: list[str], exclusions: list[str],
                                       channel_titles: dict[str, str],
                                       is_margin: bool = False) -> tuple[pd.DataFrame, int]:
     """Thematic chunks of a day (core terms outside the exclusions), with the previous and the next chunk of the
-    same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms).
+    same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms), every text
+    normalized and without <unk> (UNK_REGEX).
     A day of a period missing in S3 raises; a margin day (is_margin, see ADS) gives no chunk, with a warning.
     Returns the rows to ingest and the number of chunks dropped by the exclusions."""
     if not keywords:
         raise ValueError("keywords is empty")
     keywords_regex = utils.terms_to_regex(keywords)
-    # the terms are searched without the <unk> tokens, as the barometre (detect_keywords), the stored text keeps them
-    without_unk = f"replace(plaintext_normalized, '{MEDIATREE_TRANSCRIPTION_PROBLEM}', '')"
-    # the exclusions replaced by ' # ', as utils.mask_exclusions
-    outside_exclusions = (f"regexp_replace({without_unk}, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
-                          if exclusions else without_unk)
+    # the exclusions replaced by ' # ', as mask_exclusions
+    outside_exclusions = (f"regexp_replace(plaintext_normalized, '{utils.terms_to_regex(exclusions)}', ' # ', 'g')"
+                          if exclusions else "plaintext_normalized")
     try:
         # read by its name in the SQL below
-        s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
-                                           s3_bucket_name)
+        s3_day_df = read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
+                                     s3_bucket_name)
     except FileNotFoundError:
         if not is_margin:
             raise
         logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
         return pd.DataFrame(), 0
-    gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
+    gap = f"INTERVAL '{int(GAP.total_seconds())} seconds'"
     chunks = con.sql(f"""
         WITH normalized AS (
             -- every chunk of the day, normalized with its neighbours taken
             -- before keeping the thematic ones
-            SELECT channel_name, start, {utils.normalize_sql("plaintext")} AS plaintext_normalized,
+            SELECT channel_name, start, {normalize_without_unk_sql("plaintext")} AS plaintext_normalized,
                 LAG(start) OVER w AS start_prev, LAG(plaintext) OVER w AS plaintext_prev,
                 LEAD(start) OVER w AS start_next, LEAD(plaintext) OVER w AS plaintext_next
             FROM s3_day_df
@@ -92,7 +195,7 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
             -- chunks with a core term, exclusions included; exclusions masked by ' # '
             SELECT *, {outside_exclusions} AS text_outside_exclusions
             FROM normalized
-            WHERE regexp_matches({without_unk}, '{keywords_regex}')
+            WHERE regexp_matches(plaintext_normalized, '{keywords_regex}')
         )
         SELECT
             -- same id as public.keywords: sha256 of str(start in UTC) + channel_name
@@ -105,10 +208,10 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
                 regexp_extract_all(text_outside_exclusions, '{keywords_regex}'))), ',') AS keywords_found,
             -- a neighbour further than GAP is not adjacent
             CASE WHEN start - start_prev <= {gap} THEN start_prev END AS start_prev,
-            CASE WHEN start - start_prev <= {gap} THEN {utils.normalize_sql("plaintext_prev")} END
+            CASE WHEN start - start_prev <= {gap} THEN {normalize_without_unk_sql("plaintext_prev")} END
                 AS plaintext_normalized_prev,
             CASE WHEN start_next - start <= {gap} THEN start_next END AS start_next,
-            CASE WHEN start_next - start <= {gap} THEN {utils.normalize_sql("plaintext_next")} END
+            CASE WHEN start_next - start <= {gap} THEN {normalize_without_unk_sql("plaintext_next")} END
                 AS plaintext_normalized_next
         FROM with_core_term
     """).df()
@@ -167,7 +270,7 @@ def days_in_table(con: duckdb.DuckDBPyConnection, table: str) -> set[date]:
 # and after it (a short period gives too few repetitions), week by week (week_nb: number of the week of 7 days from
 # the start of this window, 0 for the first one):
 # 1. the context of each word: the AD_CONTEXT_LENGTH characters from its first letter (ignored when shorter than
-#    AD_MIN_LENGTH_CONTEXT, at the end of the text), taken on the normalized plaintext without <unk> of every
+#    AD_MIN_LENGTH_CONTEXT, at the end of the text), taken on the normalized plaintext (without <unk>) of every
 #    distinct chunk of the week: the thematic chunks of the period and of its margins, and their neighbours (a
 #    neighbour that is a thematic chunk is counted once). Each context is kept as a 64-bit hash, not as text: a
 #    week of every chunk would take gigabytes of text (one context per word, each character in about 14 of them);
@@ -191,8 +294,6 @@ AD_MIN_REPETITION = 15
 AD_WINDOW_DAYS = 7
 AD_MARGIN_DAYS = 7
 WORD_START = re.compile(r"\b\w")  # first letter of every word
-# as detect_keywords.MEDIATREE_TRANSCRIPTION_PROBLEM (not imported: it loads spacy and modin)
-MEDIATREE_TRANSCRIPTION_PROBLEM = "<unk> "
 
 
 def context_hash(context: str) -> int:
@@ -201,7 +302,7 @@ def context_hash(context: str) -> int:
 
 
 def word_contexts(text: str) -> list[tuple[int, int, int]]:
-    """(start, end, hash) of the context of each word of a text without <unk>: the AD_CONTEXT_LENGTH characters
+    """(start, end, hash) of the context of each word of a text: the AD_CONTEXT_LENGTH characters
     from its first letter, ignored when shorter than AD_MIN_LENGTH_CONTEXT (end of the text)."""
     contexts = []
     for match in WORD_START.finditer(text):
@@ -219,8 +320,7 @@ def find_ad_hashes(chunks: pd.DataFrame, first_day: date) -> set[int]:
     for _, texts in chunks["plaintext_normalized"].groupby(week_nb):
         # each chunk adds each of its contexts once: the number of copies of a hash is its number of chunks
         hashes = np.fromiter(
-            (h for text in texts
-             for h in {h for _, _, h in word_contexts(text.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, ""))}),
+            (h for text in texts for h in {h for _, _, h in word_contexts(text)}),
             dtype=np.int64)
         values, n_chunks = np.unique(hashes, return_counts=True)
         ad_hashes.update(values[n_chunks >= AD_MIN_REPETITION].tolist())
@@ -229,17 +329,14 @@ def find_ad_hashes(chunks: pd.DataFrame, first_day: date) -> set[int]:
     return ad_hashes
 
 
-def remove_ads(text_normalized: str, ad_hashes: set[int]) -> str:
+def remove_ads(text: str, ad_hashes: set[int]) -> str:
     """Removes the ads from the text, reading its words from left to right (see ADS, 3.). The text is returned
-    unchanged without any ad, otherwise without its <unk> tokens too (the contexts are taken without them)."""
-    text = text_normalized.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, "")
+    unchanged without any ad."""
     kept, end_of_removed = [], 0
     for start, end, h in word_contexts(text):
         if start >= end_of_removed and h in ad_hashes:
             kept.append(text[end_of_removed:start])
             end_of_removed = end
-    if not kept:
-        return text_normalized
     return "".join(kept) + text[end_of_removed:]
 
 
@@ -326,9 +423,8 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
     new = rows[["id"]].copy()
     for col in TEXT_COLUMNS:
         new[col] = rows[f"{col}_with_ads"].map(lambda t: remove_ads(t, ad_hashes) if isinstance(t, str) else t)
-    # without the <unk> tokens, as find_thematic_chunks_and_adjacent (remove_ads keeps them without any ad)
-    new["keywords_found"] = new["plaintext_normalized"].map(lambda t: utils.keywords_found(
-        t.replace(MEDIATREE_TRANSCRIPTION_PROBLEM, ""), keywords_regex, exclusions_regex))
+    new["keywords_found"] = new["plaintext_normalized"].map(
+        lambda t: keywords_found(t, keywords_regex, exclusions_regex))
     new["is_ad"] = new["keywords_found"] == ""
     if high_risk_of_ads:
         new["is_ad"] |= new["plaintext_normalized"] != rows["plaintext_normalized_with_ads"]

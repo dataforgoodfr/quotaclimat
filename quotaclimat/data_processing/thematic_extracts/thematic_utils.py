@@ -1,25 +1,22 @@
+### Functions shared by thematic_s3.py and thematic_articles.py (the others are in their own *_utils.py)
+
 import logging
-from datetime import date, timedelta
+import re
 
 import duckdb
-import pandas as pd
-import re
 import yaml
 
 from quotaclimat.data_processing.mediatree.i8n.country import BELGIUM, BELGIUM_FLANDERS, FRANCE
 
-### AUDIOVISUAL JOBS (thematic_keywords.py and thematic_s3.py) ###
-# timedelta that defines the range in which a s3 chunk is considered adjacent to a thematic chunk
-GAP = timedelta(minutes=2, seconds=30)
 DESTINATION_SCHEMA = "thematic_extracts"
 # Postgres users granted SELECT on the destination table at its creation (quoted: names contain hyphens)
 USERS_TO_GRANT = ['"climateguard-reader-user"', '"metabase-analytics-prod"']
 
 # key: COUNTRY env variable of the jobs and periodes key in thematic_jobs_config.yml
-# - country: value of the country column in public.keywords and of the country partition in s3
+# - country: value of the country partition in s3
 # - country_short: suffix of the destination table name
 # - language: keywords key in thematic_jobs_config.yml
-# - channels: channels to scan in public.keywords
+# - channels: channels to read in s3
 COUNTRIES = {
     "france": {"country": "france", "country_short": "fr", "language": "french", 
                 "channels": FRANCE.channels},  # d8 (C8) excluded
@@ -30,13 +27,8 @@ COUNTRIES = {
                   "channels": BELGIUM_FLANDERS.channels + ["atv", "tvl"]},
 }
 
-# channel_name written differently by the Mediatree API in S3: {name in S3: name of public.keywords}, applied by
-# read_day_from_s3 before deduplicating the chunks
-S3_CHANNEL_NAMES = {"sudradio": "sud-radio"}
-
 POSTGRES_MAX_IDENTIFIER_BYTES = 63
-# audiovisuel_s3: thematic_s3.py, chunks searched in the S3 transcripts instead of public.keywords
-MEDIA_TYPE_SHORT = {"audiovisuel": "keywords", "presse": "articles", "audiovisuel_s3": "s3"}
+MEDIA_TYPE_SHORT = {"presse": "articles", "audiovisuel_s3": "s3"}
 # format produced by make_destination_table_name: only these tables can be cleared
 DESTINATION_TABLE_PATTERN = (
     r"[a-z0-9_]+_(?:" + "|".join(MEDIA_TYPE_SHORT.values()) + r")_[a-z]+"
@@ -45,12 +37,12 @@ DESTINATION_TABLE_PATTERN = (
 
 ### TEXT NORMALIZATION ###
 # lower, œ/æ -> oe/ae, French accents -> plain letter, apostrophes and hyphen -> space.
-# normalize_text (python, for keywords) and normalize_sql (duckdb, for texts) must stay identical.
+# normalize_text (python, for the terms) and normalize_sql (duckdb, for the texts) must stay identical.
 ACCENTS_FROM, ACCENTS_TO = "àâäéèêëîïôöùûüÿç", "aaaeeeeiioouuuyc"
 SEPARATORS = "'’‘‛ʼʹ´`′＇-"
 
 def normalize_text(s: str) -> str:
-    """Normalizes a python string (keywords, keywords plaintext). None stays None, as in normalize_sql."""
+    """Normalizes a python string (terms of the yaml). None stays None, as in normalize_sql."""
     if s is None:
         return None
     s = s.lower().replace("œ", "oe").replace("æ", "ae").translate(str.maketrans(ACCENTS_FROM, ACCENTS_TO))
@@ -80,31 +72,11 @@ def terms_to_regex(expressions: list[str]) -> str:
     return r"(?i)\b(?:" + "|".join(escaped) + r")\b"
 
 
-### EXCLUSIONS ###
-# An exclusion expression (e.g. "cessez le feu") is replaced by " # " in the normalized text before
-# searching the keywords again: a chunk or an article whose keywords only appear inside exclusions is dropped.
-# " # " is not a space: no keyword can be formed by the words around the removed expression.
-
-
-def mask_exclusions(text_normalized: str | None, exclusions_regex: str) -> str | None:
-    """Replaces every exclusion of a normalized text by " # " (None stays None)."""
-    if text_normalized is None:
-        return None
-    return re.sub(exclusions_regex, " # ", text_normalized)
-
-
-def keywords_found(text_normalized: str, keywords_regex: str, exclusions_regex: str | None) -> str:
-    """Distinct keywords found outside the exclusions, sorted, separated by ','."""
-    if exclusions_regex:
-        text_normalized = mask_exclusions(text_normalized, exclusions_regex)
-    return ",".join(sorted(set(re.findall(keywords_regex, text_normalized))))
-
-
 ### YAML CONFIG ###
 ### CORE TERMS ###
 def get_core_terms(yml_file: str, thematic: str, language: str) -> list[str]:
     """Returns the core terms of a thematic, as declared under [thematic]["keywords"][language]["core_terms"]
-    (read by thematic_keywords.py, thematic_articles.py and thematic_s3.py)."""
+    (read by thematic_articles.py and thematic_s3.py)."""
     with open(yml_file, "r", encoding="utf-8") as f:
         kw = yaml.safe_load(f)
         
@@ -251,7 +223,7 @@ def destination_table_exists(con: duckdb.DuckDBPyConnection,
 
 
 def make_destination_table_name(thematic: str, media_type: str,  country_short: str) -> str:
-    """{thematic}_{media_type_code}_{country}, e.g. incendies_keywords_fr: one table gathers
+    """{thematic}_{media_type_code}_{country}, e.g. incendies_s3_fr: one table gathers
     all the periods of the thematic (column period).
     Raises instead of letting Postgres silently truncate a name over 63 bytes."""
 
@@ -267,71 +239,3 @@ def make_destination_table_name(thematic: str, media_type: str,  country_short: 
             f"Table name '{table_name}' is {n_bytes} bytes, Postgres max is {POSTGRES_MAX_IDENTIFIER_BYTES}"
         )
     return table_name
-
-
-### S3 ###
-def _configure_s3(con: duckdb.DuckDBPyConnection, 
-                  s3_endpoint_url: str, s3_region: str, 
-                  s3_access_key: str, s3_secret_key: str) -> None:
-    endpoint = s3_endpoint_url.removeprefix("https://").removeprefix("http://")
-    try:
-        con.execute("INSTALL httpfs; LOAD httpfs;")
-        con.execute(f"""
-            SET s3_region='{s3_region}';
-            SET s3_endpoint='{endpoint}';
-            SET s3_access_key_id='{s3_access_key}';
-            SET s3_secret_access_key='{s3_secret_key}';
-            SET s3_url_style='path';
-        """)
-        logging.info("[S3] CONFIGURATION OK")
-
-    except Exception as e:
-        logging.error("[S3] CONFIGURATION ERROR:")
-        logging.error(e)
-        raise e
-
-
-def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[str], country: str,
-                     s3_bucket_name: str) -> pd.DataFrame:
-    """Read parquet files for a specific day and channels: channel_name, start, plaintext.
-    The bucket is hive partitioned ([country=/]year=/month=/day=/channel=): the partitions are read as columns.
-    The day is written in the path (with day=*, DuckDB lists the whole bucket before pruning the partitions:
-    minutes instead of seconds), the channels are filtered in the WHERE (only their files are read)."""
-    country_prefix = "" if country == "france" else f"country={country}/"
-    day_glob = (f"s3://{s3_bucket_name}/{country_prefix}"
-                f"year={day.year}/month={day.month}/day={day.day}/channel=*/*.parquet")
-    channels_sql = ", ".join("'" + c.replace("'", "''") + "'" for c in channels)
-    try:
-        try:
-            df = con.sql(f"""
-                SELECT channel, channel_name, start, plaintext
-                FROM read_parquet('{day_glob}', hive_partitioning = true, union_by_name = true)
-                WHERE channel IN ({channels_sql})
-            """).df()
-        except duckdb.IOException as e:
-            if "No files found" in str(e):
-                raise FileNotFoundError(f"No parquet found on S3 for {day}") from e
-            raise
-        # Channels without any chunk on that day (no file, or empty files)
-        missing = [ch for ch in channels if ch not in set(df["channel"])]
-        if missing:
-            logging.warning(f"[S3] No S3 data for {day}: {', '.join(missing)}")
-        df = df.drop(columns="channel")
-
-        # channel names standardized before deduplicating (see S3_CHANNEL_NAMES)
-        df["channel_name"] = df["channel_name"].replace(S3_CHANNEL_NAMES)
-        
-        if df.empty:
-            logging.warning(f"[S3] No S3 chunks for {day}")
-            raise FileNotFoundError(f"No S3 chunks for {day}")
-        else:
-            logging.info(f"[S3] {day}: {len(df)} chunks read from S3")
-
-    except Exception as e:
-        logging.error(f"[S3] ERROR READING S3 FOR {day}: {e}")
-        raise e
-    df = df.drop_duplicates(subset=["channel_name", "start"], keep="last").reset_index(drop=True)
-
-    df["start"] = df["start"].dt.tz_convert("Europe/Paris")
-
-    return df

@@ -11,6 +11,11 @@ on:
       - '.github/workflows/rrs.yaml'
       - 'detect_misinformation/**'
       - '.github/workflows/label-misinformation.yml'
+      # documentation only (not **/*.md: dbt reads the doc blocks of my_dbt_project/models)
+      - 'docs/**'
+      - 'decisions/**/*.md'
+      - '**/README.md'
+      - 'CLAUDE.md'
 
   # to be able to force deploy
   workflow_dispatch:

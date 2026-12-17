@@ -142,6 +142,7 @@ Secrets (API credentials) are mounted from `secrets/` directory as Docker secret
 
 ## CI/CD (GitHub Actions)
 
+- A push that only changes documentation (`docs/**`, `decisions/**/*.md`, any `README.md`, `CLAUDE.md`) runs neither the tests nor the deploy (`paths-ignore` of `test.yml` and `deploy-main.yml`; `rrs.yaml` skips the READMEs of `rrs/`, `label-misinformation.yml` the `.md` files of its job).
 - **Every push**: runs pytest against a PostgreSQL service container (`test.yml`). `test/` is split into parallel jobs: `test_advertising` (`test/advertising_*`, with ffmpeg) and `test_everything_else` (the rest, with nginx), plus `stop_word`, `test_first_update_keywords`, `test_print_media_keywords` and `dbt`; `coverage_and_reporting` combines the coverage data files of the two first ones (`coverage combine`) and their junit files (`.github/scripts/merge_junit.py`). A new folder of tests under `test/` goes to `test_everything_else` unless it starts with `advertising_`.
 - **Every push**: builds `quotaclimat_base` and pushes it to the dev registry (`build_and_push_docker_image`), with a BuildKit layer cache stored in that registry under `buildcache-<branch>` tags (reads `buildcache-main` + its own branch's)
 - **Main branch push**: bumps version (`poetry version patch`), builds Docker images (BuildKit layer cache in the production registry, one `buildcache` tag per image), pushes to Scaleway Container Registry, updates Scaleway serverless job definitions

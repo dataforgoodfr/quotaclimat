@@ -6,6 +6,11 @@ on:
       - 'rrs/**'
       - 'infrastructure/**'
       - '.github/workflows/rrs.yaml'
+      # documentation only (not **/*.md: dbt reads the doc blocks of my_dbt_project/models)
+      - 'docs/**'
+      - 'decisions/**/*.md'
+      - '**/README.md'
+      - 'CLAUDE.md'
 
 # Least privilege for the GITHUB_TOKEN: the jobs only read the repository (artifacts between
 # jobs of the run don't need it). coverage_and_reporting adds what its comment needs.

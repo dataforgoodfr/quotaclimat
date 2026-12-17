@@ -179,6 +179,8 @@ Same logic as the stop word job of the main pipeline (`quotaclimat/data_processi
 poetry run python -m rrs.keyword_detection.detect_ads --subject insecurity [--days-prior 30] [--channel tf1 ...] [--dry-run]
 ```
 
+Docker: `docker compose -f rrs/docker-compose.yml run --rm -e SUBJECT=insecurity detect_ads` (service `detect_ads`).
+
 **Options** (env in brackets): `--subject` (`SUBJECT`), `--days-prior` (`DAYS_PRIOR`, default 30), `--start-date`/`--end-date`, `--min-repetition`, `--min-keyword-count`, `--top-keywords`, `--context-length`, `--dry-run` (logs the ads without saving). Needs the `analyse_keywords.py` variables (`BUCKET`, `BUCKET_SECRET`, `BUCKET_NAME`, `RRS_PG_*`).
 
 **Limits.** The `ads` table only records the ads: nothing reads it yet, so segments and cases are not changed. A keyword matched by lemma but not written as such in the text ("pesticide" for "pesticides") has no context and is left out (logged). The window is scanned in one pass in memory and the detection lemmatizes every transcript: a 30-day run is long. As for the stop words, a text that repeats without being an ad (a news jingle) is saved: review the log with `--dry-run`.

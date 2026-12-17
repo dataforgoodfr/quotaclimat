@@ -109,6 +109,7 @@ services:
       SUBJECT: ${SUBJECT:-environmental_health}
       START_DATE: ${START_DATE:-}
       END_DATE: ${END_DATE:-}
+      AD_LOOKBACK_DAYS: ${AD_LOOKBACK_DAYS:-15} # ads (detect_ads) cut out of the transcripts
     depends_on:
       upsert_subjects:
         condition: service_completed_successfully
@@ -242,6 +243,34 @@ services:
       START_DATE: ${START_DATE:-}
       END_DATE: ${END_DATE:-}
       DAYS_PRIOR: ${DAYS_PRIOR:-1}
+      AD_LOOKBACK_DAYS: ${AD_LOOKBACK_DAYS:-15} # ads (detect_ads) cut out of the transcripts
+    depends_on:
+      upsert_dictionary:
+        condition: service_completed_successfully
+
+  detect_ads:
+    build:
+      context: ../
+      dockerfile: rrs/Dockerfile
+    entrypoint: ["python", "-m", "rrs.keyword_detection.detect_ads"]
+    environment:
+      PYTHONPATH: /app
+      RRS_PG_USER: ${RRS_PG_USER:-user}
+      RRS_PG_DATABASE: ${RRS_PG_DATABASE:-rrs_db}
+      RRS_PG_PASSWORD: ${RRS_PG_PASSWORD:-password}
+      RRS_PG_HOST: ${RRS_PG_HOST:-rrs_db}
+      RRS_PG_PORT: ${RRS_PG_PORT:-5432}
+      BUCKET: ${BUCKET}
+      BUCKET_SECRET: ${BUCKET_SECRET}
+      BUCKET_NAME: ${BUCKET_NAME}
+      SUBJECT: ${SUBJECT:-insecurity} # not climate
+      START_DATE: ${START_DATE:-}
+      END_DATE: ${END_DATE:-}
+      DAYS_PRIOR: ${DAYS_PRIOR:-30}
+      MIN_REPETITION: ${MIN_REPETITION:-15}
+      MIN_KEYWORD_COUNT: ${MIN_KEYWORD_COUNT:-10}
+      TOP_KEYWORDS: ${TOP_KEYWORDS:-5}
+      CONTEXT_LENGTH: ${CONTEXT_LENGTH:-80}
     depends_on:
       upsert_dictionary:
         condition: service_completed_successfully

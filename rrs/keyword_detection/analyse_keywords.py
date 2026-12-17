@@ -1,7 +1,6 @@
 import logging
 import os
 from datetime import date, timedelta
-from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import quote
 
@@ -16,6 +15,7 @@ from quotaclimat.data_processing.mediatree.i8n.france.channel_titles import (
     channel_titles_france,
 )
 from rrs.dictionary.upsert_subjects import subject_id as make_subject_id
+from rrs.keyword_detection.ads_filter import SUBJECTS_WITHOUT_ADS, get_ads, remove_ads
 from rrs.schemas.models import DictionaryEntry
 from rrs.utils.mediatree import get_url_mediatree
 from rrs.utils.generate_id import get_consistent_hash
@@ -423,6 +423,7 @@ def detect_keywords(
     channels: Optional[list[str]] = None,
     con: Optional[duckdb.DuckDBPyConnection] = None,
     subject: str = DEFAULT_SUBJECT_NAME,
+    exclude_ads: bool = True,
 ) -> Iterator[tuple[date, pd.DataFrame]]:
     """Yield (day, DataFrame) for each day in the date range, searching for a
     single subject's keywords (default: 'insecurity').
@@ -437,6 +438,10 @@ def detect_keywords(
       - n_non_validated_found: count of matched non-validated keywords
     Rows are included if they have at least one validated keyword match, or at
     least NON_VALIDATED_KEYWORD_THRESHOLD non-validated keyword matches.
+
+    With exclude_ads (default), the ads of the subject seen in the AD_LOOKBACK_DAYS days before start_date
+    (`ads` table, detect_ads.py) are cut out of the plaintext before the detection: a segment whose keywords
+    were all in an ad is not returned. The returned plaintext is then the one without the ads.
     """
     if con is None:
         con = _con
@@ -448,6 +453,10 @@ def detect_keywords(
     query = (
         _build_day_query(keywords_by_subject) if MATCH_MODE == "regex" else None
     )
+
+    ads: list[str] = []
+    if exclude_ads and subject not in SUBJECTS_WITHOUT_ADS:
+        ads = get_ads(make_subject_id(subject), earliest=start_date)
 
     if end_date is None:
         end_date = start_date
@@ -465,6 +474,10 @@ def detect_keywords(
             continue
 
         con.register("source", source)
+        if ads:
+            day_df = con.sql("SELECT * FROM source").df()
+            day_df["plaintext"] = day_df["plaintext"].fillna("").map(lambda t: remove_ads(t, ads))
+            con.register("source", day_df)
         if query is None:
             df = _detect_lemma(
                 con.sql("SELECT * FROM source").df(),
@@ -513,6 +526,11 @@ if __name__ == "__main__":
         default=os.environ.get("END_DATE"),
         help="End date YYYY-MM-DD inclusive (default: today, env: END_DATE)",
     )
+    parser.add_argument(
+        "--keep-ads",
+        action="store_true",
+        help="Do not cut the known ads (`ads` table) out of the transcripts before the detection",
+    )
     args = parser.parse_args()
 
     end = date.fromisoformat(args.end_date) if args.end_date else date.today()
@@ -525,7 +543,8 @@ if __name__ == "__main__":
 
     total = 0
     for day, df in detect_keywords(
-        start_date=start, end_date=end, channels=channels, subject=args.subject
+        start_date=start, end_date=end, channels=channels, subject=args.subject,
+        exclude_ads=not args.keep_ads,
     ):
         save_segments_to_db(df)
         total += len(df)

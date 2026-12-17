@@ -57,21 +57,45 @@ interval_minutes AS (
     FROM intervals i
     CROSS JOIN LATERAL generate_series((i.start_ms / 60000) * 60000, (i.end_ms / 60000) * 60000, 60000) m
 ),
-segments_scope AS (
-    SELECT k.id, k.start, k.channel_name, k.keywords_with_timestamp
+ad_minutes AS (
+    SELECT DISTINCT channel_name, minute_ms FROM interval_minutes
+),
+-- the segments in scope, without their keywords: k.start >= the day before start_date lets Postgres skip the
+-- partitions of public.keywords (partitioned by start) before the year, the Paris time keeps the exact bound
+segments_scope AS NOT MATERIALIZED (
+    SELECT
+        k.id,
+        k.start,
+        k.channel_name,
+        (({{ keywords_start_epoch_ms('k') }})::bigint / 60000) * 60000 AS start_minute_ms
     FROM {{ source('public', 'keywords') }} k
-    WHERE k.country = 'france'
+    WHERE k.start >= '{{ start_date }}'::date - 1
+      AND k.country = 'france'
       AND k.number_of_keywords > 0
-      AND k.channel_name IN (SELECT DISTINCT channel_name FROM intervals)
+      AND k.channel_name IN (SELECT channel_name FROM ad_minutes)
       AND {{ keywords_paris_time('k') }} >= '{{ start_date }}'::timestamp
+),
+-- the segments whose 2 minutes (one minute of margin on each side) cross an ad minute: only their keywords are
+-- read, the JSON of the other segments is never parsed
+candidates AS (
+    SELECT DISTINCT s.id, s.start, s.channel_name
+    FROM segments_scope s
+    CROSS JOIN generate_series(-1, 3) AS d(offset_minutes)
+    JOIN ad_minutes am
+      ON am.channel_name = s.channel_name
+     AND am.minute_ms = s.start_minute_ms + d.offset_minutes * 60000
 ),
 -- keywords said during an ad (timestamp 0: not found in the subtitles, never during an ad)
 in_ad AS (
-    SELECT DISTINCT s.id, s.start, e.ordinality
-    FROM segments_scope s
-    CROSS JOIN LATERAL json_array_elements(s.keywords_with_timestamp::json) WITH ORDINALITY AS e(value, ordinality)
+    SELECT DISTINCT c.id, c.start, e.ordinality
+    FROM candidates c
+    JOIN {{ source('public', 'keywords') }} k
+      ON k.id = c.id
+     AND k.start = c.start
+     AND k.start >= '{{ start_date }}'::date - 1
+    CROSS JOIN LATERAL json_array_elements(k.keywords_with_timestamp::json) WITH ORDINALITY AS e(value, ordinality)
     JOIN interval_minutes im
-      ON im.channel_name = s.channel_name
+      ON im.channel_name = c.channel_name
      AND im.minute_ms = ((e.value ->> 'timestamp')::bigint / 60000) * 60000
     WHERE (e.value ->> 'timestamp')::bigint > 0
       AND (e.value ->> 'timestamp')::bigint BETWEEN im.start_ms AND im.end_ms
@@ -97,7 +121,7 @@ kept AS (
             WHEN e.value ->> 'theme' LIKE '%ressources%' THEN 'ressources'
         END AS subject
     FROM {{ source('public', 'keywords') }} k
-    JOIN segments s ON s.id = k.id AND s.start = k.start
+    JOIN segments s ON s.id = k.id AND s.start = k.start AND k.start >= '{{ start_date }}'::date - 1
     CROSS JOIN LATERAL json_array_elements(k.keywords_with_timestamp::json) WITH ORDINALITY AS e(value, ordinality)
     LEFT JOIN in_ad ia ON ia.id = k.id AND ia.start = k.start AND ia.ordinality = e.ordinality
     WHERE e.value ->> 'theme' NOT LIKE '%indirect%'
@@ -144,4 +168,4 @@ SELECT
     GREATEST(COALESCE(k.{{ column }}, 0) - (r.{{ column }}_with_ads - r.{{ column }}_without_ads), 0)::int AS {{ column }}{{ "," if not loop.last }}
 {%- endfor %}
 FROM recomputed r
-JOIN {{ source('public', 'keywords') }} k ON k.id = r.id AND k.start = r.start
+JOIN {{ source('public', 'keywords') }} k ON k.id = r.id AND k.start = r.start AND k.start >= '{{ start_date }}'::date - 1

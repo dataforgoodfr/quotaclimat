@@ -27,7 +27,10 @@ SELECT
     to_timestamp((e.value ->> 'timestamp')::bigint / 1000.0) AT TIME ZONE '{{ occurrence_tz }}' AS keyword_date
 FROM {{ source('public', 'keywords') }} k
 CROSS JOIN LATERAL json_array_elements(k.keywords_with_timestamp::json) WITH ORDINALITY AS e(value, ordinality)
-WHERE k.country = 'france'
+-- k.start >= the day before start_date lets Postgres skip the partitions of public.keywords (partitioned by start)
+-- before the year; the Paris time below keeps the exact bound
+WHERE k.start >= '{{ start_date }}'::date - 1
+  AND k.country = 'france'
   AND k.channel_name IN (SELECT channel_name FROM ad_channels)
   AND {{ keywords_paris_time('k') }} >= '{{ start_date }}'::timestamp
   -- 0 when the keyword was not found in the subtitles: no position to compare with the ads

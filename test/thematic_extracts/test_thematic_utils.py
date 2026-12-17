@@ -9,11 +9,11 @@ import quotaclimat.data_processing.thematic_extracts.thematic_utils as utils
 
 # ───────────────────────── make_destination_table_name ─────────────────────────
 @pytest.mark.parametrize("media_type, expected", [
-    ("audiovisuel_s3", "inondations_s3_fr"),
+    ("audiovisuel", "inondations_keywords_fr"),
     ("presse", "inondations_articles_fr"),
 ])
 def test_make_destination_table_name_format(media_type, expected):
-    """Verify the {thematic}_{s3|articles}_{country} format."""
+    """Verify the {thematic}_{keywords|articles}_{country} format."""
     assert utils.make_destination_table_name("inondations", media_type, "fr") == expected
 
 
@@ -76,7 +76,7 @@ def test_get_periods_returns_dates(tmp_path):
     "x`y′z＇ʼ‛ʹ‘",
 ])
 def test_normalize_text_and_sql_give_the_same_result(text):
-    """Verify that the python normalization (terms) and the duckdb one (texts) give the
-    same string: if they differ, a term no longer matches the text, silently."""
+    """Verify that the python normalization (keywords) and the duckdb one (texts) give the
+    same string: if they differ, a press keyword no longer matches the text, silently."""
     sql = duckdb.connect().execute(f"SELECT {utils.normalize_sql('?')}", [text]).fetchone()[0]
     assert sql == utils.normalize_text(text)

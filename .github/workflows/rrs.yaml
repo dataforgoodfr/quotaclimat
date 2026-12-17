@@ -5,12 +5,14 @@ on:
     types: [opened, synchronize]
     paths:
       - 'rrs/**'
+      - '!rrs/**/README.md'
       - '.github/workflows/rrs.yaml'
       - 'infrastructure/kestra/flows'
   push:
     branches: [main]
     paths:
       - 'rrs/**'
+      - '!rrs/**/README.md'
       - '.github/workflows/rrs.yaml'
       - 'infrastructure/kestra/flows'
 

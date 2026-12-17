@@ -12,7 +12,7 @@ import quotaclimat.data_processing.thematic_extracts.thematic_utils as utils
 
 DB = "barometre"
 SCHEMA = "public"
-DESTINATION_SCHEMA = ta.utils.DESTINATION_SCHEMA
+DESTINATION_SCHEMA = ta.DESTINATION_SCHEMA
 D1, D2, D3, D4, D5 = (date(2025, 3, d) for d in (10, 11, 12, 13, 14))
 PERIOD = "p_test"
 SOURCE = f"{SCHEMA}.factiva_articles"
@@ -85,7 +85,7 @@ class RunEnv:
         monkeypatch.setattr(ta, "THEMATIC_YML", self.yml)
         monkeypatch.setattr(ta.duckdb, "connect", lambda *a, **k: con)
         monkeypatch.setattr(ta.utils, "configure_barometre_source", lambda *a, **k: None)
-        monkeypatch.setattr(ta.utils, "USERS_TO_GRANT", [])  # in-memory DuckDB: no Postgres to grant on
+        monkeypatch.setattr(ta, "USERS_TO_GRANT", [])  # in-memory DuckDB: no Postgres to grant on
         monkeypatch.setattr(ta.art_utils, "read_factiva_articles", self._fake_read)
         self.configure(start=D1, end=D2)
 

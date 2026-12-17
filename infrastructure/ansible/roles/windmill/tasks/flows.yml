@@ -3,6 +3,8 @@
 # Windmill CLI (wmill sync push), pinned to the server version. The CLI runs in a container on
 # the Windmill network and talks to the server directly. Items deleted from the repository are
 # deleted in Windmill, only inside the folders listed in infrastructure/windmill/wmill.yaml.
+# GitHub Actions does the same push at each merge on main (.github/workflows/windmill-flows.yml):
+# this task is kept as the fallback when GitHub Actions is unavailable.
 
 # Recreated on each run so files deleted from the repository are not pushed again
 - name: Remove the previous copy of the Windmill workspace files

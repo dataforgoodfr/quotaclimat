@@ -24,18 +24,37 @@ Flow names are the Kestra ids with `_` instead of `-` (`rrs/rrs-pollution` → `
 
 ## Deployment
 
-`make tags=windmill ansible` (role `ansible/roles/windmill`) deploys everything, after starting Windmill:
+Two ways, sharing the same `wmill.yaml`:
+
+- **Flows, scripts and schedules: GitHub Actions** (`.github/workflows/windmill-flows.yml`). On a pull request that touches `infrastructure/windmill/`, the job `lint` runs `wmill lint`. On a push to `main` (a merged PR), the job `deploy` runs `wmill sync push` against the production workspace (step 4 below, without the server). It can also be run by hand (Actions → Windmill flows → Run workflow, on `main` only). Two deploys never run at the same time.
+- **Everything else: Ansible.** `make tags=windmill ansible` (role `ansible/roles/windmill`) starts Windmill and runs the four steps below. It still pushes the flows too, as a fallback when GitHub Actions is unavailable.
+
+### GitHub Actions setup
+
+In the GitHub environment `production` of the repository (Settings → Environments):
+
+| Name | Kind | Value |
+|---|---|---|
+| `WINDMILL_TOKEN` | secret | API token of an **admin of the workspace** who can read `f/secrets` (account settings → Tokens). Superadmin is not needed: the instance settings stay with Ansible. The pushed schedules run as the owner of this token, so a dedicated account is best, and its token must not expire silently. |
+| `WINDMILL_URL` | variable | `https://<WINDMILL_DOMAIN>`, no trailing slash |
+| `WINDMILL_WORKSPACE` | variable | workspace id, e.g. `quotaclimat` |
+
+The CLI version is read from `windmill_version` (`ansible/roles/windmill/defaults/main.yml`): upgrading the server upgrades the CLI of the workflow. The workflow fails, before pushing anything, when one of the three is missing.
+
+**Order of a change.** A flow that reads a new secret fails until the secret exists: add the secret with Ansible ([Secrets](#secrets)) **before** merging the PR that uses it. The flows run `quotaclimat_base:latest`, built by `deploy-main.yml` after the merge: when a PR changes both the code and a flow, the new flow can reach Windmill a few minutes before the new image. The schedules are not affected; a run started by hand right after the merge may be.
+
+### Ansible steps
 
 1. **Secrets** (`tasks/secrets.yml`): every entry of `kestra_secrets` and `kestra_secrets_dev` (`ansible/playbook.yml`, read from `.env.secrets`) is written as the secret variable `f/secrets/<NAME>`, through the Windmill API. A variable is written only when it is missing or its value changed. Entries left empty in `.env.secrets` are skipped and listed ("Empty, skipped: ..."). The groups of `windmill_secrets_folder_perms` (`ansible/roles/windmill/defaults/main.yml`, today `g/Devs` and `g/Operators`, read-only) are added to the permissions of the folder `f/secrets` (see [Who can read the secrets](#who-can-read-the-secrets)).
 2. **SMTP** (`tasks/smtp.yml`): the instance's invitation emails use the Brevo account of GlitchTip, with `WINDMILL_FROM_EMAIL` as sender (see `infrastructure/Readme.md`, "Orchestrator deployment").
 3. **Assignable worker tags** (`tasks/custom_tags.yml`): the tags of `windmill_custom_tags` (`ansible/roles/windmill/defaults/main.yml`, today `dbt_serial`) are added to the instance setting `custom_tags` (Instance settings → Workers → Assignable tags), keeping the tags already there. Without it, only a superadmin can run a step carrying such a tag: a flow started by hand by another user fails with `Tag dbt_serial is not included in the allowed CUSTOM_TAGS, which only super admins can go beyond`, while the schedules, deployed with the superadmin token, still pass.
-4. **Flows and scripts** (`tasks/flows.yml`): `infrastructure/windmill/` is copied to the server and pushed with the Windmill CLI (`wmill sync push`, version pinned to the server's), run in a `node` container on the `windmill-internal` network.
+4. **Flows and scripts** (`tasks/flows.yml`, also done by GitHub Actions at each merge, see above): `infrastructure/windmill/` is copied to the server and pushed with the Windmill CLI (`wmill sync push`, version pinned to the server's), run in a `node` container on the `windmill-internal` network.
 
 They need `WINDMILL_TOKEN` (a token of a **superadmin**, since SMTP and the assignable tags are instance settings: account settings → Tokens) and `WINDMILL_WORKSPACE` (the workspace **id**, e.g. `quotaclimat`, not its display name) in `.env.secrets`. The workspace is created once by hand in the UI.
 
 `wmill sync push` makes the workspace match the repository, **deletions included**, but only in the folders listed in `infrastructure/windmill/wmill.yaml` (`includes`). Flows, scripts and schedules are synced; variables and resources are left out. So:
 
-- never create or edit a flow or a schedule **in the Windmill UI** in these folders: the next deploy overwrites or deletes it. Flows are created and changed in the repository (`infrastructure/windmill/f/...`), then deployed. The copy on the server (`/opt/services/windmill/workspace/`) is recreated at each deploy: do not edit it either. Outside these folders (e.g. a personal script under `u/<user>/`), the UI can be used freely;
+- never create or edit a flow or a schedule **in the Windmill UI** in these folders: the next deploy (any merge on `main` touching `infrastructure/windmill/`) overwrites or deletes it. Flows are created and changed in the repository (`infrastructure/windmill/f/...`), then deployed. The copy on the server (`/opt/services/windmill/workspace/`) is recreated at each deploy: do not edit it either. Outside these folders (e.g. a personal script under `u/<user>/`), the UI can be used freely;
 - the access to each folder is set by group in its `folder.meta.yaml` and pushed with the flows (`skipFolders: false`): `g/Admins` is in `owners` (admin) and also in `extra_perms` with `true` (Windmill rejects an owner without write permission), `g/Devs` has write (`extra_perms: true`) and `g/Operators` is viewer (`extra_perms: false`). The three groups must exist in the workspace before the deploy (names are case-sensitive); a permission changed by hand in the UI is overwritten at the next deploy;
 - a second deploy with nothing changed reports `remote (...) <- local: 0 changes to apply`.
 
@@ -78,9 +97,9 @@ A schedule is a file `<name>.schedule.yaml` in the folder of its flow, pushed wi
 | `f/quotaclimat/main_pipeline_afternoon` | `f/quotaclimat/main_pipeline` | 12:30 | `quotaclimat/main-pipeline` `afternoon_schedule` |
 | `f/quotaclimat/mediatree_bucket_retention_daily` | `f/quotaclimat/mediatree_bucket_retention` | 05:17 | none (Windmill only) |
 
-The files hold every field the server stores (`cron_version`, `no_flow_overlap`, `ws_error_handler_muted`): with one missing, each deploy would rewrite the schedule. As with Kestra, a run starts even if the previous one of the same schedule is still running (`no_flow_overlap: false`). Schedules run as the owner of `WINDMILL_TOKEN`.
+The files hold every field the server stores (`cron_version`, `no_flow_overlap`, `ws_error_handler_muted`): with one missing, each deploy would rewrite the schedule. As with Kestra, a run starts even if the previous one of the same schedule is still running (`no_flow_overlap: false`). Schedules run as the owner of the token that last pushed them (`WINDMILL_TOKEN` of GitHub Actions, or of `.env.secrets` for Ansible).
 
-To pause a schedule, set `enabled: false` in its file and deploy (a schedule disabled in the UI is enabled again by the next deploy). In the UI, **Schedules** lists them with their next and past runs.
+To pause a schedule, set `enabled: false` in its file and merge (a schedule disabled in the UI is enabled again by the next deploy). In the UI, **Schedules** lists them with their next and past runs.
 
 **Rolling back to Kestra:** set `enabled: false` in the five schedule files, `disabled: false` on the Kestra triggers (`infrastructure/kestra/flows/`), then `make tags=windmill ansible` and `make tags=kestra ansible`.
 
@@ -147,7 +166,7 @@ The task only adds the groups of `windmill_secrets_folder_perms` and keeps the o
    (`poetry run alembic upgrade head`) before the job, never `python -m` directly. For a new folder, add its `folder.meta.yaml` (with the same `owners`/`extra_perms` as the other folders) and its line in `wmill.yaml` (`includes`). Read inputs with their default (`(flow_input.x ?? <default>)`, see [Default inputs](#from-kestra-to-windmill)).
 2. Check them: `npx windmill-cli@1.864.1 lint` from `infrastructure/windmill/` (same version as the server).
 3. When a Python script or inline step changes its imports, regenerate its `.lock` with `wmill generate-metadata` against a Windmill instance (a local one is enough: `docker run` of the same image), and commit it. Without it, the CLI warns about stale metadata.
-4. `make tags=windmill ansible`.
+4. Open a PR: GitHub Actions lints it, and deploys it when it is merged on `main`. A new secret goes through Ansible first ([Secrets](#secrets)).
 
 Keep the Kestra flow in sync while Kestra is kept for a rollback.
 

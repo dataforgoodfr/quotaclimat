@@ -48,6 +48,7 @@ SELECT
     p.brand_company::text AS entreprise,
     p.brand_ultimate_parent::text AS societe_mere,
     p.product_name::text AS produit,
+    p.product_type::text AS type_produit,
     -- dict_miss, dict_tier2_no_kw and dict_tier3_no_kw wait for the sub-category LLM step (subcat_done)
     (CASE
         WHEN p.prediction_status IN ('dict_tier1', 'dict_tier2', 'dict_tier3') THEN 'dictionnaire'

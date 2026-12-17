@@ -211,11 +211,11 @@ def create_advertising_tables(db_connection):
             ) VALUES
                 -- product of the ad_type entry, trimmed
                 ('pytest_ad_1', '2000-01-01', 30, '[]', 'AD', 'subcat_done', 'PYTEST_AUTO', 'PYTEST_AUTO_EV', 'Pytest Škoda',
-                 '[{"stage": "ad_type", "raw_response": {"brand_name": "Škoda", "product_name": " Pytest Enyaq "}},
+                 '[{"stage": "ad_type", "raw_response": {"brand_name": "Škoda", "product_name": " Pytest Enyaq ", "product_type": "SUV électrique"}},
                    {"stage": "dict_match", "product_name": "not this one"}]'),
                 -- "null" answered as text: no product
                 ('pytest_ad_2', '2000-01-01', 20, '[]', 'AD', 'dict_tier1', 'PYTEST_FOOD', NULL, 'Pytest Biscuits',
-                 '[{"stage": "ad_type", "raw_response": {"product_name": "null"}}]'),
+                 '[{"stage": "ad_type", "raw_response": {"product_name": "null", "product_type": "biscuits"}}]'),
                 ('pytest_ad_3', '2000-01-01', 10, '[]', 'AD', 'pending', NULL, NULL, 'Pytest Škoda', NULL),
                 -- classified, then corrected by hand to another content type: left out of publicites
                 ('pytest_other', '2000-01-01', 15, '[]', 'OTHER', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits', NULL),
@@ -1404,11 +1404,11 @@ def test_publicites_brand_companies(db_connection):
 
 
 def test_publicites_product_name(db_connection):
-    """product_name: the one of the ad_type entry of the prediction, trimmed; NULL for a "null" answer and for a
-    prediction that is not a list. curated.publicite gives it as produit."""
+    """product_name and product_type: the ones of the ad_type entry of the prediction, trimmed; NULL for a "null"
+    answer and for a prediction that is not a list. curated.publicite gives them as produit and type_produit."""
     with db_connection.cursor() as cur:
         cur.execute("""
-            SELECT DISTINCT p.ad_id, p.product_name, c.produit
+            SELECT DISTINCT p.ad_id, p.product_name, c.produit, p.product_type, c.type_produit
             FROM analytics.publicites p
             JOIN curated.publicite c ON c.publicite_id = p.occurrence_id
             WHERE p.ad_id IN ('pytest_ad_1', 'pytest_ad_2', 'pytest_ad_sponsor')
@@ -1416,9 +1416,9 @@ def test_publicites_product_name(db_connection):
         """)
         rows = cur.fetchall()
     assert rows == [
-        ("pytest_ad_1", "Pytest Enyaq", "Pytest Enyaq"),
-        ("pytest_ad_2", None, None),
-        ("pytest_ad_sponsor", None, None),
+        ("pytest_ad_1", "Pytest Enyaq", "Pytest Enyaq", "SUV électrique", "SUV électrique"),
+        ("pytest_ad_2", None, None, "biscuits", "biscuits"),
+        ("pytest_ad_sponsor", None, None, None, None),
     ]
 
 

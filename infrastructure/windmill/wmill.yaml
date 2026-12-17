@@ -1,9 +1,10 @@
-# Windmill CLI configuration (wmill sync push), run by the Ansible windmill role (tasks/flows.yml).
+# Windmill CLI configuration (wmill sync push), run at each merge on main by GitHub Actions
+# (.github/workflows/windmill-flows.yml) and by the Ansible windmill role (tasks/flows.yml).
 # Full reference: https://www.windmill.dev/docs/advanced/cli/wmill-yaml-reference
 #
 # Only the folders below are synced. sync push deletes, in the synced folders, what no longer exists here: never
 # create or edit flows or scripts in them from the Windmill UI, the next deploy would overwrite or delete them.
-# Create and change them in this repository, then deploy (make tags=windmill ansible).
+# Create and change them in this repository, then merge on main (or make tags=windmill ansible).
 includes:
   - "f/quotaclimat/**"
   - "f/quotaclimat_dev/**"

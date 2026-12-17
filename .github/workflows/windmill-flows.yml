@@ -1,0 +1,88 @@
+name: Windmill flows
+
+# Deploys the Windmill flows, scripts and schedules of infrastructure/windmill/ (docs/windmill_flows.md, "Deployment").
+# - pull request: lint only (no secret needed);
+# - push to main: wmill sync push to the production workspace, which makes the synced folders of wmill.yaml match the
+#   repository, deletions included.
+# Secrets, SMTP and assignable worker tags stay deployed by Ansible (make tags=windmill ansible), which can also push
+# the flows when GitHub Actions is unavailable.
+#
+# Needs, in the GitHub environment "production": the secret WINDMILL_TOKEN (token of a workspace admin who can read
+# f/secrets: the schedules run as the owner of the token that pushes them) and the variables WINDMILL_URL
+# (https://<windmill domain>, no trailing slash) and WINDMILL_WORKSPACE (workspace id, e.g. quotaclimat).
+
+on:
+  pull_request:
+    paths:
+      - 'infrastructure/windmill/**'
+      - 'infrastructure/ansible/roles/windmill/defaults/main.yml'
+      - '.github/workflows/windmill-flows.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infrastructure/windmill/**'
+      - 'infrastructure/ansible/roles/windmill/defaults/main.yml'
+      - '.github/workflows/windmill-flows.yml'
+  # to redeploy by hand (e.g. after a change made in the Windmill UI)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        working-directory: infrastructure/windmill
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The CLI is pinned to the server version, whose single source is the Ansible role
+      - name: Read the Windmill version
+        id: version
+        run: |
+          version=$(sed -n 's/^windmill_version: *//p' ../ansible/roles/windmill/defaults/main.yml | tr -d "\"'")
+          if [ -z "$version" ]; then echo "windmill_version not found in ansible/roles/windmill/defaults/main.yml"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Windmill CLI $version"
+
+      - name: Lint
+        run: npx --yes "windmill-cli@${{ steps.version.outputs.version }}" lint
+
+  deploy:
+    needs: lint
+    # main only: a manual run from another branch would push that branch's flows to production
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    # Two pushes close together deploy one after the other, never at the same time
+    concurrency:
+      group: windmill-flows-deploy
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: infrastructure/windmill
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Push the flows to Windmill
+        env:
+          WM_TOKEN: ${{ secrets.WINDMILL_TOKEN }}
+          WM_WORKSPACE: ${{ vars.WINDMILL_WORKSPACE }}
+          BASE_URL: ${{ vars.WINDMILL_URL }}
+        run: |
+          for name in WM_TOKEN WM_WORKSPACE BASE_URL; do
+            if [ -z "${!name}" ]; then echo "$name is empty: set WINDMILL_TOKEN, WINDMILL_WORKSPACE and WINDMILL_URL in the GitHub environment production"; exit 1; fi
+          done
+          npx --yes "windmill-cli@${{ needs.lint.outputs.version }}" sync push --yes

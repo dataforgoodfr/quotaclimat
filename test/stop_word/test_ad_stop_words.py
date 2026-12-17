@@ -154,6 +154,13 @@ def test_generate_ad_stop_words(ad_tables, monkeypatch):
     save_broadcast(session, engine, 2, "2024-01-26 18:00:00")
     to_date = pd.Timestamp("2024-01-28").to_pydatetime()
 
+    # off by default: the historical method does not use the ads
+    monkeypatch.delenv("AD_STOP_WORDS", raising=False)
+    assert generate_ad_stop_words(session, duration=7, to_date=to_date) == 0
+    assert session.query(Stop_Word).filter(Stop_Word.source == "ad_detection").count() == 0
+
+    monkeypatch.setenv("AD_STOP_WORDS", "true")
+
     # "préserver", "conditions de vie sur terre" and "terre" are keywords of the ad: the context of
     # "conditions de vie sur terre" is the one of "préserver" (same words), "terre" has its own
     assert generate_ad_stop_words(session, duration=7, to_date=to_date) == 2

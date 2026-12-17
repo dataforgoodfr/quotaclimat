@@ -7,6 +7,8 @@ ad_keyword_content_types) are the text of the ad. Around each keyword of the met
 (CONTEXT_TOTAL_LENGTH characters, cut inside the ad, so never on the program around it) is a stop word when it was
 said in at least AD_STOP_WORD_MIN_REPETITION broadcasts.
 
+Off unless AD_STOP_WORDS=true: the historical method of public.keywords stays free of the ad detection.
+
 They are saved with validated = true (AD_STOP_WORD_VALIDATED, default true: used by the next import without a
 review), source 'ad_detection' and their ad. A context already in stop_word is left as it is (insert or do nothing
 on its id, the hash of the context): a stop word refused by hand (validated false) stays refused.
@@ -59,7 +61,9 @@ def is_validated() -> bool:
 
 
 def is_ad_stop_words_enabled() -> bool:
-    return os.environ.get("AD_STOP_WORDS", "true") == "true"
+    # off by default: the historical method (public.keywords) must not depend on the ad detection, to stay comparable
+    # with the years before. The code is kept for the corrected method, which will read these stop words.
+    return os.environ.get("AD_STOP_WORDS", "false") == "true"
 
 
 def get_min_repetition() -> int:

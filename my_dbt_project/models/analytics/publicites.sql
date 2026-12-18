@@ -15,8 +15,9 @@
     labels are left empty instead of failing the run.
     Programs before / after the tunnel of the occurrence (see ad_tunnel_programs): id in analytics.program
     (monitored programs, split into their emissions when known), label and gap.
-    Product (product_name): the product or service named by the classification model (stage ad_type of
-    advertising.ad.prediction, field product_name of its raw_response), kept as written by the model.
+    Product (product_name) and product type (product_type): the product or service, and its type, named by the
+    classification model (stage ad_type of advertising.ad.prediction, fields of its raw_response), kept as
+    written by the model. product_type is only in the answers of the prompts from December 2026.
     Index on occurrence_date for the queries on a period (Metabase). -#}
 WITH sector_ref AS (
   {{ source_or_empty('advertising', 'ad_sectors', ['sector_code', 'sector_label_fr']) }}
@@ -31,10 +32,15 @@ ad_product AS (
     a.id AS ad_id,
     CASE WHEN lower(btrim(pn.product_name)) NOT IN ('', 'null', 'none')
       THEN btrim(pn.product_name)
-    END AS product_name
+    END AS product_name,
+    CASE WHEN lower(btrim(pn.product_type)) NOT IN ('', 'null', 'none')
+      THEN btrim(pn.product_type)
+    END AS product_type
   FROM {{ source('advertising', 'ad') }} a
   CROSS JOIN LATERAL (
-    SELECT e -> 'raw_response' ->> 'product_name' AS product_name
+    SELECT
+      e -> 'raw_response' ->> 'product_name' AS product_name,
+      e -> 'raw_response' ->> 'product_type' AS product_type
     FROM json_array_elements(
       CASE WHEN json_typeof(a.prediction) = 'array' THEN a.prediction ELSE '[]'::json END
     ) e
@@ -75,6 +81,7 @@ SELECT
   COALESCE(br.brand_company, a.predicted_brand) AS brand_company,
   COALESCE(br.brand_ultimate_parent, a.predicted_brand) AS brand_ultimate_parent,
   pr.product_name,
+  pr.product_type,
   a.prediction_status,
   a.prediction_confidence,
   s.sector_label_fr,

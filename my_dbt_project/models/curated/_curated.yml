@@ -82,7 +82,7 @@ models:
       Une ligne = une diffusion d'un spot publicitaire sur une chaîne française, détectée automatiquement et classée par secteur, catégorie de produit et marque.
       Période : depuis le 29 septembre 2025, début de l'analyse des publicités. Chaînes : chaînes de télévision françaises dont la publicité est analysée.
       Usage : compter les diffusions (une ligne = une diffusion) ou sommer leur durée (`duree_sec`) par secteur, marque, chaîne, jour ou programme ; voir quelles publicités passent autour des programmes et près des cas de mésinformation ; regarder ou écouter une diffusion (`lien_mediatree`, `lien_sauvegarde`, `lien_visualiseur`).
-      Pièges : un même spot diffusé plusieurs fois a plusieurs lignes, avec le même `spot_id` : compter les lignes pour le nombre de diffusions, les `spot_id` distincts pour le nombre de spots différents. Le classement (secteur, catégorie, marque) est automatique et peut se tromper : un chiffre publié se vérifie sur des exemples. Une marque absente de l'inventaire des marques garde l'orthographe détectée. Le `produit` est un texte libre du modèle, non harmonisé.
+      Pièges : un même spot diffusé plusieurs fois a plusieurs lignes, avec le même `spot_id` : compter les lignes pour le nombre de diffusions, les `spot_id` distincts pour le nombre de spots différents. Le classement (secteur, catégorie, marque) est automatique et peut se tromper : un chiffre publié se vérifie sur des exemples. Une marque absente de l'inventaire des marques garde l'orthographe détectée. Le `produit` et le `type_produit` sont des textes libres du modèle, non harmonisés ; le `type_produit` n'existe que pour les publicités classées depuis décembre 2026.
       Source : détection et classement des publicités (pipeline advertising), table analytics.publicites.
     config:
       meta:
@@ -248,6 +248,14 @@ models:
         config:
           meta:
             libelle: Produit
+            type_metabase: type/Category
+      - name: type_produit
+        data_type: text
+        description: >-
+          Type de produit ou de service mis en avant par la publicité, tel que décrit par le modèle de langage qui la classe (ex. « assurance habitation », « barre chocolatée », « console de jeux vidéo »). Plus fin que `categorie_produit` et en texte libre : un même type peut être écrit de plusieurs façons (« assurance », « mutuelle / assurance »). Vide pour les publicités classées avant décembre 2026, dont le classement ne donnait pas ce type, et quand le modèle n'en a pas identifié : ne pas comparer de périodes sur cette colonne. Une correction manuelle de la marque ne change pas ce type.
+        config:
+          meta:
+            libelle: Type de produit
             type_metabase: type/Category
       - name: classement_par
         data_type: text

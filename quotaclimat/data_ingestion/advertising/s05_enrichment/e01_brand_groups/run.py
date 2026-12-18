@@ -127,6 +127,9 @@ def print_rows(rows: list[dict], out=None) -> None:
     print("----- END OF BRAND GROUPS PROPOSALS -----", file=out, flush=True)
 
 
+NOT_BRAND_KEYS = {"null", "none"}
+
+
 def brands_to_process(
     rows, inventory_keys: set[str], max_brands: int
 ) -> list[tuple[str, str | None]]:
@@ -135,7 +138,8 @@ def brands_to_process(
     by_key: dict[str, dict] = {}
     for brand, sector, duration in rows:
         key = name_key(brand)
-        if not key or key in inventory_keys:
+        # "null" / "none": an empty answer of the classification model, not a brand
+        if not key or key in NOT_BRAND_KEYS or key in inventory_keys:
             continue
         entry = by_key.setdefault(key, {"total": 0.0, "spellings": {}, "sectors": {}})
         entry["total"] += duration or 0

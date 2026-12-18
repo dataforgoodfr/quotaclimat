@@ -726,6 +726,9 @@ def test_brands_to_process():
         ("Škoda", "AUTO", 200),
         ("Already Listed", "FOOD", 1000),
         ("", "FOOD", 10),
+        # empty answers of the classification model, not brands
+        ("null", "FOOD", 5000),
+        ("None", "FOOD", 5000),
     ]
     assert brands_to_process(rows, {"alreadylisted"}, max_brands=10) == [
         ("DIOR", "COSM"),

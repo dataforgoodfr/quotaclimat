@@ -66,12 +66,13 @@ def normalize_without_unk_sql(col: str) -> str:
 
 def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date, country_conf: dict,
                                       s3_bucket_name: str, keywords: list[str], exclusions: list[str],
-                                      channel_titles: dict[str, str],
-                                      is_margin: bool = False) -> tuple[pd.DataFrame, int]:
+                                      channel_titles: dict[str, str], is_margin: bool = False,
+                                      missing_days: set[date] | None = None) -> tuple[pd.DataFrame, int]:
     """Thematic chunks of a day (core terms outside the exclusions), with the previous and the next chunk of the
     same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms), every text
     normalized and without <unk> (UNK_REGEX).
-    A day of a period missing in S3 raises; a margin day (is_margin, see ADS) gives no chunk, with a warning.
+    A day missing in S3, of a period or of a margin (is_margin, see ADS), gives no chunk, with a warning, and is
+    added to missing_days (counted by check_thematic_s3).
     Returns the rows to ingest and the number of chunks dropped by the exclusions."""
     if not keywords:
         raise ValueError("keywords is empty")
@@ -84,9 +85,12 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
         s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
                                            s3_bucket_name)
     except FileNotFoundError:
-        if not is_margin:
-            raise
-        logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
+        if is_margin:
+            logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
+        else:
+            logging.warning(f"[S3] Day {day} missing in S3: skipped, no chunk for this day")
+        if missing_days is not None:
+            missing_days.add(day)
         return pd.DataFrame(), 0
     gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
     chunks = con.sql(f"""
@@ -263,15 +267,17 @@ def periods_with_new_chunks(con: duckdb.DuckDBPyConnection, table: str, periods:
 
 
 def read_margin_chunks(con: duckdb.DuckDBPyConnection, period: dict, country_conf: dict, s3_bucket_name: str,
-                       keywords: list[str], exclusions: list[str], channel_titles: dict[str, str]) -> pd.DataFrame:
+                       keywords: list[str], exclusions: list[str], channel_titles: dict[str, str],
+                       missing_days: set[date] | None = None) -> pd.DataFrame:
     """Thematic chunks of the AD_MARGIN_DAYS before and after the period, with their neighbours, read in S3 and
-    only kept in memory (CHUNK_COLUMNS) to find the ads; a margin day missing in S3 is skipped."""
+    only kept in memory (CHUNK_COLUMNS) to find the ads; a margin day missing in S3 is skipped (missing_days)."""
     margin = timedelta(days=AD_MARGIN_DAYS)
     days = [d + timedelta(days=i) for d in (period["start"] - margin, period["end"]) for i in range(AD_MARGIN_DAYS)]
     logging.info(f"[ADS] Period {period['id']}: reading its margins in S3 ({days[0]} to {days[AD_MARGIN_DAYS - 1]} "
                  f"and {days[AD_MARGIN_DAYS]} to {days[-1]})")
     frames = [find_thematic_chunks_and_adjacent(con, day, country_conf, s3_bucket_name, keywords, exclusions,
-                                                channel_titles, is_margin=True)[0] for day in days]
+                                                channel_titles, is_margin=True, missing_days=missing_days)[0]
+              for day in days]
     frames = [f[CHUNK_COLUMNS] for f in frames if not f.empty]
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=CHUNK_COLUMNS)
 
@@ -356,8 +362,21 @@ def remove_ads_in_period(con: duckdb.DuckDBPyConnection, table: str, period: dic
 
 
 ### CHECKING RESULTS
+# more days missing in S3 in a run (periods and margins) fail the run, after the report
+MAX_MISSING_DAYS = 2
+
+
+def check_missing_days(missing_days: set[date]) -> None:
+    """Logs the days missing in S3 in this run (periods and margins); raises if more than MAX_MISSING_DAYS."""
+    days = ", ".join(str(d) for d in sorted(missing_days)) or "none"
+    logging.info(f"[CHECK] days missing in S3 (this run, periods and margins): {len(missing_days)} ({days})")
+    if len(missing_days) > MAX_MISSING_DAYS:
+        raise RuntimeError(f"{len(missing_days)} days missing in S3 ({days}), more than {MAX_MISSING_DAYS}: "
+                           f"the table is written, but check these days")
+
+
 def check_thematic_s3(con: duckdb.DuckDBPyConnection, table: str, dry_run: bool,
-                      n_excluded: int = 0) -> pd.DataFrame | None:
+                      n_excluded: int = 0, missing_days: set[date] = frozenset()) -> pd.DataFrame | None:
     """Per channel report on the whole destination table (every run, resumed ones included):
     - n_chunks: rows of the table, n_is_ad: rows without any term left once the ads removed (left out by the queries),
       n_kept: the other ones (is_ad false)
@@ -365,9 +384,11 @@ def check_thematic_s3(con: duckdb.DuckDBPyConnection, table: str, dry_run: bool,
     - missing_prev / missing_next: kept rows without previous / next chunk plaintext (no S3 chunk within gap, program
       edges included), pct_missing_adj out of the 2 sides of every kept row
     n_excluded (chunks of this run dropped by the exclusions) is logged with the totals; the table report is skipped
-    in dry run (returns None)"""
+    in dry run (returns None). Raises at the end if more than MAX_MISSING_DAYS days are missing in S3 (dry run
+    included, see check_missing_days)."""
     if dry_run:
         logging.info(f"[CHECK] DRY_RUN: nothing ingested, no check on {table}")
+        check_missing_days(missing_days)
         return None
     report = con.sql(f"""
         WITH per_channel AS (
@@ -399,4 +420,5 @@ def check_thematic_s3(con: duckdb.DuckDBPyConnection, table: str, dry_run: bool,
         f"thematic chunks dropped, keywords only inside exclusions (this run): {n_excluded}"
     )
     logging.info(f"[CHECK] per channel:\n{report.to_string(index=False)}")
+    check_missing_days(missing_days)
     return report

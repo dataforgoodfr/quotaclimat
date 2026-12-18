@@ -35,7 +35,7 @@ def test_keywords_still_present_whole_words_only():
     assert ads_filter.keywords_still_present(["arme"], "Une arme, vite") == ["arme"]
 
 
-def test_detect_keywords_drops_the_segments_whose_keywords_are_in_an_ad(monkeypatch):
+def test_detect_keywords_drops_the_segments_whose_keywords_are_in_an_ad(monkeypatch, caplog):
     import duckdb
     import pandas as pd
     from datetime import date
@@ -58,6 +58,7 @@ def test_detect_keywords_drops_the_segments_whose_keywords_are_in_an_ad(monkeypa
     monkeypatch.setattr(ak, "get_keywords_by_subject", lambda subject_name: {"insecurity": (["prime"], [], [])})
     monkeypatch.setattr(ak, "get_ads", lambda subject_id, earliest: [AD])
 
+    caplog.set_level("INFO")
     with_ads = [df for _, df in ak.detect_keywords(date(2026, 12, 1), con=con, subject="insecurity")]
     without = [
         df for _, df in ak.detect_keywords(date(2026, 12, 1), con=con, subject="insecurity", exclude_ads=False)
@@ -66,3 +67,4 @@ def test_detect_keywords_drops_the_segments_whose_keywords_are_in_an_ad(monkeypa
     assert len(without[0]) == 2
     assert len(with_ads[0]) == 1
     assert "gouvernement" in with_ads[0]["plaintext"].iloc[0]
+    assert "1 segment(s) discarded in total" in caplog.text

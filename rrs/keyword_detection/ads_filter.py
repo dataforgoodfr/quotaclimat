@@ -11,6 +11,7 @@ import logging
 import os
 import re
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from typing import Iterable
 
 from sqlalchemy import text as sql_text
@@ -43,12 +44,17 @@ def get_ads(subject_id: str, earliest: date, lookback_days: int = AD_LOOKBACK_DA
     return texts
 
 
+# every ad is tried on every segment: without this cache, more than 512 ads (the size of the cache of `re`)
+# means compiling each pattern again for each segment
+_ad_pattern = lru_cache(maxsize=None)(get_stopword_pattern)
+
+
 def remove_ads(plaintext: str, ads: Iterable[str]) -> str:
     """The plaintext in lower case without the ads: each ad is replaced by a space, so the words around it are
     not glued together into a new match."""
     text = (plaintext or "").lower()
     for ad in ads:
-        compiled = get_stopword_pattern(ad)
+        compiled = _ad_pattern(ad)
         if compiled is None:
             continue
         longest_word, pattern = compiled

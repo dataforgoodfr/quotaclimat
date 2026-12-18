@@ -60,7 +60,7 @@ DEFAULT_MIN_KEYWORD_COUNT = 10
 DEFAULT_TOP_KEYWORDS = 5
 DEFAULT_DAYS_PRIOR = 30
 
-_SHORT_WORD_AT_ENDS = re.compile(r"^\w{1,2}\s+|\s+\w{1,2}\s*$")
+_PUNCTUATION_AT_ENDS = re.compile(r"^\W+|\W+$")
 
 
 def normalize_context(context: str) -> str:
@@ -72,8 +72,8 @@ def get_context(
     plaintext: str, keyword: str, context_length: int = DEFAULT_CONTEXT_LENGTH
 ) -> Optional[str]:
     """Context of the keyword in the plaintext, as the stop word job: from CONTEXT_BEFORE characters before the
-    keyword, CONTEXT_AFTER + len(keyword) characters long, 1-2 letter words at both ends dropped, cut to
-    context_length. None when the keyword is not written as such in the text (a lemma match, "pesticide" for
+    keyword, CONTEXT_AFTER + len(keyword) characters long, cut to context_length, then widened to the whole
+    words at both edges (it can be longer than context_length). None when the keyword is not written as such in the text (a lemma match, "pesticide" for
     "pesticides") or when the context is too short to be specific."""
     text = (plaintext or "").replace(TRANSCRIPTION_PROBLEM, "").lower()
     keyword = keyword.lower()
@@ -81,8 +81,12 @@ def get_context(
     if position < 0:
         return None
     start = max(position - CONTEXT_BEFORE, 0)
-    context = text[start : start + CONTEXT_AFTER + len(keyword)]
-    context = _SHORT_WORD_AT_ENDS.sub("", context).strip()[:context_length].strip()
+    end = min(start + min(CONTEXT_AFTER + len(keyword), context_length), len(text))
+    while start > 0 and not text[start - 1].isspace() and not text[start].isspace():
+        start -= 1
+    while end < len(text) and not text[end - 1].isspace() and not text[end].isspace():
+        end += 1
+    context = _PUNCTUATION_AT_ENDS.sub("", text[start:end])
     if len(context) <= len(keyword) + MIN_CONTEXT_MARGIN:
         return None
     return context
@@ -237,10 +241,11 @@ def detect_ads(
     for day, df in detect_keywords(
         start_date=start_date, end_date=end_date, channels=channels, subject=subject,
         exclude_ads=False,  # the known ads must be found again, to keep their last_seen up to date
+        literal=True,  # no lemmatization (slow): get_context needs the keyword as written
     ):
         candidates.add_day(df)
     if candidates.not_located:
-        logging.info(f"{candidates.not_located} keyword matches not written as such in the text (lemma matches): no context")
+        logging.info(f"{candidates.not_located} keyword matches without a context")
 
     keywords_by_subject = get_keywords_by_subject(subject_name=subject)
     validated, _high_risk, non_validated = keywords_by_subject.get(subject_id, ([], [], []))

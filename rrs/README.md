@@ -171,7 +171,7 @@ Scans S3-hosted parquet transcripts with DuckDB, matching a regex built from eac
 Same logic as the stop word job of the main pipeline (`quotaclimat/data_processing/mediatree/stop_word/main.py`, see `docs/stop_words.md`), for **one subject other than `climate`** (the climate segments come from the main pipeline, already cleaned by its stop words). It reads the S3 transcripts of the window through `analyse_keywords.detect_keywords` (same dictionary, lemma matching, weak keywords and high-risk exclusion as the segments) and:
 
 1. keeps the top `TOP_KEYWORDS` (5) keywords of each channel, said in at least `MIN_KEYWORD_COUNT` (10) segments;
-2. takes around each of them the context: 35 characters before, 140 after, 1–2 letter words cut at the ends dropped, lower case, cut to `CONTEXT_LENGTH` (80) characters; a context too close to the keyword length is dropped as too generic;
+2. takes around each of them the context: 35 characters before, 140 after, lower case, cut to `CONTEXT_LENGTH` (80) characters, then widened to the whole words at both edges; a context too close to the keyword length is dropped as too generic;
 3. a context (compared without case or punctuation) said in at least `MIN_REPETITION` (15) segments, on any channel, is an ad;
 4. upserts it in the `ads` table: `ad_id` (hash of subject and normalized text), `subject_id`, `text`, `keywords_contained` (the subject's keywords found in the text, plus those it was found around), `first_seen` and `last_seen` (start of the oldest and the latest segment where it was said, widened by each run: oldest first_seen and latest last_seen are kept, keywords are merged), `updated_at`.
 
@@ -183,7 +183,7 @@ Docker: `docker compose -f rrs/docker-compose.yml run --rm -e SUBJECT=insecurity
 
 **Options** (env in brackets): `--subject` (`SUBJECT`), `--days-prior` (`DAYS_PRIOR`, default 30), `--start-date`/`--end-date`, `--min-repetition`, `--min-keyword-count`, `--top-keywords`, `--context-length`, `--dry-run` (logs the ads without saving). Needs the `analyse_keywords.py` variables (`BUCKET`, `BUCKET_SECRET`, `BUCKET_NAME`, `RRS_PG_*`).
 
-**Limits.** The `ads` table only records the ads: nothing reads it yet, so segments and cases are not changed. A keyword matched by lemma but not written as such in the text ("pesticide" for "pesticides") has no context and is left out (logged). The window is scanned in one pass in memory and the detection lemmatizes every transcript: a 30-day run is long. As for the stop words, a text that repeats without being an ad (a news jingle) is saved: review the log with `--dry-run`.
+**Limits.** Keywords are searched as written, as whole words with an optional plural, not by lemma (`MATCH_MODE` is ignored): lemmatizing every transcript was too slow. The window is scanned in one pass in memory. As for the stop words, a text that repeats without being an ad (a news jingle) is saved: review the log with `--dry-run`.
 
 ---
 

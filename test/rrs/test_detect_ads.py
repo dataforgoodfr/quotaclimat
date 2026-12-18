@@ -6,6 +6,8 @@ pytest.importorskip("duckdb")
 
 from rrs.keyword_detection import detect_ads  # noqa: E402
 
+from rrs.keyword_detection.lemma_matching import LiteralMatcher
+
 AD = "offrez-vous la nouvelle voiture électrique avec une prime exceptionnelle sur les bornes de recharge"
 
 
@@ -13,7 +15,13 @@ def test_get_context_around_keyword():
     context = detect_ads.get_context(f"<unk> bonjour a tous. {AD} chez votre concessionnaire", "prime")
     assert "prime" in context
     assert "<unk>" not in context
-    assert len(context) <= detect_ads.DEFAULT_CONTEXT_LENGTH
+
+
+def test_get_context_keeps_whole_words_at_both_edges():
+    text = f"bonjour a tous les auditeurs. {AD} chez votre concessionnaire, aujourd'hui seulement"
+    for context_length in range(50, 120):
+        context = detect_ads.get_context(text, "prime", context_length)
+        assert f" {detect_ads.normalize_context(context)} " in f" {detect_ads.normalize_context(text)} "
 
 
 def test_get_context_none_when_keyword_absent_or_context_short():
@@ -74,3 +82,8 @@ def test_detect_ads_reads_the_transcripts_with_their_ads(monkeypatch):
     monkeypatch.setattr(detect_ads, "get_keywords_by_subject", lambda subject_name: {})
     detect_ads.detect_ads("insecurity", None, None, dry_run=True)
     assert seen["exclude_ads"] is False
+
+
+def test_literal_matcher_finds_whole_words_and_plurals():
+    matcher = LiteralMatcher(["Prime", "borne", "borne de recharge"])
+    assert matcher.find("il exprime des primes pour la borne de recharge") == ["Prime", "borne de recharge"]

@@ -8,7 +8,9 @@
 
 {#- avg_hors_pub: the same share without the classified ads (from ad_keyword_start_date), their airtime left out
     of the denominator (ad_airtime_program_day) and the keywords said during them of the numerator
-    (keywords_hors_pub). avg keeps the historical method. -#}
+    (keywords_hors_pub). avg keeps the historical method.
+    avg_provisional, avg_nominal: the same share with the two new methods (keywords_occurrence_program_day, see
+    core_query_environmental_shares), avg_nominal empty unless every week of the month has its ads classified. -#}
 
 
 WITH grouped_data AS (
@@ -205,12 +207,42 @@ WITH grouped_data AS (
     DATE_TRUNC('month', CAST("source"."start" AS timestamp)) ASC
 )
 
+, methods_week AS (
+  SELECT
+    DATE_TRUNC('week', CAST(p.jour AS timestamp)) AS "week",
+    p.channel_title,
+    CAST(100 * SUM(p.crise_env_minutes) FILTER (WHERE p.method = 'provisional') AS float)
+      / NULLIF(SUM(p.duration_minutes - p.ad_minutes) FILTER (WHERE p.method = 'provisional'), 0) AS "share_provisional",
+    CAST(100 * SUM(p.crise_env_minutes) FILTER (WHERE p.method = 'nominal') AS float)
+      / NULLIF(SUM(p.duration_minutes - p.ad_minutes) FILTER (WHERE p.method = 'nominal'), 0) AS "share_nominal",
+    COALESCE(BOOL_AND(p.is_ad_classified) FILTER (WHERE p.method = 'nominal'), FALSE) AS is_ad_classified
+  FROM {{ ref('keywords_occurrence_program_day') }} p
+  GROUP BY 1, 2
+)
+, methods_month AS (
+  SELECT
+    DATE_TRUNC('month', "week") AS "start",
+    channel_title,
+    AVG("share_provisional") AS "avg_provisional",
+    CASE WHEN BOOL_AND(is_ad_classified) THEN AVG("share_nominal") END AS "avg_nominal"
+  FROM methods_week
+  WHERE {{ in_window('"week"', align='month') }}
+  GROUP BY 1, 2
+)
+, with_methods AS (
+  SELECT g.*, m."avg_provisional", m."avg_nominal"
+  FROM grouped_data g
+  LEFT JOIN methods_month m ON m."start" = g."start" AND m.channel_title = g."channel_title"
+)
+
 SELECT 
     "start",
     "channel_title",
     "avg",
-    "avg_hors_pub"
-FROM grouped_data
+    "avg_hors_pub",
+    "avg_provisional",
+    "avg_nominal"
+FROM with_methods
 
 UNION ALL
 
@@ -218,8 +250,11 @@ SELECT
     "start",
     'Aucun' AS "channel_title",
     AVG("avg") AS "avg_per_channel",
-    AVG("avg_hors_pub") AS "avg_hors_pub"
-FROM grouped_data
+    AVG("avg_hors_pub") AS "avg_hors_pub",
+    AVG("avg_provisional") AS "avg_provisional",
+    -- every channel of the month needs its nominal share, else the average would mix channels
+    CASE WHEN COUNT("avg_nominal") = COUNT(*) THEN AVG("avg_nominal") END AS "avg_nominal"
+FROM with_methods
 GROUP BY "start"
 
 ORDER BY "start", "channel_title"

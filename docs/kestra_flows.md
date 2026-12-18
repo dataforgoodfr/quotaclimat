@@ -136,7 +136,7 @@ The RRS window: every RRS subflow receives `start_date` = `start_date` (or today
 
 Interactive version: [`diagrams/flows/barometre.html`](diagrams/flows/barometre.html).
 
-The main OME pipeline for France (`COUNTRY=fra`): it fetches yesterday's TV/radio transcripts, finds environmental keywords, screens the matching chunks for misinformation and rebuilds the dbt models used by Metabase. Inputs: `days_back` (default 1), `start_date` (default now), `api_data_overwrite` and `label_misinformation_overwrite` (booleans, both true by default, so the scheduled runs keep overwriting).
+The main OME pipeline for France (`COUNTRY=fra`): it fetches yesterday's TV/radio transcripts, finds environmental keywords, screens the matching chunks for misinformation and rebuilds the dbt models used by Metabase. Inputs: `days_back` (default 1), `start_date` (default now), `api_data_overwrite` and `label_misinformation_overwrite` (booleans, both true by default, so the scheduled runs keep overwriting), `keywords_occurrences` (boolean, false by default, see step 2).
 
 ### 1. `ingest_data_to_s3`: Mediatree API to S3
 
@@ -150,7 +150,8 @@ The main OME pipeline for France (`COUNTRY=fra`): it fetches yesterday's TV/radi
 - **Runs:** `entrypoints/detect_keywords.sh` in `quotaclimat_base`, which runs `alembic upgrade head` and then `quotaclimat/data_processing/mediatree/api_import.py` (which also loads the program grid into `program_metadata`, built from `i8n/<country>/channel_program.py` by `quotaclimat/data_processing/mediatree/program_metadata.py`).
 - **What happens:** for each day and channel, the parquet folder is read back from S3 and every chunk is matched against the keyword dictionary (climate, biodiversity, resources and their sub-categories). Validated stop words (ads and repeated phrases from the `stop_word` table) are removed from the text first. Each match gets a timestamp, and counts are computed per 20-second window, with and without "high risk false positive" keywords. Chunks without any theme are dropped. Rows are mapped to their program, given a hash id and upserted into `keywords` (`BATCH_SIZE=5000`). The number of rows read per channel/day is logged in `time_monitored`.
 - **Technologies:** Alembic, Ray + Modin (`MODIN_ENGINE=ray`), regex keyword matching, SQLAlchemy upserts. The task sets `SERVICE_NAME=detect-keywords`; only `api_import.py` initialises Sentry, so the migration step before it sends nothing to GlitchTip. Ray uses all the CPUs of the host (`ray.init()` without `num_cpus`); `MODIN_CPUS=8` sets the number of partitions of the Modin dataframes, so the number of rows processed in parallel. `logLevel: WARN` keeps the per-row logs out of the Kestra UI.
-- **Reads:** S3 `mediatree`, `barometre.stop_word`, program metadata. **Writes:** `barometre.keywords`, `barometre.time_monitored`.
+- **Keyword occurrences:** with `KEYWORDS_OCCURRENCES=true` (input `keywords_occurrences`, default false), the job also writes every keyword occurrence of the raw transcript (repetitions included, each with its own timestamp, `is_in_stop_word` computed with every stop word, the ad detection ones included) to `barometre.keywords_occurrences`, read by dbt for the provisional and nominal methods; the stop words of the ad detection (`source = 'ad_detection'`) are never removed from `keywords`. A failure there is logged and never stops the write of `keywords`. See the root README, "Keyword occurrences".
+- **Reads:** S3 `mediatree`, `barometre.stop_word`, program metadata. **Writes:** `barometre.keywords`, `barometre.time_monitored`, `barometre.keywords_occurrences` (with `keywords_occurrences`).
 
 ### 3. `detect_misinformation`: LLM screening
 
@@ -374,6 +375,7 @@ A safety net that runs [`barometre`](#barometre)'s four steps every night at 03:
 - Step 1 has no `API_DATA_OVERWRITE`: only channel/days that are missing from S3 are fetched again.
 - Step 2 re-reads the whole window from S3 and upserts, so it is idempotent.
 - Step 3 looks back `days_back` days and runs without `LABEL_MISINFORMATION_OVERWRITE`.
+- `keywords_occurrences` (default false) is passed to step 2 as in `barometre`: set it as in `barometre`, else the days caught up have no occurrences.
 - Step 4 is identical: the [`dbt`](#dbt) subflow, `curated` schema included.
 
 ## barometre-i18n

@@ -6,6 +6,7 @@ from datetime import datetime
 import pandas as pd
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -39,6 +40,7 @@ keywords_table = "keywords"
 channel_metadata_table = "channel_metadata"
 program_metadata_table = "program_metadata"
 stop_word_table = "stop_word"
+keywords_occurrences_table = "keywords_occurrences"
 
 
 class Sitemap(Base):
@@ -221,6 +223,53 @@ class Keywords(Base):
             "channel_name",
             "start",
         ),
+    )
+
+
+class Keywords_Occurrences(Base):
+    """One row per occurrence of a keyword in the raw transcript of a segment, repetitions included, every
+    segment with at least one occurrence (also the ones left out of keywords by the stop words). Read by dbt for
+    the provisional calculation (occurrences not in a stop word) and the nominal one (all the occurrences, those
+    said during a classified ad left out). Written by the import when KEYWORDS_OCCURRENCES=true
+    (detect_keywords.get_keyword_occurrences), French language only."""
+
+    __tablename__ = keywords_occurrences_table
+
+    # hash of the segment, the position in the text and the theme (same keyword in two themes: two rows)
+    id = Column(Text, primary_key=True)
+    # id and start of the segment, as in keywords (hash of start and channel_name)
+    segment_id = Column(Text, nullable=False)
+    segment_start = Column(DateTime(timezone=True), nullable=False)
+    channel_name = Column(String, nullable=False)
+    channel_title = Column(String, nullable=True)
+    channel_program = Column(String, nullable=True)
+    channel_program_type = Column(String, nullable=True)
+    program_metadata_id = Column(Text, nullable=True)
+    country = Column(Text, nullable=True, default=FRANCE.name)
+    keyword = Column(Text, nullable=False)
+    theme = Column(Text, nullable=False)  # as in the dictionary, "_indirectes" included
+    category = Column(Text, nullable=True)
+    # epoch in milliseconds of the subtitle word where the occurrence starts
+    timestamp_ms = Column(BigInteger, nullable=True)
+    # no subtitle word aligned: timestamp from the position in the text over the 2 minutes of the segment
+    is_timestamp_estimated = Column(Boolean, nullable=False, default=False)
+    # position of the occurrence in the transcript (lowercased, "<unk> " removed)
+    char_start = Column(Integer, nullable=False)
+    matched_text = Column(Text, nullable=False)
+    # OCCURRENCE_CONTEXT_CHARS characters around the occurrence: is_in_stop_word is recomputed from it
+    context = Column(Text, nullable=False)
+    context_keyword_start = Column(Integer, nullable=False)
+    # inside a stop word of any source (ad_detection included): left out of the provisional calculation
+    is_in_stop_word = Column(Boolean, nullable=False, default=False)
+    created_at = Column(
+        DateTime(timezone=True), server_default=text("(now() at time zone 'utc')")
+    )
+    updated_at = Column(DateTime(), default=datetime.now, onupdate=datetime.now, nullable=True)
+
+    __table_args__ = (
+        Index("ix_keywords_occurrences_segment", "segment_id", "segment_start"),
+        Index("ix_keywords_occurrences_channel_start", "channel_name", "segment_start"),
+        Index("ix_keywords_occurrences_segment_start", "segment_start"),
     )
 
 
@@ -530,6 +579,8 @@ def drop_tables(conn=None):
                 engine = conn
             logging.info(f"Drop all {Keywords.__tablename__}")
             Base.metadata.drop_all(bind=engine, tables=[Keywords.__table__])
+            logging.info(f"Drop all {Keywords_Occurrences.__tablename__}")
+            Base.metadata.drop_all(bind=engine, tables=[Keywords_Occurrences.__table__])
             logging.info(f"Drop all {Channel_Metadata.__tablename__}")
             Base.metadata.drop_all(bind=engine, tables=[Channel_Metadata.__table__])
             logging.info(f"Drop all {Program_Metadata.__tablename__}")

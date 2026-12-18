@@ -461,6 +461,18 @@ def test_run_skips_missing_days(env):
     assert env.rows()["is_ad"].notna().all()
 
 
+def test_run_fails_after_the_report_with_too_many_missing_days(env):
+    """More than MAX_MISSING_DAYS days missing in S3 (periods and margins) fail the run, once the table is written
+    and the ads removed."""
+    env.set_periods([{"id": "p", "start": D1, "end": D1 + timedelta(days=3)}])
+    env.s3_rows = [("tf1", _at(n, "10:00"), f"black friday jour {n}") for n in range(3)]
+    env.missing_days = {D1 + timedelta(days=1), D1 - timedelta(days=1), D1 - timedelta(days=2)}
+    with pytest.raises(RuntimeError, match="3 days missing in S3"):
+        env.run()
+    assert s3_utils.days_in_table(env.con, env.table) == {D1, D1 + timedelta(days=2)}
+    assert env.rows()["is_ad"].notna().all()
+
+
 def test_run_leaves_no_partial_day_when_insert_fails(env, monkeypatch):
     """An insertion that fails leaves no row of its day (even the valid ones), the day before stays in the table
     and the day after is not read."""

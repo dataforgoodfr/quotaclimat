@@ -603,6 +603,148 @@ def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], s
         logging.error(f"Error in get_themes_keywords_duration: {e} - plaintext: {plaintext} - start: {start}")
         raise e
 
+# Characters kept on each side of an occurrence (keywords_occurrences.context): is_in_stop_word is recomputed from
+# them when the stop words change. A stop word overlapping the occurrence fits in it: the longest one is about
+# 110 characters, the margin covers the spaces and punctuation its pattern skips (STOPWORD_SEPARATOR).
+OCCURRENCE_CONTEXT_CHARS = int(os.environ.get("OCCURRENCE_CONTEXT_CHARS", 150))
+SEGMENT_DURATION_MS = 120 * 1000
+
+
+def get_text_for_occurrences(plaintext: str) -> str:
+    """The text where the occurrences are searched and their positions counted: the plaintext without the
+    transcription problems of mediatree, lowercased, as the historical detection reads it (stop words aside)."""
+    if plaintext is None:
+        return ""
+    text = replace_word_with_context(text=plaintext, word=MEDIATREE_TRANSCRIPTION_PROBLEM, length_to_remove=0)
+    return text.lower()
+
+
+def get_srt_word_offsets(text: str, srt) -> List[tuple]:
+    """(position in text, cts_in_ms) of the subtitle words found in text, in order. plaintext is the subtitle words
+    joined by spaces: each word is looked for after the previous one; a word not found close by is skipped."""
+    if srt is None:
+        return []
+    if isinstance(srt, str):
+        srt = json.loads(srt)
+    offsets = []
+    cursor = 0
+    for item in list(srt):
+        word = str(item.get("text", "") or "").lower().strip()
+        cts_in_ms = item.get("cts_in_ms")
+        if not word or cts_in_ms is None:
+            continue
+        position = text.find(word, cursor)
+        if position == -1 or position - cursor > 200:
+            continue
+        offsets.append((position, int(cts_in_ms)))
+        cursor = position + len(word)
+    return offsets
+
+
+def get_occurrence_timestamp(char_start: int, offsets: List[tuple], text_length: int, start: datetime) -> tuple:
+    """(timestamp in ms, estimated): the time of the subtitle word where the occurrence starts (the last word
+    starting at or before it). Without any aligned word: the position in the text over the 2 minutes."""
+    if offsets:
+        timestamp = offsets[0][1]
+        for position, cts_in_ms in offsets:
+            if position > char_start:
+                break
+            timestamp = cts_in_ms
+        return timestamp, False
+    start_ms = int(start.timestamp() * 1000)
+    return start_ms + int(SEGMENT_DURATION_MS * char_start / max(text_length, 1)), True
+
+
+def is_occurrence_in_stop_word(context: str, keyword_start: int, keyword_end: int, stop_words: List[str]) -> bool:
+    """True when a stop word matched in context (same rule as remove_stopword: no case, no punctuation) overlaps
+    the occurrence at [keyword_start, keyword_end[ of context. Each stop word is matched on the raw text: unlike
+    remove_stopwords, a stop word is not matched across the text left by the removal of another one."""
+    for stop_word in stop_words:
+        compiled = get_stopword_pattern(stop_word)
+        if compiled is None:
+            continue
+        longest_word, pattern = compiled
+        if longest_word not in context:
+            continue
+        for match in pattern.finditer(context):
+            if match.start() < keyword_end and match.end() > keyword_start:
+                return True
+    return False
+
+
+def filter_contained_occurrences(occurrences: List[dict]) -> List[dict]:
+    """Drops an occurrence inside the span of an occurrence of another keyword ("énergie" in "énergie
+    renouvelable", "crise" and "crises" on the same word), like filter_already_contained_keyword. The same keyword
+    in two themes stays twice."""
+    kept = []
+    for occurrence in occurrences:
+        start, end = occurrence["char_start"], occurrence["char_end"]
+        contained = any(
+            other["keyword"] != occurrence["keyword"]
+            and other["char_start"] <= start
+            and end <= other["char_end"]
+            and (other["char_end"] - other["char_start"] > end - start or occurrence["keyword"] in other["keyword"])
+            for other in occurrences
+        )
+        if not contained:
+            kept.append(occurrence)
+    return kept
+
+
+def get_keyword_occurrences(plaintext: str, srt, start: datetime, stop_words: List[str] = [],
+                            country: CountryMediaTree = FRANCE) -> List[dict]:
+    """Every occurrence of a keyword of the dictionary in the raw transcript (stop words not removed),
+    repetitions included, with the time of its own subtitle word and whether it is inside a stop word.
+    Rows of keywords_occurrences (without the segment columns). French language only: the other languages
+    are matched on lemmas, whose positions are not those of the text."""
+    if country.language != "french":
+        return []
+    text = get_text_for_occurrences(plaintext)
+    if not text:
+        return []
+
+    occurrences = []
+    for theme, keywords_dict in THEME_KEYWORDS.items():
+        keywords_dict = [keyword for keyword in keywords_dict if keyword["language"] == country.language]
+        if len(keywords_dict) == 0:
+            continue
+        patterns = _compile_fr_keyword_patterns(tuple(keyword["keyword"] for keyword in keywords_dict))
+        for idx, pattern in patterns.items():
+            for match in pattern.finditer(text):
+                occurrences.append({
+                    "keyword": keywords_dict[idx]["keyword"].lower(),
+                    "theme": theme,
+                    "category": keywords_dict[idx]["category"],
+                    "char_start": match.start(),
+                    "char_end": match.end(),
+                })
+    if not occurrences:
+        return []
+
+    occurrences = filter_contained_occurrences(occurrences)
+    offsets = get_srt_word_offsets(text, srt)
+    result = []
+    for occurrence in sorted(occurrences, key=lambda o: (o["char_start"], o["theme"])):
+        char_start, char_end = occurrence.pop("char_start"), occurrence.pop("char_end")
+        context_start = max(0, char_start - OCCURRENCE_CONTEXT_CHARS)
+        context = text[context_start:char_end + OCCURRENCE_CONTEXT_CHARS]
+        keyword_start = char_start - context_start
+        timestamp_ms, is_estimated = get_occurrence_timestamp(char_start, offsets, len(text), start)
+        result.append({
+            **occurrence,
+            "char_start": char_start,
+            "matched_text": text[char_start:char_end],
+            "context": context,
+            "context_keyword_start": keyword_start,
+            "timestamp_ms": timestamp_ms,
+            "is_timestamp_estimated": is_estimated,
+            "is_in_stop_word": is_occurrence_in_stop_word(
+                context, keyword_start, keyword_start + (char_end - char_start), stop_words
+            ),
+        })
+    return result
+
+
 def get_keywords_with_timestamp_with_false_positive(keywords_with_timestamp, start, duration_seconds: int = 20):
     logging.debug(f"Using duration_seconds {duration_seconds}")
     try:

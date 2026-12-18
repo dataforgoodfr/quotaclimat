@@ -82,7 +82,7 @@ models:
       Une ligne = une diffusion d'un spot publicitaire sur une chaîne française, détectée automatiquement et classée par secteur, catégorie de produit et marque.
       Période : depuis le 29 septembre 2025, début de l'analyse des publicités. Chaînes : chaînes de télévision françaises dont la publicité est analysée.
       Usage : compter les diffusions (une ligne = une diffusion) ou sommer leur durée (`duree_sec`) par secteur, marque, chaîne, jour ou programme ; voir quelles publicités passent autour des programmes et près des cas de mésinformation ; regarder ou écouter une diffusion (`lien_mediatree`, `lien_sauvegarde`, `lien_visualiseur`).
-      Pièges : un même spot diffusé plusieurs fois a plusieurs lignes, avec le même `spot_id` : compter les lignes pour le nombre de diffusions, les `spot_id` distincts pour le nombre de spots différents. Le classement (secteur, catégorie, marque) est automatique et peut se tromper : un chiffre publié se vérifie sur des exemples. Une marque absente de l'inventaire des marques garde l'orthographe détectée. Le `produit` et le `type_produit` sont des textes libres du modèle, non harmonisés ; le `type_produit` n'existe que pour les publicités classées depuis décembre 2026.
+      Pièges : un même spot diffusé plusieurs fois a plusieurs lignes, avec le même `spot_id` : compter les lignes pour le nombre de diffusions, les `spot_id` distincts pour le nombre de spots différents. Le classement (secteur, catégorie, marque) est automatique et peut se tromper : un chiffre publié se vérifie sur des exemples. Une marque absente de l'inventaire des marques garde l'orthographe détectée. Le `produit` et le `type_produit` sont des textes libres du modèle, non harmonisés ; le `type_produit` n'est rempli qu'à partir du 1er janvier 2026 et le `produit` change de définition à cette date : ne pas comparer 2025 et 2026 sur ces deux colonnes.
       Source : détection et classement des publicités (pipeline advertising), table analytics.publicites.
     config:
       meta:
@@ -244,7 +244,7 @@ models:
       - name: produit
         data_type: text
         description: >-
-          Produit ou service mis en avant par la publicité, tel que nommé par le modèle de langage qui la classe (ex. « Clio E-Tech », « livret A », « forfait mobile 5G »). Vide quand le modèle n'en a pas identifié, en particulier pour une publicité qui promeut la marque elle-même plutôt qu'un produit. Texte libre, non harmonisé : un même produit peut être écrit de plusieurs façons, et le modèle donne parfois un type de produit (« voiture électrique ») plutôt qu'un nom. Pour compter par produit, regrouper d'abord par `marque`, et vérifier les orthographes sur des exemples. Une correction manuelle de la marque ne change pas ce produit.
+          Produit ou service mis en avant par la publicité, tel que nommé par le modèle de langage qui la classe (ex. « Clio E-Tech », « livret A », « forfait mobile 5G »). Vide quand le modèle n'en a pas identifié, en particulier pour une publicité qui promeut la marque elle-même plutôt qu'un produit. Texte libre, non harmonisé : un même produit peut être écrit de plusieurs façons, et le modèle donne parfois un type de produit (« voiture électrique ») plutôt qu'un nom. Pour compter par produit, regrouper d'abord par `marque`, et vérifier les orthographes sur des exemples. Une correction manuelle de la marque ne change pas ce produit. Rupture au 1er janvier 2026 : le modèle qui classe les publicités de 2026 réserve ce champ aux noms de produit et met les types dans `type_produit`, il est donc moins souvent rempli qu'en 2025. Ne pas comparer 2025 et 2026 sur cette colonne.
         config:
           meta:
             libelle: Produit
@@ -252,7 +252,7 @@ models:
       - name: type_produit
         data_type: text
         description: >-
-          Type de produit ou de service mis en avant par la publicité, tel que décrit par le modèle de langage qui la classe (ex. « assurance habitation », « barre chocolatée », « console de jeux vidéo »). Plus fin que `categorie_produit` et en texte libre : un même type peut être écrit de plusieurs façons (« assurance », « mutuelle / assurance »). Vide pour les publicités classées avant décembre 2026, dont le classement ne donnait pas ce type, et quand le modèle n'en a pas identifié : ne pas comparer de périodes sur cette colonne. Une correction manuelle de la marque ne change pas ce type.
+          Type de produit ou de service mis en avant par la publicité, tel que décrit par le modèle de langage qui la classe (ex. « assurance habitation », « barre chocolatée », « console de jeux vidéo »). Plus fin que `categorie_produit` et en texte libre : un même type peut être écrit de plusieurs façons (« assurance », « mutuelle / assurance »). Rempli à partir du 1er janvier 2026 : les publicités de 2026 sont classées par une version du modèle qui donne ce type, pas celles de 2025, où il est vide. Vide aussi quand le modèle n'en a pas identifié. Ne pas comparer 2025 et 2026 sur cette colonne. Une correction manuelle de la marque ne change pas ce type.
         config:
           meta:
             libelle: Type de produit

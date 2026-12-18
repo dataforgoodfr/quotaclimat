@@ -17,7 +17,7 @@
     (monitored programs, split into their emissions when known), label and gap.
     Product (product_name) and product type (product_type): the product or service, and its type, named by the
     classification model (stage ad_type of advertising.ad.prediction, fields of its raw_response), kept as
-    written by the model. product_type is only in the answers of the prompts from December 2026.
+    written by the model. product_type is only given by the prompt the ads of 2026 are classified with (from 2026-01-01).
     Index on occurrence_date for the queries on a period (Metabase). -#}
 WITH sector_ref AS (
   {{ source_or_empty('advertising', 'ad_sectors', ['sector_code', 'sector_label_fr']) }}

@@ -547,12 +547,14 @@ models:
           of advertising.ad.prediction, trimmed), e.g. "Clio E-Tech", "livret A". NULL when the model gave none
           (ad promoting the brand itself, product not identified; "null" / "none" answers count as none). Not
           normalised: the same product can be spelled several ways. Not changed by a manual brand correction.
+          Break on 2026-01-01: the ads of 2026 are classified by a prompt that also gives product_type and keeps
+          product_name for actual product names, so it is less often filled than in 2025.
       - name: product_type
         description: >-
           Type of the product or service advertised, as given by the classification model (product_type of the
           ad_type entry of advertising.ad.prediction, trimmed), e.g. "assurance habitation", "barre chocolatée",
-          "console de jeux vidéo". Only in the answers of the prompts from December 2026: NULL for the ads
-          classified before. NULL too when the model gave none ("null" / "none" answers count as none). Free text,
+          "console de jeux vidéo". Filled from 2026-01-01: the ads of 2026 are classified by a prompt that gives
+          it, NULL for those of 2025. NULL too when the model gave none ("null" / "none" answers count as none). Free text,
           not normalised. Not changed by a manual brand correction.
       - name: mesinfo_distance_sec
         description: >

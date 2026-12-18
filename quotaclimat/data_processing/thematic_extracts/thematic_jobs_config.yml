@@ -199,3 +199,60 @@ black_friday:
     french:
       core_terms:
         - black friday
+
+## Vagues de chaleur 2026, épisodes (dates incluses) : 1 du 21/05 au 30/05, 2 du 17/06 au 30/06, 3 du 04/07 au 19/07,
+## 4 du 28/07 au 19/08, 5 du 04/09 au 07/09. Fenêtres : une semaine pleine avant et après (fin exclue ci-dessous) ;
+## quand deux fenêtres se chevauchent, coupure au milieu de l'intervalle entre les deux épisodes (2/3 : 02/07, 3/4 : 24/07).
+## Noyau : termes du dictionnaire OME contenant canicule, vague de chaleur, chaleur extrême ou forte chaleur
+## (sauf canicule marine), avec leurs variantes de genre et de nombre.
+chaleur:
+  periodes:
+    france:
+      - id: 202605_episode_1
+        start: 2026-05-11
+        end: 2026-06-08
+      - id: 202606_episode_2
+        start: 2026-06-08
+        end: 2026-07-02
+      - id: 202607_episode_3
+        start: 2026-07-02
+        end: 2026-07-24
+      - id: 202607_episode_4
+        start: 2026-07-24
+        end: 2026-08-27
+      - id: 202609_episode_5
+        start: 2026-08-28
+        end: 2026-09-15
+  keywords:
+    french:
+      core_terms:
+        - canicule
+        - canicules
+        - vague de chaleur
+        - vagues de chaleur
+        - souffrir des vagues de chaleur
+        - souffrir de la vague de chaleur
+        - chaleur extrême
+        - chaleurs extrêmes
+        - forte chaleur
+        - fortes chaleurs
+        - mort liée à la canicule
+        - mort lié à la canicule
+        - morts liées à la canicule
+        - morts liés à la canicule
+        - mort liée aux canicules
+        - mort lié aux canicules
+        - morts liées aux canicules
+        - morts liés aux canicules
+        - mort à cause de la canicule
+        - morte à cause de la canicule
+        - morts à cause de la canicule
+        - mortes à cause de la canicule
+        - mort à cause des canicules
+        - morte à cause des canicules
+        - morts à cause des canicules
+        - mortes à cause des canicules
+        - adapter à la canicule
+        - adapter aux canicules
+        - faire face à la canicule
+        - faire face aux canicules

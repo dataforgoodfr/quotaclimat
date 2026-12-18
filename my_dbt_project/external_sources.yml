@@ -18,6 +18,9 @@
 #                    skip:    true to not download this tab
 #                    columns: optional {header in the sheet: column name}: only these columns are written, renamed,
 #                             in this order (a configured header missing from the tab leaves its table unchanged)
+#                    required_columns: optional list of column names (as written in the seed): the rows whose value
+#                             in one of them is empty or "null" (any case), which dbt seed loads as NULL, are left
+#                             out, with a warning in the logs
 #
 # Column types and tests of the seeds: my_dbt_project/seeds/ref/_ref_seeds.yml.
 
@@ -37,6 +40,8 @@ sources:
     sheets:
       Marques:
         table: ref_inventaire_marques
+        # a row without brand cannot be joined (e.g. a brand "null" proposed by e01_brand_groups)
+        required_columns: [marque]
 
   # media agency of each advertiser (company, optionally a brand of it): tab agence_entreprise ->
   # ref_annonceurs_agence_entreprise, see my_dbt_project/models/advertising/ad_brand_agencies.sql

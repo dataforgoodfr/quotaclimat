@@ -371,6 +371,9 @@ def load_test_external_sources():
             ["Pytest Brand Without Group"],
             # company to check: not used; numeric looking brand stays text
             ["1664", "Pytest Carlsberg", "à vérifier", "", "", "", "", "Kronenbourg"],
+            # brand "null" (empty answer of the model proposed as a brand): left out (required_columns),
+            # dbt seed would load it as NULL
+            ["null", "null", "non vérifié", "", "", "", "", "titulaire INPI Null Solutions"],
         ],
         "_lisez-moi": [["note"], ["for humans only"]],
     }
@@ -1626,6 +1629,30 @@ def test_external_source_helpers():
             parse_folder_id(value)
     assert drive_query_literal("it's a \\ test") == "'it\\'s a \\\\ test'"
     assert to_snake_case("Catégories Transversales (v2)") == "categories_transversales_v2"
+
+
+def test_external_source_required_columns():
+    """required_columns: the rows whose value is empty or "null" (any case) in one of them are left out, as
+    dbt seed would load it as NULL; "null" in another column is kept. A missing required column leaves the
+    table unchanged. The brand "null" of the inventory: see the brand_sheets of the seeds fixture."""
+    from quotaclimat.data_ingestion.external_sources.download_external_sources import (
+        ExternalSourceError,
+        drop_rows_without,
+    )
+
+    rows = [
+        ["marque", "entreprise"],
+        ["Acme", "null"],
+        ["null", "null"],
+        [" NULL ", "Acme SAS"],
+        ["", "Orphan SAS"],
+        ["Beta", ""],
+    ]
+    assert drop_rows_without(rows, ["marque"]) == ([["marque", "entreprise"], ["Acme", "null"], ["Beta", ""]], 3)
+    with pytest.raises(ExternalSourceError):
+        drop_rows_without(rows, ["siren"])
+    with pytest.raises(ExternalSourceError):
+        drop_rows_without(rows[:1] + rows[2:3], ["marque"])
 
 
 class FakeResponse:

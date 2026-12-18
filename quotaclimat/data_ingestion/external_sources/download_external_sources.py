@@ -143,6 +143,25 @@ def select_columns(csv_rows: list[list[str]], columns: dict[str, str]) -> list[l
     return [names] + body
 
 
+# values that `dbt seed` loads as NULL in a text column (dbt_common agate_helper, compared in lower case)
+SEED_NULL_VALUES = ("", "null")
+
+
+def drop_rows_without(csv_rows: list[list[str]], required: list[str]) -> tuple[list[list[str]], int]:
+    """Leaves out the rows whose value in one of the `required` columns is empty or "null" (any case),
+    which `dbt seed` would load as NULL (e.g. a brand "null" written in the inventory). Returns the rows
+    and the number of rows left out. A required column missing from the tab is an error."""
+    header = csv_rows[0]
+    missing = [name for name in required if name not in header]
+    if missing:
+        raise ExternalSourceError(f"required columns {missing} not found, got {header}")
+    indexes = [header.index(name) for name in required]
+    body = [row for row in csv_rows[1:] if all(row[i].strip().lower() not in SEED_NULL_VALUES for i in indexes)]
+    if not body:
+        raise ExternalSourceError(f"no rows with a value in {required}")
+    return [header] + body, len(csv_rows) - 1 - len(body)
+
+
 def target_tables(source: dict, sheets: dict) -> dict[str, str]:
     """Returns {tab name: table name} for the tabs to download."""
     sheets_settings = source.get("sheets") or {}
@@ -188,9 +207,16 @@ def download_source(source: dict, seeds_dir: Path = SEEDS_DIR, fetch=fetch_googl
     for sheet_name, table in target_tables(source, sheets).items():
         try:
             csv_rows = rows_to_csv_rows(sheets[sheet_name])
-            columns = ((source.get("sheets") or {}).get(sheet_name) or {}).get("columns")
-            if columns:
-                csv_rows = select_columns(csv_rows, columns)
+            settings = (source.get("sheets") or {}).get(sheet_name) or {}
+            if settings.get("columns"):
+                csv_rows = select_columns(csv_rows, settings["columns"])
+            if settings.get("required_columns"):
+                csv_rows, dropped = drop_rows_without(csv_rows, settings["required_columns"])
+                if dropped:
+                    logging.warning(
+                        "External source %s / %s: %s rows without %s left out",
+                        name, sheet_name, dropped, settings["required_columns"],
+                    )
         except ExternalSourceError as e:
             logging.error("External source %s / %s: %s, table %s left unchanged", name, sheet_name, e, table)
             results[table] = False

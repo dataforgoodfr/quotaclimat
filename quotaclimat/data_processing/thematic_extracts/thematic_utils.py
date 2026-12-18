@@ -302,16 +302,15 @@ def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[s
                 f"year={day.year}/month={day.month}/day={day.day}/channel=*/*.parquet")
     channels_sql = ", ".join("'" + c.replace("'", "''") + "'" for c in channels)
     try:
-        try:
-            df = con.sql(f"""
-                SELECT channel, channel_name, start, plaintext
-                FROM read_parquet('{day_glob}', hive_partitioning = true, union_by_name = true)
-                WHERE channel IN ({channels_sql})
-            """).df()
-        except duckdb.IOException as e:
-            if "No files found" in str(e):
-                raise FileNotFoundError(f"No parquet found on S3 for {day}") from e
-            raise
+        # a missing day is found with glob, not by a failing read_parquet: with the barometre attached, a failed
+        # statement aborts the transaction of the connection and every following read fails
+        if con.execute(f"SELECT count(*) FROM glob('{day_glob}')").fetchone()[0] == 0:
+            raise FileNotFoundError(f"No parquet found on S3 for {day}")
+        df = con.sql(f"""
+            SELECT channel, channel_name, start, plaintext
+            FROM read_parquet('{day_glob}', hive_partitioning = true, union_by_name = true)
+            WHERE channel IN ({channels_sql})
+        """).df()
         # Channels without any chunk on that day (no file, or empty files)
         missing = [ch for ch in channels if ch not in set(df["channel"])]
         if missing:
@@ -327,6 +326,8 @@ def read_day_from_s3(con: duckdb.DuckDBPyConnection, day: date, channels: list[s
         else:
             logging.info(f"[S3] {day}: {len(df)} chunks read from S3")
 
+    except FileNotFoundError:
+        raise  # a missing day: logged by the caller
     except Exception as e:
         logging.error(f"[S3] ERROR READING S3 FOR {day}: {e}")
         raise e

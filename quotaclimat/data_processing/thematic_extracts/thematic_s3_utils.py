@@ -71,7 +71,7 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
     """Thematic chunks of a day (core terms outside the exclusions), with the previous and the next chunk of the
     same channel (within GAP, None / NaT otherwise; the neighbours are not filtered by the terms), every text
     normalized and without <unk> (UNK_REGEX).
-    A day of a period missing in S3 raises; a margin day (is_margin, see ADS) gives no chunk, with a warning.
+    A day missing in S3, of a period or of a margin (is_margin, see ADS), gives no chunk, with a warning.
     Returns the rows to ingest and the number of chunks dropped by the exclusions."""
     if not keywords:
         raise ValueError("keywords is empty")
@@ -84,9 +84,10 @@ def find_thematic_chunks_and_adjacent(con: duckdb.DuckDBPyConnection, day: date,
         s3_day_df = utils.read_day_from_s3(con, day, country_conf["channels"], country_conf["country"],  # noqa: F841
                                            s3_bucket_name)
     except FileNotFoundError:
-        if not is_margin:
-            raise
-        logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
+        if is_margin:
+            logging.warning(f"[S3] Margin day {day} missing in S3: skipped, fewer repetitions to find the ads")
+        else:
+            logging.warning(f"[S3] Day {day} missing in S3: skipped, no chunk for this day")
         return pd.DataFrame(), 0
     gap = f"INTERVAL '{int(utils.GAP.total_seconds())} seconds'"
     chunks = con.sql(f"""

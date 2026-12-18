@@ -25,7 +25,8 @@
 ### the ads of their period are removed, only kept in memory.
 ### Writing: one transaction per day for the ingestion (a day is in the table whole or not at all, rolled back on
 ### failure), one UPDATE per period for the ads (a period is cleaned whole or not at all). A stopped run keeps the
-### days and periods done before: rerun with MODE=resume.
+### days and periods done before: rerun with MODE=resume. A day missing in S3, of a period or of a margin, is
+### skipped with a warning.
 
 ### given following environment variables
 ### - THEMATIC (mandatory): keywords and periods fetched in yaml (period start included, end excluded)

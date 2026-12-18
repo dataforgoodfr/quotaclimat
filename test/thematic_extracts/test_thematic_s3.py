@@ -71,16 +71,15 @@ def read_s3(monkeypatch):
 
 
 def test_read_s3_missing_day(monkeypatch):
-    """A day of a period missing in S3 raises; a margin day gives no chunk."""
+    """A day missing in S3, of a period or of a margin, gives no chunk."""
     def missing(*args, **kwargs):
         raise FileNotFoundError("no file for this day")
     monkeypatch.setattr(s3_utils.utils, "read_day_from_s3", missing)
     con = duckdb.connect()
-    with pytest.raises(FileNotFoundError):
-        s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", ["feu"], [], TITLES)
-    chunks, n_excluded = s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", ["feu"], [],
-                                                                    TITLES, is_margin=True)
-    assert chunks.empty and n_excluded == 0
+    for is_margin in (False, True):
+        chunks, n_excluded = s3_utils.find_thematic_chunks_and_adjacent(con, D1, COUNTRY_CONF, "bucket", ["feu"],
+                                                                        [], TITLES, is_margin=is_margin)
+        assert chunks.empty and n_excluded == 0
     con.close()
 
 
@@ -347,7 +346,8 @@ def test_remove_ads_in_period_margins_and_resume(con):
 # ───────────────────────── run ─────────────────────────
 class Env:
     """Everything run() needs, with no Postgres and no S3: the barometre in memory, a fake S3 (s3_rows: channel,
-    start, plaintext; the days of failing_days raise, read_days lists the days read), the yml of black_friday
+    start, plaintext; the days of failing_days fail, those of missing_days are missing in S3, read_days lists the
+    days read), the yml of black_friday
     (one period PERIOD by default) and the variables of thematic_s3."""
 
     def __init__(self, monkeypatch, tmp_path):
@@ -357,7 +357,7 @@ class Env:
         self.con.execute(f"ATTACH ':memory:' AS {DB}")
         self.con.execute(f"CREATE SCHEMA {DB}.{SCHEMA}")
         self.table = f"{DB}.{SCHEMA}.{TABLE}"
-        self.s3_rows, self.read_days, self.failing_days = [], [], set()
+        self.s3_rows, self.read_days, self.failing_days, self.missing_days = [], [], set(), set()
         self.yml = tmp_path / "thematic.yml"
         self.set_periods([PERIOD])
         monkeypatch.setattr(ts, "THEMATIC_YML", self.yml)
@@ -376,6 +376,8 @@ class Env:
     def read_day_from_s3(self, _con, day, channels, country, bucket):
         self.read_days.append(day)
         if day in self.failing_days:
+            raise RuntimeError(f"S3 unreachable on {day}")
+        if day in self.missing_days:
             raise FileNotFoundError(f"No parquet found on S3 for {day}")
         day_df = pd.DataFrame([r for r in self.s3_rows if r[1].date() == day],
                               columns=["channel_name", "start", "plaintext"])
@@ -447,6 +449,16 @@ def test_run_stops_at_first_failing_day(env):
     assert env.read_days == [D1, D1 + timedelta(days=1)]
     assert s3_utils.days_in_table(env.con, env.table) == {D1}
     assert env.rows()["is_ad"].isna().all()
+
+
+def test_run_skips_missing_days(env):
+    """A day missing in S3, of the period or of a margin, is skipped: the run goes on and removes the ads."""
+    env.set_periods([{"id": "p", "start": D1, "end": D1 + timedelta(days=3)}])
+    env.s3_rows = [("tf1", _at(n, "10:00"), f"black friday jour {n}") for n in range(3)]
+    env.missing_days = {D1 + timedelta(days=1), D1 - timedelta(days=1)}
+    env.run()
+    assert s3_utils.days_in_table(env.con, env.table) == {D1, D1 + timedelta(days=2)}
+    assert env.rows()["is_ad"].notna().all()
 
 
 def test_run_leaves_no_partial_day_when_insert_fails(env, monkeypatch):

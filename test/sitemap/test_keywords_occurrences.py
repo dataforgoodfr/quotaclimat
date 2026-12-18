@@ -133,7 +133,10 @@ def test_occurrences_saved_for_every_segment_and_replaced(occurrences_db):
 
 def test_update_occurrences_stop_word_flag(occurrences_db):
     conn, session = occurrences_db
-    occurrence = session.query(Keywords_Occurrences).first()
+    # its own occurrences: the test also runs alone (CI job stop_word, -k stop_word)
+    occurrences = get_occurrences_df(get_segments(), stop_words=[], df_programs=get_programs(), country=FRANCE)
+    save_occurrences(occurrences, conn)
+    occurrence = session.query(Keywords_Occurrences).filter(Keywords_Occurrences.is_in_stop_word.is_(False)).first()
     assert occurrence.is_in_stop_word is False
     stop_word = occurrence.context[occurrence.context_keyword_start:occurrence.context_keyword_start + len(occurrence.matched_text)]
     day = occurrence.segment_start.date()

@@ -9,8 +9,15 @@
 {#- The "hors pub" columns (last ones) leave out the classified ads (ad_airtime_intervals, from
     ad_keyword_start_date): their airtime from the denominator (ad_airtime_program_day) and the keywords said during
     them from the numerator (keywords_hors_pub). The other columns keep the historical method, to compare with the
-    years before. -#}
+    years before.
+    The "provisional" and "nominal" columns (from occurrences_start_date) are the two new methods, computed from
+    public.keywords_occurrences (keywords_occurrence_program_day): provisional, the occurrences outside the stop words
+    with an estimated ad airtime left out of the denominator; nominal, every occurrence except those said during a
+    classified ad, the real ad airtime left out, empty unless the ads of every program day of the week are classified.
+    Same weeks and channels as the historical rows (left join): they are not read before the catch-up of 2026 is
+    done. -#}
 
+WITH legacy AS (
 SELECT
   DATE_TRUNC('week', CAST("source"."start" AS timestamp)) AS "start",
   "source"."Program Metadata - Channel Name__channel_title" AS "Program Metadata - Channel Name__channel_title",
@@ -323,3 +330,37 @@ ORDER BY
   "source"."Program Metadata - Channel Name__public" ASC,
   "source"."Program Metadata - Channel Name__infocontinue" ASC,
   "source"."Program Metadata - Channel Name__radio" ASC
+
+),
+methods AS (
+  SELECT
+    DATE_TRUNC('week', CAST(p.jour AS timestamp)) AS "start",
+    p.channel_title,
+{%- for method in ['provisional', 'nominal'] %}
+    SUM(p.duration_minutes - p.ad_minutes) FILTER (WHERE p.method = '{{ method }}') AS duration_{{ method }},
+    SUM(p.crise_env_minutes) FILTER (WHERE p.method = '{{ method }}') AS env_{{ method }},
+    SUM(p.climat_total_minutes) FILTER (WHERE p.method = '{{ method }}') AS climat_{{ method }},
+    SUM(p.biodiversite_total_minutes) FILTER (WHERE p.method = '{{ method }}') AS biodiversite_{{ method }},
+    SUM(p.ressource_total_minutes) FILTER (WHERE p.method = '{{ method }}') AS ressources_{{ method }},
+{%- endfor %}
+    COALESCE(BOOL_AND(p.is_ad_classified) FILTER (WHERE p.method = 'nominal'), FALSE) AS is_ad_classified
+  FROM {{ ref('keywords_occurrence_program_day') }} p
+  WHERE {{ in_window('p.jour') }}
+  GROUP BY 1, 2
+)
+SELECT
+  legacy.*,
+{%- for method in ['provisional', 'nominal'] %}
+  {%- set classified = "" if method == 'provisional' else "CASE WHEN m.is_ad_classified THEN " %}
+  {%- set classified_end = "" if method == 'provisional' else " END" %}
+  {{ classified }}m.duration_{{ method }}{{ classified_end }} AS "sum_duration_minutes_{{ method }}",
+  {{ classified }}CAST(m.env_{{ method }} AS float) / NULLIF(m.duration_{{ method }}, 0){{ classified_end }} AS "% environnement total {{ method }}",
+  {{ classified }}CAST(m.climat_{{ method }} AS float) / NULLIF(m.duration_{{ method }}, 0){{ classified_end }} AS "% climat {{ method }}",
+  {{ classified }}CAST(m.biodiversite_{{ method }} AS float) / NULLIF(m.duration_{{ method }}, 0){{ classified_end }} AS "% biodiversite {{ method }}",
+  {{ classified }}CAST(m.ressources_{{ method }} AS float) / NULLIF(m.duration_{{ method }}, 0){{ classified_end }} AS "% ressources {{ method }}"{{ "," if not loop.last }}
+{%- endfor %}
+FROM legacy
+LEFT JOIN methods m
+  ON m."start" = legacy."start"
+ AND m.channel_title = legacy."Program Metadata - Channel Name__channel_title"
+ORDER BY legacy."start", legacy."Program Metadata - Channel Name__channel_title"

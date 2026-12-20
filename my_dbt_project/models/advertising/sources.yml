@@ -36,6 +36,9 @@ sources:
       - name: program_metadata
       # keyword segments (start: timestamp with time zone in production, see macros/keywords_paris_time.sql)
       - name: keywords
+      # one row per occurrence of a keyword in the raw transcript (quotaclimat/data_processing/mediatree/keywords_occurrences.py),
+      # read by keywords_occurrence_counts; missing in a database whose import never wrote it (empty models then)
+      - name: keywords_occurrences
       # minutes captured per channel and day (2-minute chunks read by the import), since the end of 2024
       - name: time_monitored
 

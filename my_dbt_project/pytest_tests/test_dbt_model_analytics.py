@@ -2342,3 +2342,139 @@ def test_ad_airtime(db_connection):
         ]
     finally:
         run_dbt_command(["run", *models, "--full-refresh"])
+
+
+def test_keywords_occurrence_methods(db_connection):
+    """The provisional and nominal methods, recomputed from public.keywords_occurrences (created by the import, absent
+    from the test database before this test): counts by 20 s window, hrfp, stop words, ads, program days and the new
+    columns of the shares. The occurrences are on the arte segment of 2025-02-01 20:50 (Paris) whose "climatique" is
+    said during the classified sponsorship (20:51:00 - 20:51:04, test_ad_airtime); the models are rebuilt from 2025,
+    then the table is dropped and the models restored."""
+    from sqlalchemy import create_engine
+
+    from postgres.schemas.models import Keywords_Occurrences
+
+    db_connection.rollback()
+    engine = create_engine(
+        f"postgresql://{os.getenv('POSTGRES_USER')}:{os.getenv('POSTGRES_PASSWORD')}@{os.getenv('POSTGRES_HOST')}:"
+        f"{os.getenv('POSTGRES_PORT')}/{os.getenv('POSTGRES_DB')}"
+    )
+    Keywords_Occurrences.__table__.create(engine, checkfirst=True)
+    segment_start = "2025-02-01 19:50:00+00"
+    segment_ms = int(datetime.datetime(2025, 2, 1, 19, 50, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+    # keyword, theme, seconds after the start of the segment, in a stop word
+    occurrences = [
+        # said during the sponsorship (20:51:03 Paris): out of nominal, kept by provisional (window 3)
+        ("climatique", "changement_climatique_constat", 63.084, False),
+        # a repetition in a stop word (window 0): out of provisional, kept by nominal
+        ("climatique", "changement_climatique_constat", 5, True),
+        # indirect, next to the direct biodiversity occurrence of window 2: counted as direct (hrfp)
+        ("naturelle", "biodiversite_concepts_generaux_indirectes", 25, False),
+        ("biodiversité", "biodiversite_concepts_generaux", 45, False),
+        # indirect without a direct occurrence of its subject nearby: not counted
+        ("pétrole", "ressources_indirectes", 110, False),
+    ]
+    rows = [
+        {
+            "id": f"pytest_occ_{i}",
+            "segment_id": "pytest_segment_arte",
+            "segment_start": segment_start,
+            "channel_name": "arte",
+            "channel_title": "Arte",
+            "channel_program": "28 minutes",
+            "channel_program_type": "Information - Magazine",
+            "program_metadata_id": None,
+            "country": "france",
+            "keyword": keyword,
+            "theme": theme,
+            "category": "",
+            "timestamp_ms": segment_ms + int(seconds * 1000),
+            "is_timestamp_estimated": False,
+            "char_start": i * 10,
+            "matched_text": keyword,
+            "context": keyword,
+            "context_keyword_start": 0,
+            "is_in_stop_word": in_stop_word,
+        }
+        for i, (keyword, theme, seconds, in_stop_word) in enumerate(occurrences)
+    ]
+    # before the start date (occurrences_start_date): left out
+    rows.append({**rows[0], "id": "pytest_occ_2024", "segment_id": "pytest_segment_2024",
+                 "segment_start": "2024-02-03 19:50:00+00",
+                 "timestamp_ms": segment_ms - 364 * 86400 * 1000})
+    with engine.begin() as conn:
+        conn.execute(Keywords_Occurrences.__table__.insert(), rows)
+    models = [
+        "--select", "keywords_occurrence_counts", "--select", "keywords_occurrence_program_day",
+        "--select", "core_query_environmental_shares", "--select", "homepage_environment_by_media_by_month",
+    ]
+    variables = '{"occurrences_start_date": "2025-01-01", "ad_keyword_start_date": "2025-01-01"}'
+    try:
+        run_dbt_command(["run", "--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day",
+                         "--vars", variables])
+        run_dbt_command(["run", *models, "--full-refresh", "--vars", variables])
+        with db_connection.cursor() as cur:
+            cur.execute("""
+                SELECT method, jour, channel_title, duration_minutes, is_ad_classified, number_of_keywords,
+                       number_of_keywords_climat, number_of_changement_climatique_constat,
+                       number_of_keywords_biodiversite, number_of_biodiversite_concepts_generaux,
+                       number_of_keywords_ressources
+                FROM public.keywords_occurrence_counts
+                ORDER BY method
+            """)
+            counts = cur.fetchall()
+            cur.execute("""
+                SELECT method, channel_program, ad_minutes, nb_weeks_ad_estimate, crise_env_minutes,
+                       climat_total_minutes, biodiversite_total_minutes, ressource_total_minutes
+                FROM public.keywords_occurrence_program_day
+                ORDER BY method
+            """)
+            program_days = cur.fetchall()
+            cur.execute("""
+                SELECT "% environnement total", "sum_duration_minutes_provisional", "% environnement total provisional",
+                       "% climat provisional", "% biodiversite provisional", "% ressources provisional",
+                       "sum_duration_minutes_nominal", "% environnement total nominal"
+                FROM public.core_query_environmental_shares
+                WHERE "Program Metadata - Channel Name__channel_title" = 'Arte' AND start = '2025-01-27'
+            """)
+            shares = cur.fetchall()
+            cur.execute("""
+                SELECT COUNT(*) FROM public.core_query_environmental_shares
+                WHERE "% environnement total provisional" IS NOT NULL
+            """)
+            nb_weeks_provisional = cur.fetchone()[0]
+            cur.execute("""
+                SELECT avg_provisional, avg_nominal FROM public.homepage_environment_by_media_by_month
+                WHERE channel_title = 'Arte' AND start = '2025-01-01'
+            """)
+            homepage = cur.fetchall()
+        db_connection.rollback()
+        # nominal: climate in window 0, biodiversity in windows 1 (hrfp) and 2; provisional: climate in window 3.
+        # The ads of arte are classified only up to 2000-01-02 (test_ad_coverage): nominal not meaningful
+        assert counts == [
+            ("nominal", datetime.date(2025, 2, 1), "Arte", 45, False, 3, 1, 1, 2, 2, 0),
+            ("provisional", datetime.date(2025, 2, 1), "Arte", 45, False, 3, 1, 1, 2, 2, 0),
+        ]
+        # the sponsorship is after the end of the program (20:50): no ad minutes; no classified day before: no
+        # estimate
+        assert program_days == [
+            ("nominal", "28 minutes", 0, 0, 1.0, pytest.approx(1 / 3), pytest.approx(2 / 3), 0),
+            ("provisional", "28 minutes", 0, 0, 1.0, pytest.approx(1 / 3), pytest.approx(2 / 3), 0),
+        ]
+        # the historical share is unchanged (test_ad_airtime); the new ones on the 45 minutes of the program day with
+        # occurrences; nominal empty as the ads are not classified
+        assert [tuple(None if v is None else float(v) for v in row) for row in shares] == [(
+            pytest.approx(10 / 65), 45, pytest.approx(1 / 45), pytest.approx(1 / 3 / 45), pytest.approx(2 / 3 / 45),
+            0, None, None,
+        )]
+        assert nb_weeks_provisional == 1
+        # 2025-02-01 is a Saturday: its week, the only one with occurrences, starts in January
+        assert [tuple(None if v is None else float(v) for v in row) for row in homepage] == [
+            (pytest.approx(100 / 45), None),
+        ]
+    finally:
+        with engine.begin() as conn:
+            Keywords_Occurrences.__table__.drop(conn, checkfirst=True)
+        run_dbt_command(["run", "--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day"])
+        run_dbt_command(["run", *models, "--full-refresh"])
+        engine.dispose()

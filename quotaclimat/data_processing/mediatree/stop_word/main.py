@@ -19,7 +19,7 @@ from quotaclimat.data_processing.mediatree.detect_keywords import MEDIATREE_TRAN
 from postgres.insert_data import save_to_pg
 from postgres.schemas.models import create_tables, connect_to_db, Stop_Word, get_db_session
 from sqlalchemy.orm import Session
-from sqlalchemy import func, select
+from sqlalchemy import func, select, or_
 from quotaclimat.data_ingestion.scrap_sitemap import get_consistent_hash
 from quotaclimat.data_processing.mediatree.i8n.country import (
     CountryMediaTree,
@@ -37,7 +37,7 @@ import pandas as pd
 import ray
 from quotaclimat.utils.sentry import sentry_init
 from postgres.schemas.models import stop_word_table
-from quotaclimat.data_processing.mediatree.stop_word.ad_stop_words import generate_ad_stop_words
+from quotaclimat.data_processing.mediatree.stop_word.ad_stop_words import generate_ad_stop_words, AD_DETECTION_SOURCE
 from thefuzz import fuzz
 
 logging.getLogger('modin.logger.default').setLevel(logging.ERROR)
@@ -60,10 +60,14 @@ def is_already_known_stop_word(stop_words: list, context: str) -> bool:
         
     return False
 
-def get_stop_words(session, validated_only=True, context_only=True, filter_days: int = None, country=FRANCE) -> list[Stop_Word]:
+def get_stop_words(session, validated_only=True, context_only=True, filter_days: int = None, country=FRANCE,
+                   exclude_ad_detection: bool = False) -> list[Stop_Word]:
+    """exclude_ad_detection: leave out the stop words of the ad detection (source 'ad_detection'): the historical
+    method (keywords) does not use them, only the provisional calculation does (keywords_occurrences)."""
     logging.info(f"Getting Stop words for {country} with days filter of {filter_days} days...")
     try:
-        stop_words = get_all_stop_word(session, validated_only=validated_only, filter_days=filter_days, country=country)
+        stop_words = get_all_stop_word(session, validated_only=validated_only, filter_days=filter_days, country=country,
+                                       exclude_ad_detection=exclude_ad_detection)
         if(context_only):
             result = list(map(lambda stop: stop.context, stop_words))
         else:
@@ -81,7 +85,7 @@ def get_stop_words(session, validated_only=True, context_only=True, filter_days:
         raise Exception
 
 def get_all_stop_word(session: Session, offset: int = 0, batch_size: int = 50000, validated_only = True\
-                      , filter_days: int = None, country=FRANCE) -> list:
+                      , filter_days: int = None, country=FRANCE, exclude_ad_detection: bool = False) -> list:
     logging.debug(f"Getting {batch_size} elements from offset {offset}")
 
     statement = select(
@@ -104,6 +108,9 @@ def get_all_stop_word(session: Session, offset: int = 0, batch_size: int = 50000
 
     if country:
             statement = statement.filter(Stop_Word.country == country.name)
+
+    if exclude_ad_detection:
+            statement = statement.filter(or_(Stop_Word.source.is_(None), Stop_Word.source != AD_DETECTION_SOURCE))
 
     if filter_days is not None:
         logging.info(f"Getting last {filter_days} days of stop words only for performance execution")

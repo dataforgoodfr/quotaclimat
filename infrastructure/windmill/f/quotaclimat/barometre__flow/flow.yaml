@@ -89,6 +89,7 @@ value:
               "ENV": "prod",
               "FILTER_DAYS_STOP_WORD": 3000,
               "HEALTHCHECK_SERVER": "0.0.0.0",
+              "KEYWORDS_OCCURRENCES": (flow_input.keywords_occurrences ?? false) ? 'true' : 'false',
               "KEYWORDS_URL": "https://keywords.mediatree.fr/api/v2/subtitle/",
               "LOGLEVEL": "INFO",
               "MEDIATREE_AUTH_URL": "https://keywords.mediatree.fr/api/auth/token/",
@@ -212,6 +213,7 @@ schema:
   - start_date
   - api_data_overwrite
   - label_misinformation_overwrite
+  - keywords_occurrences
   properties:
     days_back:
       type: integer
@@ -229,5 +231,9 @@ schema:
       type: boolean
       description: 'LABEL_MISINFORMATION_OVERWRITE=1: reprocess extracts not yet included in Label Studio. Defaults to true.'
       default: true
+    keywords_occurrences:
+      type: boolean
+      description: 'KEYWORDS_OCCURRENCES=true: also save every keyword occurrence in keywords_occurrences (provisional and nominal methods). Defaults to false.'
+      default: false
   required:
   - days_back

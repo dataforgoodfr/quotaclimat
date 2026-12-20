@@ -31,7 +31,7 @@
 {%- set climat = ['changement_climatique_constat', 'changement_climatique_causes', 'changement_climatique_consequences', 'attenuation_climatique_solutions', 'adaptation_climatique_solutions'] -%}
 {%- set biodiversite = ['biodiversite_concepts_generaux', 'biodiversite_causes', 'biodiversite_consequences', 'biodiversite_solutions'] -%}
 {%- set ressources = ['ressources', 'ressources_solutions'] -%}
-{#- count column of public.keywords -> direct themes (detect_keywords.py), as in keywords_hors_pub -#}
+{#- count column of public.keywords -> direct themes (detect_keywords.py), as in public.keywords -#}
 {%- set counts = [
     ('number_of_keywords', none),
     ('number_of_keywords_climat', climat),

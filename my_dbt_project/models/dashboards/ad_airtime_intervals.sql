@@ -7,13 +7,12 @@
     )
 }}
 
-{#- Ad breaks left out of the "hors pub" columns of the barometer (airtime and keywords): one row per
+{#- Ad breaks of the classified ads (airtime and keywords said during them): one row per
     interval of a channel covered by ad occurrences (advertising.ad_occurrence) of the content types
     ad_keyword_content_types (the classified ads), overlapping occurrences merged, in Paris time,
     from ad_keyword_start_date. Any channel with ad detection, radios included. Empty when the advertising
     tables are missing from this database or when the var ad_airtime_excluded is false. Read by
-    ad_airtime_program_day (dashboards models), keywords_hors_pub and emission_jour: the "hors pub" columns, next to
-    the historical ones. -#}
+    ad_airtime_program_day, keywords_occurrence_counts (nominal method) and emission_jour (pub_heures). -#}
 {% set content_types = var('ad_keyword_content_types') %}
 {% set start_date = var('ad_keyword_start_date', '2026-01-01') %}
 {% set occurrence_tz = var('ad_occurrence_timezone', 'UTC') %}

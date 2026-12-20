@@ -6,10 +6,6 @@ terraform {
   source = "../template"
 }
 
-locals {
-  windmill_defaults = yamldecode(file("${get_repo_root()}/infrastructure/ansible/roles/windmill/defaults/main.yml"))
-}
-
 inputs = {
   # Elastic Metal server defaults (offer/zone/os) live in variables.tf; override here if needed.
 
@@ -26,11 +22,9 @@ inputs = {
   # TF_VAR_windmill_bootstrap=true for the first apply and before a destroy only.
   windmill_bootstrap = get_env("TF_VAR_windmill_bootstrap", "false") == "true"
 
-  # Ephemeral Windmill workers on Serverless Jobs (template/windmill_workers.tf): same image and job timeout as the
-  # server, whose single source is the Ansible role. WINDMILL_DOMAIN comes from .env.secrets (sourced by make).
-  windmill_version      = tostring(local.windmill_defaults.windmill_version)
-  windmill_timeout_secs = local.windmill_defaults.windmill_timeout_secs
-  windmill_domain       = get_env("WINDMILL_DOMAIN")
+  # Project of the jobs of f/shared/scaleway_run (template/windmill_scaleway_jobs.tf): the registry of the pipeline
+  # images (namespace-barometre) is there
+  jobs_project_name = get_env("TF_VAR_jobs_project_name", "barometre")
 
   # IAM user IDs (JSON list) allowed to administer the GlitchTip bucket, e.g.
   # '["<user-id>"]'. Get yours with: scw iam api-key get <SCW_ACCESS_KEY> (user_id).

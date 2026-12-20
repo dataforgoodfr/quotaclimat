@@ -1,0 +1,70 @@
+summary: quotaclimat-dev/scaleway-run-test
+description: >-
+  Dev: manual check of f/shared/scaleway_run (docs/windmill_flows.md, "Heavy
+  steps on Scaleway Serverless Jobs").
+
+  Runs `quotaclimat_base` on Scaleway Serverless Jobs with the given size: the
+  container prints the CPUs and memory it sees, checks that a Windmill secret
+  reached it (nothing of its value printed) and returns them as the step result
+  (`::windmill-result::`). The logs of the step show whether Cockpit is read.
+
+  No schedule: run it by hand.
+value:
+  modules:
+    - id: check_scaleway_run
+      summary: check scaleway_run
+      value:
+        type: script
+        path: f/shared/scaleway_run
+        input_transforms:
+          image:
+            type: javascript
+            expr: (flow_input.image ?? "rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest")
+          entrypoint:
+            type: static
+            value:
+              - sh
+              - -c
+          command:
+            type: static
+            value:
+              - >-
+                cpus=$(nproc);
+                mem=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo);
+                if [ -n "$TEST_SECRET" ]; then secret=true; else secret=false; fi;
+                echo "CPUs: $cpus, memory: $mem MiB, Scaleway limits: ${SCW_SLS_CPU:-?} CPU, ${SCW_SLS_RAM:-?} RAM, secret received: $secret";
+                echo "::windmill-result::{\"cpus\": $cpus, \"memory_mib\": $mem, \"secret_received\": $secret}"
+          secret_env:
+            type: static
+            value:
+              TEST_SECRET: f/secrets/SENTRY_DSN
+          cpu:
+            type: javascript
+            expr: (flow_input.cpu ?? 4000)
+          memory:
+            type: javascript
+            expr: (flow_input.memory ?? 16384)
+          timeout_secs:
+            type: static
+            value: 900
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  order:
+    - image
+    - cpu
+    - memory
+  properties:
+    cpu:
+      type: integer
+      description: CPU in mvCPU (1000 = 1 vCPU).
+      default: 4000
+    image:
+      type: string
+      description: Image to run.
+      default: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
+    memory:
+      type: integer
+      description: Memory in MiB.
+      default: 16384
+  required: []

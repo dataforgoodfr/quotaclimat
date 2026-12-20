@@ -238,8 +238,6 @@ make env=prod target=orchestrator tg-apply                                  # re
 
 Before removing Windmill, apply once with `TF_VAR_windmill_bootstrap=true`: the destroy step (`DROP DATABASE windmill`, `DROP ROLE windmill_admin, windmill_user`) needs `CREATEROLE` to drop the roles.
 
-Steps tagged `highmem` run on an **ephemeral Windmill worker on Scaleway Serverless Jobs** (`live/orchestrator/template/windmill_workers.tf`): the job definition `windmill-worker-highmem` runs the server's Windmill image (`windmill_version`, read by `live/orchestrator/prod/terragrunt.hcl` from the Ansible role) in worker mode, takes one job and exits. Its `DATABASE_URL` is in Secret Manager; `WINDMILL_DOMAIN` must be in `.env.secrets` for the OpenTofu commands. The managed Postgres is reached on its public endpoint: its ACL (managed in the console) must allow the IP ranges of Scaleway. Setup and use: [`docs/windmill_flows.md`](../docs/windmill_flows.md#heavy-steps-on-scaleway-serverless-jobs).
-
 GlitchTip stores files and archived events/logs (DuckDB cold storage) in S3. After `make env=prod target=orchestrator tg-apply`, copy the `glitchtip_s3_*` outputs into `GLITCHTIP_S3_ACCESS_KEY`, `GLITCHTIP_S3_SECRET_KEY` and `GLITCHTIP_S3_BUCKET` in `.env.secrets` (rendered by `compose/glitchtip/.env.s3.j2`). Invitation emails go through [Brevo](https://www.brevo.com) SMTP (`compose/glitchtip/.env.email.j2`, loaded after `.env`). Verify the `quotaclimat.org` domain in Brevo (DKIM/DMARC), create an SMTP key (SMTP & API), then set in `.env.secrets`: `BREVO_SMTP_LOGIN` (Brevo login email), `BREVO_SMTP_KEY`, and optionally `GLITCHTIP_FROM_EMAIL` (default `glitchtip@quotaclimat.org`), `BREVO_SMTP_HOST` (default `smtp-relay.brevo.com`), `BREVO_SMTP_PORT` (default `587`). Without `BREVO_SMTP_LOGIN`/`BREVO_SMTP_KEY`, emails are only printed in the container logs (`consolemail://`). Redeploy with `make tags=glitchtip ansible`. If sending fails, check the Brevo logs and try port 465 with `smtp+ssl` in the template.
 The managed Postgres sets `max_locks_per_transaction = 512` for GlitchTip (`live/barometre/template/database.tf`).
 
@@ -546,8 +544,7 @@ Resources marked *per country* are `for_each` over the `countries` input (addres
 | IAM API key | `scaleway_iam_api_key.glitchtip_s3` | Access/secret key, read with `make env=prod target=orchestrator tg-output name=glitchtip_s3_secret_key` |
 | Bucket policy | `scaleway_object_bucket_policy.glitchtip` | Read/write on the GlitchTip bucket only; needs `project_id` or Scaleway answers 403 |
 | Baremetal server | `scaleway_baremetal_server.orchestrator` | Elastic Metal server (EM-A610R-NVMe) hosting Kestra + GlitchTip via Docker Compose/Ansible |
-| Secret + version | `scaleway_secret.windmill_worker_database_url` / `..._version` | `DATABASE_URL` of the ephemeral Windmill workers (Secret Manager, never in the job's `env`) |
-| Job definition | `scaleway_job_definition.windmill_worker["highmem"]` | `windmill-worker-highmem`: ephemeral Windmill worker of the tag `highmem` (one per entry of `windmill_ephemeral_workers`), see [`docs/windmill_flows.md`](../docs/windmill_flows.md#heavy-steps-on-scaleway-serverless-jobs) |
-| IAM application | `scaleway_iam_application.windmill_jobs` | Identity of Windmill to start the ephemeral workers |
-| IAM policy | `scaleway_iam_policy.windmill_jobs` | `ServerlessJobsFullAccess` on the orchestrator project only |
-| IAM API key | `scaleway_iam_api_key.windmill_jobs` | Secret key read with `make env=prod target=orchestrator tg-output name=windmill_scw_jobs_secret_key`, stored as `WINDMILL_SCW_JOBS_SECRET` |
+| IAM application | `scaleway_iam_application.windmill_jobs` | Identity of Windmill's `f/shared/scaleway_run` (heavy steps on Serverless Jobs, [`docs/windmill_flows.md`](../docs/windmill_flows.md#heavy-steps-on-scaleway-serverless-jobs)) |
+| IAM policy | `scaleway_iam_policy.windmill_jobs` | `ServerlessJobsFullAccess` on the jobs project only (`jobs_project_name`, default `barometre`) |
+| IAM API key | `scaleway_iam_api_key.windmill_jobs` | Part of the output `windmill_scaleway_jobs`, stored as `WINDMILL_SCALEWAY_JOBS` |
+| Cockpit token | `scaleway_cockpit_token.windmill_jobs_logs` | Reads the logs of the jobs project only (`query_logs`), part of `windmill_scaleway_jobs` |

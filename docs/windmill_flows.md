@@ -13,11 +13,11 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)) |
 | `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
-| `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test`, `highmem_test` (Windmill only, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
+| `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test`, `scaleway_run_test` (Windmill only, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
 | `f/thematic_extracts` | — | `thematic_articles` (press, `print_media_db`) and `thematic_s3` (audiovisual, S3 transcripts with the ads removed, `barometre`): light thematic tables of the schema `thematic_extracts`, configured by `thematic_jobs_config.yml` (Windmill only, no schedule, run by hand; entrypoints `entrypoints/thematic_articles.sh`, migrations of `alembic_factiva.ini`, and `entrypoints/thematic_s3.sh`) |
-| `f/shared` | — | `docker_run` (runs a container), `mattermost_alert` (failure alert) and `scaleway_worker_start` (starts an ephemeral worker, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
+| `f/shared` | — | `docker_run` (runs a container), `scaleway_run` (runs a container on Scaleway Serverless Jobs, see [below](#heavy-steps-on-scaleway-serverless-jobs)) and `mattermost_alert` (failure alert) |
 | `f/secrets` | — | one secret variable per Kestra secret (not in the repository, see [Secrets](#secrets)) |
 
 Flow names are the Kestra ids with `_` instead of `-` (`rrs/rrs-pollution` → `f/rrs/rrs_pollution`). In the repository, a flow is a folder `f/<folder>/<name>__flow/` holding `flow.yaml` and, for inline Python steps, the `.py` file and its `.lock`. A shared script is `f/shared/<name>.py` with `<name>.script.yaml` (arguments, description) and `<name>.script.lock` (pinned dependencies).
@@ -47,7 +47,7 @@ The CLI version is read from `windmill_version` (`ansible/roles/windmill/default
 
 1. **Secrets** (`tasks/secrets.yml`): every entry of `kestra_secrets` and `kestra_secrets_dev` (`ansible/playbook.yml`, read from `.env.secrets`) is written as the secret variable `f/secrets/<NAME>`, through the Windmill API. A variable is written only when it is missing or its value changed. Entries left empty in `.env.secrets` are skipped and listed ("Empty, skipped: ..."). The groups of `windmill_secrets_folder_perms` (`ansible/roles/windmill/defaults/main.yml`, today `g/Devs` and `g/Operators`, read-only) are added to the permissions of the folder `f/secrets` (see [Who can read the secrets](#who-can-read-the-secrets)).
 2. **SMTP** (`tasks/smtp.yml`): the instance's invitation emails use the Brevo account of GlitchTip, with `WINDMILL_FROM_EMAIL` as sender (see `infrastructure/Readme.md`, "Orchestrator deployment").
-3. **Assignable worker tags** (`tasks/custom_tags.yml`): the tags of `windmill_custom_tags` (`ansible/roles/windmill/defaults/main.yml`, today `dbt_serial` and `highmem`) are added to the instance setting `custom_tags` (Instance settings → Workers → Assignable tags), keeping the tags already there. Without it, only a superadmin can run a step carrying such a tag: a flow started by hand by another user fails with `Tag dbt_serial is not included in the allowed CUSTOM_TAGS, which only super admins can go beyond`, while the schedules, deployed with the superadmin token, still pass.
+3. **Assignable worker tags** (`tasks/custom_tags.yml`): the tags of `windmill_custom_tags` (`ansible/roles/windmill/defaults/main.yml`, today `dbt_serial`) are added to the instance setting `custom_tags` (Instance settings → Workers → Assignable tags), keeping the tags already there. Without it, only a superadmin can run a step carrying such a tag: a flow started by hand by another user fails with `Tag dbt_serial is not included in the allowed CUSTOM_TAGS, which only super admins can go beyond`, while the schedules, deployed with the superadmin token, still pass.
 4. **Flows and scripts** (`tasks/flows.yml`, also done by GitHub Actions at each merge, see above): `infrastructure/windmill/` is copied to the server and pushed with the Windmill CLI (`wmill sync push`, version pinned to the server's), run in a `node` container on the `windmill-internal` network.
 
 They need `WINDMILL_TOKEN` (a token of a **superadmin**, since SMTP and the assignable tags are instance settings: account settings → Tokens) and `WINDMILL_WORKSPACE` (the workspace **id**, e.g. `quotaclimat`, not its display name) in `.env.secrets`. The workspace is created once by hand in the UI.
@@ -127,6 +127,43 @@ When the container fails, the step's error ends with the last 40 lines of its ou
 
 Jobs are stopped after `TIMEOUT` (`windmill_timeout_secs`, 6 h, `ansible/roles/windmill/defaults/main.yml`).
 
+## Heavy steps on Scaleway Serverless Jobs
+
+`f/shared/docker_run` runs the containers on the orchestrator, which has 6 cores and 32 GB for Windmill, Kestra and GlitchTip together. A step that needs more runs the same image on a machine of its own with `f/shared/scaleway_run`, on [Scaleway Serverless Jobs](https://www.scaleway.com/en/docs/serverless-jobs/): billed per second of run, up to 6 vCPU and 16 GB per run ([limits](https://www.scaleway.com/en/docs/serverless-jobs/reference-content/jobs-limitations/)).
+
+It takes the arguments of `docker_run` (`image`, `entrypoint`, `command`, `env`, `secret_env`, `stdout_logs`), so moving a step is changing its `path` and adding its size:
+
+| Argument | Default | Use |
+|---|---|---|
+| `cpu` | `4000` | mvCPU (1000 = 1 vCPU, at most 6000) |
+| `memory` | `16384` | MiB (at most 16384) |
+| `local_storage` | `4096` | disk of the container, MiB |
+| `timeout_secs` | `21600` | Scaleway stops the run after it |
+
+No `registry` argument: Scaleway pulls the image itself, from a registry of the organization (`namespace-barometre`). No `shm_size` either.
+
+**What a run does.** The step, which runs on a default worker of the orchestrator:
+
+1. reads `f/secrets/WINDMILL_SCALEWAY_JOBS` (API key, project, Cockpit URL and token) and the secrets of `secret_env`;
+2. creates a job definition `windmill-<job id>` in the project of the registry (`barometre`), with the image, the size, the command and the environment, secrets included, then starts it;
+3. reads the run's state every 10 s and prints the new lines of its logs, read from Cockpit (Loki API, labels `resource_id` = run id or `resource_name` = definition name). A `::windmill-result::<JSON>` line gives the step's result, as with `docker_run`;
+4. deletes the definition at the end, and fails the step with the last 40 lines of the logs when the run is not `succeeded`. Cancelling the step stops the run and deletes the definition. A definition left behind (step killed) is deleted by a later run after 24 h.
+
+Nothing is created in Scaleway by hand or kept between runs: the secrets stay in Windmill, the code in the image.
+
+**Secrets.** They reach the container as environment variables of the definition. While it exists, anyone who can read the Serverless Jobs of the project (console, API) can read them; the step never prints the definition or the run. This is the same exposure as `docker_run`, whose containers show their environment to anyone with access to the Docker of the host. Not checked yet: whether Scaleway keeps the runs, with their environment, once their definition is deleted.
+
+**Logs.** Cockpit receives the logs a few seconds late: the step prints them with that delay and waits 30 s after the end of the run for the last lines. They also stay in Cockpit (Grafana, "Serverless Jobs logs") for 7 days. If Cockpit cannot be read, the step goes on without logs and says so once; its success only depends on the state of the run.
+
+**Setup, once.**
+
+1. `make target=orchestrator env=prod tg-apply` (`live/orchestrator/template/windmill_scaleway_jobs.tf`): IAM application `windmill-scaleway-jobs` with `ServerlessJobsFullAccess` on the project `barometre` only (`TF_VAR_jobs_project_name`), its API key, and a Cockpit token that can only read the logs of that project.
+2. `make target=orchestrator env=prod tg-output name=windmill_scaleway_jobs`: one JSON line, to put in Vaultwarden and in `.env.secrets` as `WINDMILL_SCALEWAY_JOBS='...'`.
+3. `make tags=windmill ansible`: writes `f/secrets/WINDMILL_SCALEWAY_JOBS`.
+4. Merge the flows, then run `f/quotaclimat_dev/scaleway_run_test` by hand: it prints the CPUs and memory seen by the container and whether a secret reached it, and returns them as its result. Check that its logs show in Windmill.
+
+**Limits.** A step waits for the start of its machine and the pull of its image (not measured yet). Cockpit tokens are deprecated by the Scaleway provider in favour of IAM authentication, still documented for the Loki API ([LogCLI](https://www.scaleway.com/en/docs/cockpit/api-cli/querying-logs-with-logcli/)): to replace when Scaleway documents the IAM way. The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
+
 ## dbt: one run at a time
 
 Kestra's `concurrency` limit is an Enterprise feature in Windmill. The steps of `f/quotaclimat/dbt` carry the `dbt_serial` tag instead, and only one worker serves it (`windmill-worker-dbt`, `WORKER_TAGS=dbt_serial`, one worker): only one dbt container runs at a time, the others wait in the queue.
@@ -138,53 +175,6 @@ The queue is per step, not per run: for two runs A and B started together, the o
 Inputs of `f/quotaclimat/dbt` (default `false`, applied with `?? false`): `only_analytics` runs `dbt.sh analytics` and `full_refresh` runs `dbt.sh full-refresh`. By default the incremental models of `models/dashboards`, `models/homepage` and `emission_jour` recompute only the weeks since the Monday of the previous week (env `DBT_LOOKBACK_WEEKS`); `full_refresh` rebuilds them from the whole `keywords` table (about 35 minutes), as `dbt.sh` does by itself on the first day of each month. See [`kestra_flows.md`](kestra_flows.md#4-dbt_run_transformations-models).
 
 Its first step sets `DBT_EXIT_ON_ERROR=true` and has `continue_on_error: true`: a failed `dbt run` marks the step as failed (after the other `dbt run`s), while `curated_and_metabase_docs` still runs and the calling flows go on, as before. Look at the step, not at the flow's status, to see a dbt failure.
-
-## Heavy steps on Scaleway Serverless Jobs
-
-The workers of the orchestrator share one machine (6 cores, 32 GB) with Kestra and GlitchTip. A step that needs more CPU or memory runs on an **ephemeral Windmill worker** started on [Scaleway Serverless Jobs](https://www.scaleway.com/en/docs/serverless-jobs/) for that step only. It stays a Windmill job like the others: code in the flow, secrets read with `wmill.get_variable`, logs, result and retries in Windmill. Nothing is added on Scaleway for a new heavy step.
-
-**How it works.** The step carries the worker tag `highmem`, which no permanent worker serves. The step just before it calls `f/shared/scaleway_worker_start`, which starts the Scaleway job definition `windmill-worker-highmem` (`infrastructure/live/orchestrator/template/windmill_workers.tf`). That job runs the official Windmill image, same version as the server, with `MODE=worker`, `WORKER_GROUP`/`WORKER_TAGS=highmem` and the `DATABASE_URL` of the instance (from Scaleway Secret Manager). The worker joins the instance, takes the waiting `highmem` job, runs it, then exits (`EXIT_AFTER_N_JOBS=1`), which ends the Scaleway run and its billing. Without a job, it exits after `EXIT_AFTER_NO_JOB_FOR_SECS` (600 s).
-
-`scaleway_worker_start` waits until the Scaleway run is `running` (image pull included, at most `start_timeout_secs`, 900 s), then 60 s more (`settle_secs`), and fails if the run stops before: a worker that cannot start (database unreachable...) fails the flow at that step, instead of leaving the `highmem` step queued forever. It prints only a few fields of the run, never the run itself, which holds the job's environment variables.
-
-**Using it in a flow.** Copy the two steps of `f/quotaclimat_dev/highmem_test`:
-
-```yaml
-- id: start_worker
-  value:
-    type: script
-    path: f/shared/scaleway_worker_start
-    input_transforms: {}
-- id: heavy_step
-  value:
-    type: rawscript        # or a script (path), with tag_override: highmem
-    language: python3
-    content: '!inline heavy_step.py'
-    lock: '!inline heavy_step.lock'
-    input_transforms: {}
-    tag: highmem
-```
-
-- one `start_worker` per `highmem` step: a worker takes one job. Two flows running at the same time each start their own worker, and either worker may take either job;
-- no `retry` on the `highmem` step: a retry is a new job, and no worker is left to take it. Retry the two steps together (put them in a branch or a subflow) or rerun the flow;
-- the step runs in Windmill's own sandbox, **without Docker**: `f/shared/docker_run` and the images of the pipeline (`quotaclimat_base`) cannot run there. Python dependencies are installed at each run (no cache on an ephemeral worker), which adds a few seconds to a few minutes;
-- run `f/quotaclimat_dev/highmem_test` by hand to check the setup: it prints the CPUs and memory seen by the step, reads a secret (nothing of its value printed) and can allocate memory (`allocate_gib`).
-
-**Size and cost.** `windmill_ephemeral_workers` (`live/orchestrator/template/variables.tf`) gives each tag its size: `highmem` = 4 vCPU, 16 GiB, Scaleway timeout 6 h 30 (Windmill's `TIMEOUT` of 6 h plus the start). Serverless Jobs go up to 6 vCPU and 16 GB per run ([limits](https://www.scaleway.com/en/docs/serverless-jobs/reference-content/jobs-limitations/)); billing is per second of run. Another size is a new entry (e.g. `highcpu`), whose key is the worker tag: add it to `windmill_custom_tags` and give `scaleway_worker_start` its `definition_name` (`windmill-worker-<tag>`).
-
-**Setup, once.**
-
-1. `make target=orchestrator env=prod tg-apply` (with `WINDMILL_DOMAIN` in `.env.secrets`): creates the job definition, the secret `windmill-worker-database-url` and the API key of Windmill (`ServerlessJobsFullAccess` on the orchestrator project only).
-2. `make target=orchestrator env=prod tg-output name=windmill_scw_jobs_secret_key`: put it in Vaultwarden and in `.env.secrets` as `WINDMILL_SCW_JOBS_SECRET`.
-3. `make tags=windmill ansible`: writes `f/secrets/WINDMILL_SCW_JOBS_SECRET` and adds `highmem` to the assignable tags.
-4. Merge the flows (GitHub Actions), then run `f/quotaclimat_dev/highmem_test`.
-
-**Limits and risks.**
-
-- **Network.** Serverless Jobs have no Private Network: the worker reaches the managed Postgres on its public endpoint, which its ACL (Scaleway console) must allow for the IP ranges of Scaleway. `DATABASE_URL` gives the whole Windmill database (every encrypted secret and its key), like the workers of the orchestrator: it stays in Secret Manager, never in the job's `env`, which the API returns in clear text.
-- **Version.** The worker image follows `windmill_version`: after an upgrade of Windmill, apply `orchestrator` again, or the worker runs an older version than the server.
-- **Long logs.** Windmill moves the logs of long jobs to disk (`/tmp/windmill/logs`), shared by the server and the workers of the orchestrator only: the start of a very long log of a `highmem` step may not show in the UI once the worker is gone. Print little, or write large outputs to S3.
-- **Edition.** Everything above works on the Community Edition. The Enterprise agent workers (HTTP only, token limited to their tags) would remove the need for `DATABASE_URL`.
 
 ## Secrets
 
@@ -262,4 +252,4 @@ In the UI, open the flow, fill the inputs (defaults as in Kestra) and run it. A 
 2. `f/quotaclimat_dev/glitchtip_log_test`: its logs and error reach GlitchTip, filtered on its `run_id`;
 3. a dev flow running a container, e.g. `f/rrs_dev/rrs_climate` with `run_clustering=false`;
 4. `f/quotaclimat_dev/main_pipeline`;
-5. `f/quotaclimat_dev/highmem_test`: a step runs on an ephemeral worker on Scaleway ([above](#heavy-steps-on-scaleway-serverless-jobs)).
+5. `f/quotaclimat_dev/scaleway_run_test`: a container on Scaleway Serverless Jobs ([above](#heavy-steps-on-scaleway-serverless-jobs)).

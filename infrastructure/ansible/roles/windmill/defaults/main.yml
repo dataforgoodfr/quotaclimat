@@ -10,12 +10,8 @@ windmill_timeout_secs: 21600
 
 # Custom worker tags that every workspace user may assign (tasks/custom_tags.yml): added to the
 # instance setting, which only superadmins may go beyond. dbt_serial: steps of f/quotaclimat/dbt.
-# highmem: heavy steps, run by an ephemeral worker on Scaleway Serverless Jobs (live/orchestrator/template/
-# windmill_workers.tf, docs/windmill_flows.md "Heavy steps on Scaleway Serverless Jobs"): one tag per entry of
-# windmill_ephemeral_workers.
 windmill_custom_tags:
   - dbt_serial
-  - highmem
 
 # Flows and secrets (tasks/flows.yml, tasks/secrets.yml)
 # The CLI is pinned to the server version

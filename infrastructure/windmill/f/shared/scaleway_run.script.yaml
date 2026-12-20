@@ -1,0 +1,76 @@
+summary: Run a container on Scaleway Serverless Jobs
+description: "Heavy-step counterpart of docker_run: runs the image on a Scaleway
+  machine of the chosen size (job definition created for the run and deleted at
+  its end), prints its logs from Cockpit and fails the step when it fails.
+  Secrets are passed as variable paths and read at run time. See
+  docs/windmill_flows.md."
+lock: '!inline f/shared/scaleway_run.script.lock'
+kind: script
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  order:
+    - image
+    - entrypoint
+    - command
+    - env
+    - secret_env
+    - cpu
+    - memory
+    - local_storage
+    - timeout_secs
+    - stdout_logs
+  properties:
+    command:
+      type: array
+      description: Arguments given to the startup command. Empty keeps the image's.
+      default: null
+      items:
+        type: string
+      originalType: string[]
+    cpu:
+      type: integer
+      description: CPU in mvCPU (1000 = 1 vCPU, at most 6000).
+      default: 4000
+    entrypoint:
+      type: array
+      description: Startup command of the container. Empty keeps the image's.
+      default: null
+      items:
+        type: string
+      originalType: string[]
+    env:
+      type: object
+      description: Environment variables of the container.
+      default: null
+      properties: {}
+    image:
+      type: string
+      description: Image to run, from a Scaleway registry of the organization.
+      default: null
+      originalType: string
+    local_storage:
+      type: integer
+      description: Disk of the container, in MiB.
+      default: 4096
+    memory:
+      type: integer
+      description: Memory in MiB (at most 16384).
+      default: 16384
+    secret_env:
+      type: object
+      description: 'Environment variables read from Windmill variables: {NAME:
+        "f/secrets/X"}, or "f/secrets/X#key" for one key of a JSON variable.'
+      default: null
+      properties: {}
+    stdout_logs:
+      type: boolean
+      description: False prints none of the container's logs (the last lines still
+        show when it fails).
+      default: true
+    timeout_secs:
+      type: integer
+      description: Scaleway stops the run after this many seconds.
+      default: 21600
+  required:
+    - image

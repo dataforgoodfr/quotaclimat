@@ -29,9 +29,9 @@ value:
           allocate_gib:
             type: javascript
             expr: (flow_input.allocate_gib ?? 0)
-          secret_variable:
+          variable_to_read:
             type: javascript
-            expr: (flow_input.secret_variable ?? "f/secrets/SENTRY_DSN")
+            expr: (flow_input.variable_to_read ?? "f/secrets/SENTRY_DSN")
         lock: '!inline check_worker.lock'
         language: python3
         tag: highmem
@@ -40,13 +40,13 @@ schema:
   type: object
   order:
     - allocate_gib
-    - secret_variable
+    - variable_to_read
   properties:
     allocate_gib:
       type: integer
       description: GiB to allocate on the worker, to check its memory (0 to skip).
       default: 0
-    secret_variable:
+    variable_to_read:
       type: string
       description: Windmill variable read on the worker (nothing of its value is printed),
         to check that the secrets work there. Empty to skip.

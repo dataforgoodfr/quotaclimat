@@ -15,7 +15,7 @@ def _cgroup_limit():
     return None
 
 
-def main(allocate_gib: int, secret_variable: str):
+def main(allocate_gib: int, variable_to_read: str):
     info = {
         "host": socket.gethostname(),
         "worker_group": os.environ.get("WORKER_GROUP"),
@@ -28,10 +28,10 @@ def main(allocate_gib: int, secret_variable: str):
     print(info)
 
     # A Windmill secret, read as in any other step: nothing derived from its value is printed or returned
-    if secret_variable:
-        if not wmill.get_variable(secret_variable):
-            raise RuntimeError(f"{secret_variable} is empty or unreadable on this worker")
-        print(f"{secret_variable} read")
+    if variable_to_read:
+        if not wmill.get_variable(variable_to_read):
+            raise RuntimeError(f"{variable_to_read} is empty or unreadable on this worker")
+        print(f"{variable_to_read} read")
         info["secret_read"] = True
 
     # Holds allocate_gib GiB for a moment, to check the memory the step can use

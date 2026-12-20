@@ -13,6 +13,10 @@ Secrets are read from Windmill at run time (secret_env), as in docker_run, and g
 environment variables: anyone allowed to read the Serverless Jobs of the project can read them while the definition
 exists. The script never prints the definition or the run, which hold them.
 
+For now, secret_env only accepts the fake secret of the test flow (ALLOWED_SECRETS): no real secret is sent to
+Scaleway until f/quotaclimat_dev/scaleway_run_test has shown what Scaleway keeps after a run. `env` must only hold
+non-sensitive values.
+
 Settings come from the JSON variable f/secrets/WINDMILL_SCALEWAY_JOBS, written by OpenTofu + Ansible:
 {"secret_key", "project_id", "region", "logs_url", "logs_token"}. See docs/windmill_flows.md, "Heavy steps on
 Scaleway Serverless Jobs".
@@ -32,6 +36,9 @@ import urllib.request
 import wmill
 
 SETTINGS_VARIABLE = "f/secrets/WINDMILL_SCALEWAY_JOBS"
+# The only variables secret_env may send to Scaleway for now: the fake secret of f/quotaclimat_dev/scaleway_run_test.
+# Widen this list only once the test has shown what Scaleway keeps of a run's environment (docs/windmill_flows.md).
+ALLOWED_SECRETS = {"f/secrets/SCALEWAY_RUN_TEST_SECRET"}
 JOBS_API = "https://api.scaleway.com/serverless-jobs/v1alpha2/regions/{region}"
 NAME_PREFIX = "windmill-"
 ORPHAN_HOURS = 24
@@ -184,7 +191,8 @@ def main(
     entrypoint: startup command (docker_run's entrypoint); empty keeps the image's.
     command: arguments given to it (docker_run's command); empty keeps the image's.
     env: environment variables of the container.
-    secret_env: environment variables read from Windmill variables, {NAME: "f/secrets/X"} or {NAME: "f/secrets/X#key"}.
+    secret_env: environment variables read from Windmill variables, {NAME: "f/secrets/X"} or {NAME: "f/secrets/X#key"};
+        only the variables of ALLOWED_SECRETS for now (the fake secret of the test flow).
     cpu: mvCPU (1000 = 1 vCPU, Scaleway's maximum 6000). memory: MiB (maximum 16384).
     local_storage: disk of the container in MiB. timeout_secs: Scaleway stops the run after it.
     stdout_logs: false prints nothing of the logs (the last lines still show on failure).
@@ -196,6 +204,16 @@ def main(
     except Exception as exc:  # the step matters more than the cleanup
         print(f"Could not list the leftover job definitions: {exc}", file=sys.stderr, flush=True)
 
+    refused = sorted({spec.partition("#")[0] for spec in (secret_env or {}).values()} - ALLOWED_SECRETS)
+    if refused:
+        raise ValueError(
+            f"secret_env may only send {sorted(ALLOWED_SECRETS)} to Scaleway for now, not {refused} "
+            "(docs/windmill_flows.md, Heavy steps on Scaleway Serverless Jobs)"
+        )
+    # Nor through env: a "$var:..." or "$res:..." reference to a Windmill variable or resource is refused
+    references = sorted(k for k, v in (env or {}).items() if isinstance(v, str) and v.startswith(("$var:", "$res:")))
+    if references:
+        raise ValueError(f"env may not reference Windmill variables or resources: {references}")
     environment = {key: _env_value(value) for key, value in (env or {}).items()}
     for key, spec in (secret_env or {}).items():
         environment[key] = _env_value(_secret(spec))

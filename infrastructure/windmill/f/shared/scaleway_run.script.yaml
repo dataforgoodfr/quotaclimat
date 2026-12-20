@@ -2,8 +2,8 @@ summary: Run a container on Scaleway Serverless Jobs
 description: "Heavy-step counterpart of docker_run: runs the image on a Scaleway
   machine of the chosen size (job definition created for the run and deleted at
   its end), prints its logs from Cockpit and fails the step when it fails.
-  Secrets are passed as variable paths and read at run time. See
-  docs/windmill_flows.md."
+  Secrets are passed as variable paths and read at run time; for now only the
+  fake secret of the test flow is accepted. See docs/windmill_flows.md."
 lock: '!inline f/shared/scaleway_run.script.lock'
 kind: script
 schema:
@@ -60,7 +60,8 @@ schema:
     secret_env:
       type: object
       description: 'Environment variables read from Windmill variables: {NAME:
-        "f/secrets/X"}, or "f/secrets/X#key" for one key of a JSON variable.'
+        "f/secrets/X"}, or "f/secrets/X#key" for one key of a JSON variable. For now
+        only f/secrets/SCALEWAY_RUN_TEST_SECRET (fake secret of the test flow).'
       default: null
       properties: {}
     stdout_logs:

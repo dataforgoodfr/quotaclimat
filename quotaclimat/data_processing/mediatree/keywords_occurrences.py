@@ -94,6 +94,10 @@ def get_occurrences_df(df, stop_words: List[str], df_programs=None, country: Cou
     if segments.empty:
         return None
 
+    # segments is plain pandas here: a modin program grid (get_programs) would make every row of the mapping a
+    # distributed query on Ray (about 0.2 s a row, 10 times the whole detection in production)
+    if df_programs is not None:
+        df_programs = to_pandas(df_programs)
     segments = update_programs_and_filter_out_of_scope_programs_from_df(segments, df_programs=df_programs)
     if segments.empty:
         return None

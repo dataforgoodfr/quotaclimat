@@ -67,3 +67,41 @@ variable "glitchtip_bucket_admin_user_ids" {
     error_message = "At least one admin user ID is required, otherwise OpenTofu loses access to the bucket."
   }
 }
+
+# --- Windmill ephemeral workers (windmill_workers.tf) ---
+
+variable "windmill_version" {
+  type        = string
+  description = "Windmill image tag of the ephemeral workers: the server's, read from ansible/roles/windmill/defaults/main.yml by terragrunt.hcl."
+}
+
+variable "windmill_domain" {
+  type        = string
+  description = "Domain of the Windmill server (WINDMILL_DOMAIN), for BASE_URL of the ephemeral workers."
+}
+
+variable "windmill_timeout_secs" {
+  type        = number
+  default     = 21600
+  description = "Maximum duration of a Windmill job, as windmill_timeout_secs in ansible/roles/windmill/defaults/main.yml."
+}
+
+variable "windmill_ephemeral_workers" {
+  description = "Ephemeral Windmill workers on Serverless Jobs, by worker tag (= worker group). cpu_limit in mvCPU (max 6000), memory_limit in MiB (max 16384), timeout of the Scaleway run, local_storage_capacity in MiB (counted in the memory), idle_exit_secs: exit when no job came."
+  type = map(object({
+    cpu_limit              = number
+    memory_limit           = number
+    timeout                = string
+    local_storage_capacity = number
+    idle_exit_secs         = number
+  }))
+  default = {
+    highmem = {
+      cpu_limit              = 4000
+      memory_limit           = 16384
+      timeout                = "6h30m"
+      local_storage_capacity = 4096
+      idle_exit_secs         = 600
+    }
+  }
+}

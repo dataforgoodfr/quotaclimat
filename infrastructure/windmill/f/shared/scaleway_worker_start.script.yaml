@@ -1,0 +1,48 @@
+summary: Start an ephemeral Windmill worker on Scaleway Serverless Jobs
+description: "Starts the Scaleway job definition that runs a Windmill worker of a
+  tag no permanent worker serves (e.g. highmem), waits until it runs, and returns
+  the run. Put it just before the tagged step. See docs/windmill_flows.md, Heavy
+  steps on Scaleway Serverless Jobs."
+lock: '!inline f/shared/scaleway_worker_start.script.lock'
+kind: script
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  order:
+    - definition_name
+    - region
+    - secret_key_variable
+    - start_timeout_secs
+    - settle_secs
+    - poll_secs
+  properties:
+    definition_name:
+      type: string
+      description: Name of the Scaleway job definition of the worker (one per worker tag).
+      default: windmill-worker-highmem
+      originalType: string
+    poll_secs:
+      type: integer
+      description: Seconds between two reads of the Scaleway run.
+      default: 10
+    region:
+      type: string
+      description: Scaleway region of the job definition.
+      default: fr-par
+      originalType: string
+    secret_key_variable:
+      type: string
+      description: Variable holding the Scaleway API secret key allowed to start the job.
+      default: f/secrets/WINDMILL_SCW_JOBS_SECRET
+      originalType: string
+    settle_secs:
+      type: integer
+      description: Seconds the run must stay running before the step succeeds (catches a
+        worker that crashes at start).
+      default: 60
+    start_timeout_secs:
+      type: integer
+      description: Maximum wait for the run to be running (image pull included); the run
+        is stopped after it.
+      default: 900
+  required: []

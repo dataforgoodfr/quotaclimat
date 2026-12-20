@@ -126,6 +126,9 @@
       SCW_ACCESS: "{{ lookup('env', 'SCW_ACCESS') }}"
       SCW_SECRET: "{{ lookup('env', 'SCW_SECRET') }}"
       SENTRY_DSN: "{{ lookup('env', 'SENTRY_DSN') }}"
+      # API key that starts the ephemeral Windmill workers on Serverless Jobs (f/shared/scaleway_worker_start):
+      # make target=orchestrator env=prod tg-output name=windmill_scw_jobs_secret_key
+      WINDMILL_SCW_JOBS_SECRET: "{{ lookup('env', 'WINDMILL_SCW_JOBS_SECRET') }}"
 
     # Kestra secrets (for flow execution)
     kestra_secrets_dev:

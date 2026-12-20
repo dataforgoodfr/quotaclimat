@@ -7,11 +7,10 @@ description: >-
   container prints the CPUs and memory it sees and whether a secret reached it.
   The logs of the step show whether Cockpit is read.
 
-  The only secret sent is a fake one, `f/secrets/SCALEWAY_RUN_TEST_SECRET`
-  (fixed value set by Ansible), never a real one. `check_leftovers` then reads
-  the run through the Scaleway API, right after the deletion of its job
-  definition and 2 minutes later, and says whether the run and the fake secret
-  in its environment are still readable.
+  The only secret sent is a fake one, `FAKE_SECRET` (fixed value in this
+  flow). `check_leftovers` then reads the run through the Scaleway API, right
+  after the deletion of its job definition and 2 minutes later, and says
+  whether the run and the fake secret in its environment are still readable.
 
   No schedule: run it by hand.
 value:
@@ -36,12 +35,12 @@ value:
               - >-
                 cpus=$(nproc);
                 mem=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo);
-                if [ -n "$TEST_SECRET" ]; then secret=true; else secret=false; fi;
+                if [ -n "$FAKE_SECRET" ]; then secret=true; else secret=false; fi;
                 echo "CPUs: $cpus, memory: $mem MiB, Scaleway limits: ${SCW_SLS_CPU:-?} CPU, ${SCW_SLS_RAM:-?} RAM, secret received: $secret"
-          secret_env:
+          env:
             type: static
             value:
-              TEST_SECRET: f/secrets/SCALEWAY_RUN_TEST_SECRET
+              FAKE_SECRET: fake-secret-scaleway-run-test
           cpu:
             type: javascript
             expr: (flow_input.cpu ?? 4000)

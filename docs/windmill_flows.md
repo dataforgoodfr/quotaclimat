@@ -129,9 +129,9 @@ Jobs are stopped after `TIMEOUT` (`windmill_timeout_secs`, 6 h, `ansible/roles/w
 
 ## Heavy steps on Scaleway Serverless Jobs
 
-`f/shared/docker_run` runs the containers on the orchestrator, which has 6 cores and 32 GB for Windmill, Kestra and GlitchTip together. A step that needs more runs the same image on a machine of its own with `f/shared/scaleway_run`, on [Scaleway Serverless Jobs](https://www.scaleway.com/en/docs/serverless-jobs/): billed per second of run, up to 6 vCPU and 16 GB per run ([limits](https://www.scaleway.com/en/docs/serverless-jobs/reference-content/jobs-limitations/)).
+`f/shared/docker_run` runs the containers on the orchestrator, which has 6 cores and 32 GB for Windmill, Kestra and GlitchTip together. **Being tested, used by no flow yet:** `f/shared/scaleway_run` runs the same image on a machine of its own, for a step that needs more, on [Scaleway Serverless Jobs](https://www.scaleway.com/en/docs/serverless-jobs/): billed per second of run, up to 6 vCPU and 16 GB per run ([limits](https://www.scaleway.com/en/docs/serverless-jobs/reference-content/jobs-limitations/)).
 
-It takes the arguments of `docker_run` (`image`, `entrypoint`, `command`, `env`, `secret_env`, `stdout_logs`), so moving a step is changing its `path` and adding its size:
+It takes the arguments of `docker_run` (`image`, `entrypoint`, `command`, `env`, `stdout_logs`), except `secret_env` in this first version, plus the size:
 
 | Argument | Default | Use |
 |---|---|---|
@@ -144,14 +144,14 @@ No `registry` argument: Scaleway pulls the image itself, from a registry of the 
 
 **What a run does.** The step, which runs on a default worker of the orchestrator:
 
-1. reads `f/secrets/WINDMILL_SCALEWAY_JOBS` (API key, project, Cockpit URL and token) and the secrets of `secret_env`;
-2. creates a job definition `windmill-<job id>` in the project of the registry (`barometre`), with the image, the size, the command and the environment, secrets included, then starts it;
+1. reads `f/secrets/WINDMILL_SCALEWAY_JOBS` (API key, project, Cockpit URL and token);
+2. creates a job definition `windmill-<job id>` in the project of the registry (`barometre`), with the image, the size, the command and the environment, then starts it;
 3. reads the run's state every 10 s and prints the new lines of its logs, read from Cockpit (Loki API, labels `resource_id` = run id or `resource_name` = definition name). A `::windmill-result::<JSON>` line gives the step's result, as with `docker_run`;
-4. deletes the definition at the end, and fails the step with the last 40 lines of the logs when the run is not `succeeded`. Cancelling the step stops the run and deletes the definition. A definition left behind (step killed) is deleted by a later run after 24 h.
+4. deletes the definition at the end, and fails the step with the last 40 lines of the logs when the run is not `succeeded`. Cancelling the step stops the run and deletes the definition. A definition left behind (step killed) is deleted by hand.
 
-Nothing is created in Scaleway by hand or kept between runs: the secrets stay in Windmill, the code in the image.
+Nothing is created in Scaleway by hand or kept between runs: the code stays in the image.
 
-**Secrets.** For now, `secret_env` only accepts the fake secret of the test flow (`ALLOWED_SECRETS` in `scaleway_run.py`): no real secret is sent to Scaleway until the test has shown what Scaleway keeps after a run, and `env` must only hold non-sensitive values. A step needing a real secret stays on `docker_run`. Secrets reach the container as environment variables of the definition. While it exists, anyone who can read the Serverless Jobs of the project (console, API) can read them; the step never prints the definition or the run. This is the same exposure as `docker_run`, whose containers show their environment to anyone with access to the Docker of the host. Not checked yet: whether Scaleway keeps the runs, with their environment, once their definition is deleted; `f/quotaclimat_dev/scaleway_run_test` checks it with a fake secret (below).
+**Secrets.** This first version passes none: no `secret_env`, and no job uses it with secrets. `env` becomes the environment of the job definition, readable by anyone who can read the Serverless Jobs of the project while it exists. The test flow passes a fake secret to see whether Scaleway keeps it once the definition is deleted; secrets will be discussed after that.
 
 **Logs.** Cockpit receives the logs a few seconds late: the step prints them with that delay and waits 30 s after the end of the run for the last lines. They also stay in Cockpit (Grafana, "Serverless Jobs logs") for 7 days. If Cockpit cannot be read, the step goes on without logs and says so once; its success only depends on the state of the run.
 
@@ -160,7 +160,7 @@ Nothing is created in Scaleway by hand or kept between runs: the secrets stay in
 1. `make target=orchestrator env=prod tg-apply` (`live/orchestrator/template/windmill_scaleway_jobs.tf`): IAM application `windmill-scaleway-jobs` with `ServerlessJobsFullAccess` on the project `barometre` only (`TF_VAR_jobs_project_name`), its API key, and a Cockpit token that can only read the logs of that project.
 2. `make target=orchestrator env=prod tg-output name=windmill_scaleway_jobs`: one JSON line, to put in Vaultwarden and in `.env.secrets` as `WINDMILL_SCALEWAY_JOBS='...'`.
 3. `make tags=windmill ansible`: writes `f/secrets/WINDMILL_SCALEWAY_JOBS`.
-4. Merge the flows, then run `f/quotaclimat_dev/scaleway_run_test` by hand. It sends only a fake secret, `f/secrets/SCALEWAY_RUN_TEST_SECRET` (fixed value in `kestra_secrets_dev`), never a real one: the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
+4. Merge the flows, then run `f/quotaclimat_dev/scaleway_run_test` by hand. It passes only a fake secret, `FAKE_SECRET` (fixed value in the flow), in `env`: the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
 
 **Limits.** A step waits for the start of its machine and the pull of its image (not measured yet). Cockpit tokens are deprecated by the Scaleway provider in favour of IAM authentication, still documented for the Loki API ([LogCLI](https://www.scaleway.com/en/docs/cockpit/api-cli/querying-logs-with-logcli/)): to replace when Scaleway documents the IAM way. The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
 

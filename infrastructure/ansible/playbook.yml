@@ -145,8 +145,6 @@
       RRS_PG_ADMIN_USER_DEV: "{{ lookup('env', 'RRS_PG_ADMIN_USER_DEV') }}"
       RRS_SCW_SECRET_DEV: "{{ lookup('env', 'RRS_SCW_SECRET_DEV') }}"
       RRS_SCW_ACCESS_DEV: "{{ lookup('env', 'RRS_SCW_ACCESS_DEV') }}"
-      # Fake secret of f/quotaclimat_dev/scaleway_run_test: the only one it sends to Scaleway, never a real one
-      SCALEWAY_RUN_TEST_SECRET: fake-secret-scaleway-run-test
 
   roles:
     - role: ssh-keys

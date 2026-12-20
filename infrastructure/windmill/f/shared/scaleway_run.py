@@ -1,21 +1,16 @@
 """Run a container on Scaleway Serverless Jobs and follow it: the counterpart of f/shared/docker_run for heavy steps.
 
-Same arguments as docker_run (image, entrypoint, command, env, secret_env), plus the size of the machine. The step
+Same arguments as docker_run (image, entrypoint, command, env), plus the size of the machine. The step
 runs the pipeline's own image (quotaclimat_base...) and its entrypoints, like every other step, but on a Scaleway
 machine of its own instead of the orchestrator's Docker.
 
 For each run, the script creates a job definition named `windmill-<job id>` (image, size, command, environment),
 starts it, prints its logs (read from Cockpit) as they come, and deletes the definition at the end. Nothing is kept
-in Scaleway between runs: no definition, no secret to manage per job. Definitions left behind by a killed run are
-deleted by the next run after `ORPHAN_HOURS`.
+in Scaleway between runs.
 
-Secrets are read from Windmill at run time (secret_env), as in docker_run, and given to the job definition as
-environment variables: anyone allowed to read the Serverless Jobs of the project can read them while the definition
-exists. The script never prints the definition or the run, which hold them.
-
-For now, secret_env only accepts the fake secret of the test flow (ALLOWED_SECRETS): no real secret is sent to
-Scaleway until f/quotaclimat_dev/scaleway_run_test has shown what Scaleway keeps after a run. `env` must only hold
-non-sensitive values.
+First version, to test the approach: there is no secret_env, no secret is passed. `env` becomes the environment
+of the job definition, readable through the Scaleway API by anyone allowed to read the Serverless Jobs of the project;
+the script never prints the definition or the run.
 
 Settings come from the JSON variable f/secrets/WINDMILL_SCALEWAY_JOBS, written by OpenTofu + Ansible:
 {"secret_key", "project_id", "region", "logs_url", "logs_token"}. See docs/windmill_flows.md, "Heavy steps on
@@ -23,7 +18,6 @@ Scaleway Serverless Jobs".
 """
 
 import collections
-import datetime
 import json
 import os
 import signal
@@ -36,12 +30,8 @@ import urllib.request
 import wmill
 
 SETTINGS_VARIABLE = "f/secrets/WINDMILL_SCALEWAY_JOBS"
-# The only variables secret_env may send to Scaleway for now: the fake secret of f/quotaclimat_dev/scaleway_run_test.
-# Widen this list only once the test has shown what Scaleway keeps of a run's environment (docs/windmill_flows.md).
-ALLOWED_SECRETS = {"f/secrets/SCALEWAY_RUN_TEST_SECRET"}
 JOBS_API = "https://api.scaleway.com/serverless-jobs/v1alpha2/regions/{region}"
 NAME_PREFIX = "windmill-"
-ORPHAN_HOURS = 24
 TERMINAL = {"succeeded", "failed", "interrupted"}
 # Fields of a run safe to print: never the whole run or definition, they hold the environment variables
 RUN_FIELDS = ("state", "reason", "exit_code", "error_message", "run_duration")
@@ -69,18 +59,6 @@ def _http(method, url, headers, body=None, ok=(200, 201, 204)):
     return json.loads(content) if content else None
 
 
-def _secret(spec):
-    """`f/secrets/NAME` returns the variable; `f/secrets/NAME#a.b` returns key a.b of a JSON variable."""
-    path, _, key = spec.partition("#")
-    value = wmill.get_variable(path)
-    if key:
-        data = json.loads(value)
-        for part in key.split("."):
-            data = data[part]
-        value = data
-    return value
-
-
 def _env_value(value):
     """Same rendering as docker_run (and Kestra): booleans in lowercase, empty for null, JSON for objects and lists."""
     if value is None:
@@ -100,16 +78,6 @@ class _Jobs:
 
     def call(self, method, path, body=None, ok=(200, 201, 204)):
         return _http(method, f"{self.base}{path}", self.headers, body, ok)
-
-    def delete_orphans(self):
-        """Deletes the definitions of this script older than ORPHAN_HOURS (a run killed before its cleanup)."""
-        limit = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=ORPHAN_HOURS)
-        query = urllib.parse.urlencode({"project_id": self.project_id, "page_size": 100, "order_by": "created_at_asc"})
-        for definition in self.call("GET", f"/job-definitions?{query}").get("job_definitions", []):
-            created = datetime.datetime.fromisoformat(definition["created_at"].replace("Z", "+00:00"))
-            if definition["name"].startswith(NAME_PREFIX) and created < limit:
-                print(f"Deleting the leftover job definition {definition['name']}", flush=True)
-                self.call("DELETE", f"/job-definitions/{definition['id']}", ok=(200, 204, 404))
 
 
 class _Logs:
@@ -179,7 +147,6 @@ def main(
     entrypoint: list[str] | None = None,
     command: list[str] | None = None,
     env: dict | None = None,
-    secret_env: dict | None = None,
     cpu: int = 4000,
     memory: int = 16384,
     local_storage: int = 4096,
@@ -191,32 +158,13 @@ def main(
     entrypoint: startup command (docker_run's entrypoint); empty keeps the image's.
     command: arguments given to it (docker_run's command); empty keeps the image's.
     env: environment variables of the container.
-    secret_env: environment variables read from Windmill variables, {NAME: "f/secrets/X"} or {NAME: "f/secrets/X#key"};
-        only the variables of ALLOWED_SECRETS for now (the fake secret of the test flow).
     cpu: mvCPU (1000 = 1 vCPU, Scaleway's maximum 6000). memory: MiB (maximum 16384).
     local_storage: disk of the container in MiB. timeout_secs: Scaleway stops the run after it.
     stdout_logs: false prints nothing of the logs (the last lines still show on failure).
     """
     settings = json.loads(wmill.get_variable(SETTINGS_VARIABLE))
     jobs = _Jobs(settings)
-    try:
-        jobs.delete_orphans()
-    except Exception as exc:  # the step matters more than the cleanup
-        print(f"Could not list the leftover job definitions: {exc}", file=sys.stderr, flush=True)
-
-    refused = sorted({spec.partition("#")[0] for spec in (secret_env or {}).values()} - ALLOWED_SECRETS)
-    if refused:
-        raise ValueError(
-            f"secret_env may only send {sorted(ALLOWED_SECRETS)} to Scaleway for now, not {refused} "
-            "(docs/windmill_flows.md, Heavy steps on Scaleway Serverless Jobs)"
-        )
-    # Nor through env: a "$var:..." or "$res:..." reference to a Windmill variable or resource is refused
-    references = sorted(k for k, v in (env or {}).items() if isinstance(v, str) and v.startswith(("$var:", "$res:")))
-    if references:
-        raise ValueError(f"env may not reference Windmill variables or resources: {references}")
     environment = {key: _env_value(value) for key, value in (env or {}).items()}
-    for key, spec in (secret_env or {}).items():
-        environment[key] = _env_value(_secret(spec))
 
     job_id = os.environ.get("WM_JOB_ID", "local")
     name = f"{NAME_PREFIX}{job_id}"
@@ -247,7 +195,7 @@ def main(
                 print(f"Could not stop the Scaleway run {run_id}: {exc}", file=sys.stderr, flush=True)
         try:
             jobs.call("DELETE", f"/job-definitions/{definition_id}", ok=(200, 204, 404))
-        except Exception as exc:  # deleted by a later run after ORPHAN_HOURS
+        except Exception as exc:  # left in Scaleway: delete it by hand (windmill-<job id>)
             print(f"Could not delete the job definition {name}: {exc}", file=sys.stderr, flush=True)
 
     # Cancelling the step in Windmill stops the Scaleway run instead of leaving it running

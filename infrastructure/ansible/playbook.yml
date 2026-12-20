@@ -126,9 +126,6 @@
       SCW_ACCESS: "{{ lookup('env', 'SCW_ACCESS') }}"
       SCW_SECRET: "{{ lookup('env', 'SCW_SECRET') }}"
       SENTRY_DSN: "{{ lookup('env', 'SENTRY_DSN') }}"
-      # Access of f/shared/scaleway_run to Serverless Jobs and Cockpit logs (JSON):
-      # make target=orchestrator env=prod tg-output name=windmill_scaleway_jobs
-      WINDMILL_SCALEWAY_JOBS: "{{ lookup('env', 'WINDMILL_SCALEWAY_JOBS') }}"
 
     # Kestra secrets (for flow execution)
     kestra_secrets_dev:

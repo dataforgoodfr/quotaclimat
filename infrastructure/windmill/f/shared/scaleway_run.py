@@ -1,20 +1,20 @@
 """Run a container on Scaleway Serverless Jobs and follow it: the counterpart of f/shared/docker_run for heavy steps.
 
-Same arguments as docker_run (image, entrypoint, command, env), plus the size of the machine. The step
-runs the pipeline's own image (quotaclimat_base...) and its entrypoints, like every other step, but on a Scaleway
-machine of its own instead of the orchestrator's Docker.
+Same arguments as docker_run (image, entrypoint, command, env), plus the size of the machine. The step runs the
+pipeline's own image (quotaclimat_base...) and its entrypoints, like every other step, but on a Scaleway machine of
+its own instead of the orchestrator's Docker.
 
 For each run, the script creates a job definition named `windmill-<job id>` (image, size, command, environment),
 starts it, prints its logs (read from Cockpit) as they come, and deletes the definition at the end. Nothing is kept
 in Scaleway between runs.
 
-First version, to test the approach: there is no secret_env, no secret is passed. `env` becomes the environment
-of the job definition, readable through the Scaleway API by anyone allowed to read the Serverless Jobs of the project;
-the script never prints the definition or the run.
+There is no secret_env: no secret is passed. `env` becomes the environment of the job definition, readable through
+the Scaleway API by anyone allowed to read the Serverless Jobs of the project; the script never prints the definition
+or the run.
 
-Settings come from the JSON variable f/secrets/WINDMILL_SCALEWAY_JOBS, written by OpenTofu + Ansible:
-{"secret_key", "project_id", "region", "logs_url", "logs_token"}. See docs/windmill_flows.md, "Heavy steps on
-Scaleway Serverless Jobs".
+It uses the Scaleway key of the other flows (f/secrets/SCW_SECRET), which must be allowed to manage the Serverless
+Jobs of the project and to read its Cockpit logs. See docs/windmill_flows.md, "Heavy steps on Scaleway Serverless
+Jobs".
 """
 
 import collections
@@ -29,8 +29,9 @@ import urllib.request
 
 import wmill
 
-SETTINGS_VARIABLE = "f/secrets/WINDMILL_SCALEWAY_JOBS"
-JOBS_API = "https://api.scaleway.com/serverless-jobs/v1alpha2/regions/{region}"
+REGION = "fr-par"
+JOBS_API = f"https://api.scaleway.com/serverless-jobs/v1alpha2/regions/{REGION}"
+COCKPIT_API = f"https://api.scaleway.com/cockpit/v1/regions/{REGION}"
 NAME_PREFIX = "windmill-"
 TERMINAL = {"succeeded", "failed", "interrupted"}
 # Fields of a run safe to print: never the whole run or definition, they hold the environment variables
@@ -39,15 +40,12 @@ RESULT_MARKER = "::windmill-result::"
 TAIL_LINES = 40
 TAIL_LINE_CHARS = 500
 POLL_SECS = 10
-# Cockpit (Loki) stream selectors tried in turn to find the logs of a run; the first one that returns lines is kept.
-# Scaleway labels its job runs resource_id = run id and resource_name = job definition name (documented for the
-# metrics: https://www.scaleway.com/en/docs/serverless-jobs/how-to/configure-alerts-jobs/); assumed the same for logs.
-LOG_SELECTORS = ('{{resource_id="{run_id}"}}', '{{resource_name="{definition_name}"}}')
 
 
-def _http(method, url, headers, body=None, ok=(200, 201, 204)):
+def _http(method, url, token, body=None, ok=(200, 201, 204)):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **headers})
+    headers = {"X-Auth-Token": token, "Content-Type": "application/json"}
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             content = resp.read()
@@ -70,62 +68,55 @@ def _env_value(value):
     return str(value)
 
 
-class _Jobs:
-    def __init__(self, settings):
-        self.base = JOBS_API.format(region=settings.get("region") or "fr-par")
-        self.headers = {"X-Auth-Token": settings["secret_key"]}
-        self.project_id = settings["project_id"]
-
-    def call(self, method, path, body=None, ok=(200, 201, 204)):
-        return _http(method, f"{self.base}{path}", self.headers, body, ok)
+def _project_of(token, definition_name):
+    """Project of an existing job definition: the jobs of the pipeline, whose registry holds its images."""
+    query = urllib.parse.urlencode({"page_size": 100})
+    for definition in _http("GET", f"{JOBS_API}/job-definitions?{query}", token).get("job_definitions", []):
+        if definition["name"] == definition_name:
+            return definition["project_id"]
+    raise RuntimeError(f"No Scaleway job definition named {definition_name!r}: give project_id")
 
 
 class _Logs:
-    """Reads the logs of a run from Cockpit (Loki API) and prints the new lines. Best effort: never fails the step."""
+    """Reads the logs of a run from Cockpit (Loki API, same key) and prints the new lines. Never fails the step."""
 
-    def __init__(self, settings, run_id, definition_name, stdout_logs):
-        self.url = (settings.get("logs_url") or "").rstrip("/")
-        self.headers = {"Authorization": f"Bearer {settings.get('logs_token', '')}"}
-        self.selectors = [s.format(run_id=run_id, definition_name=definition_name) for s in LOG_SELECTORS]
-        self.selector = None
+    def __init__(self, token, project_id, run_id, stdout_logs):
+        self.token = token
+        self.selector = f'{{resource_type="serverless_job", resource_id="{run_id}"}}'
         self.start_ns = time.time_ns() - 60 * 10**9
         self.seen = set()
         self.tail = collections.deque(maxlen=TAIL_LINES)
         self.result = None
         self.stdout_logs = stdout_logs
-        self.warned = False
+        self.url = None
+        try:
+            query = urllib.parse.urlencode({"project_id": project_id, "origin": "scaleway", "types": "logs"})
+            sources = _http("GET", f"{COCKPIT_API}/data-sources?{query}", token).get("data_sources", [])
+            self.url = sources[0]["url"].rstrip("/")
+        except Exception as exc:
+            print(f"No logs: the Cockpit logs of the project cannot be found ({exc})", file=sys.stderr, flush=True)
 
-    def _query(self, selector):
+    def poll(self):
+        if not self.url:
+            return
         params = urllib.parse.urlencode(
             {
-                "query": selector,
+                "query": self.selector,
                 "start": str(self.start_ns),
                 "end": str(time.time_ns()),
                 "limit": 5000,
                 "direction": "forward",
             }
         )
-        data = _http("GET", f"{self.url}/loki/api/v1/query_range?{params}", self.headers)
-        lines = []
-        for stream in data.get("data", {}).get("result", []):
-            lines += [(int(ts), line) for ts, line in stream.get("values", [])]
-        return sorted(lines)
-
-    def poll(self):
-        if not self.url:
-            return
         try:
-            lines = []
-            for selector in [self.selector] if self.selector else self.selectors:
-                lines = self._query(selector)
-                if lines:
-                    self.selector = selector
-                    break
+            data = _http("GET", f"{self.url}/loki/api/v1/query_range?{params}", self.token)
         except Exception as exc:
-            if not self.warned:
-                print(f"Could not read the logs from Cockpit: {exc}", file=sys.stderr, flush=True)
-                self.warned = True
+            print(f"Could not read the logs from Cockpit: {exc}", file=sys.stderr, flush=True)
+            self.url = None
             return
+        lines = sorted(
+            (int(ts), line) for stream in data.get("data", {}).get("result", []) for ts, line in stream["values"]
+        )
         for ts, line in lines:
             if (ts, line) in self.seen:
                 continue
@@ -152,6 +143,7 @@ def main(
     local_storage: int = 4096,
     timeout_secs: int = 21600,
     stdout_logs: bool = True,
+    project_id: str = "",
 ):
     """
     image: image to run (a Scaleway registry of the organization, e.g. rg.fr-par.scw.cloud/namespace-barometre/...).
@@ -161,9 +153,10 @@ def main(
     cpu: mvCPU (1000 = 1 vCPU, Scaleway's maximum 6000). memory: MiB (maximum 16384).
     local_storage: disk of the container in MiB. timeout_secs: Scaleway stops the run after it.
     stdout_logs: false prints nothing of the logs (the last lines still show on failure).
+    project_id: Scaleway project of the job; empty takes the one of the job definition `job-mediatree`.
     """
-    settings = json.loads(wmill.get_variable(SETTINGS_VARIABLE))
-    jobs = _Jobs(settings)
+    token = wmill.get_variable("f/secrets/SCW_SECRET")
+    project_id = project_id or _project_of(token, "job-mediatree")
     environment = {key: _env_value(value) for key, value in (env or {}).items()}
 
     job_id = os.environ.get("WM_JOB_ID", "local")
@@ -171,7 +164,7 @@ def main(
     body = {
         "name": name,
         "description": f"Windmill job {job_id}, deleted at its end (f/shared/scaleway_run)",
-        "project_id": jobs.project_id,
+        "project_id": project_id,
         "image_uri": image,
         "cpu_limit": cpu,
         "memory_limit": memory,
@@ -184,17 +177,17 @@ def main(
         body["startup_command"] = entrypoint
     if command:
         body["args"] = command
-    definition_id = jobs.call("POST", "/job-definitions", body)["id"]
+    definition_id = _http("POST", f"{JOBS_API}/job-definitions", token, body)["id"]
     run_id, state, run = None, None, {}
 
     def cleanup():
         if run_id and state not in TERMINAL:
             try:
-                jobs.call("POST", f"/job-runs/{run_id}/stop", {}, ok=(200, 204, 404, 409))
+                _http("POST", f"{JOBS_API}/job-runs/{run_id}/stop", token, {}, ok=(200, 204, 404, 409))
             except Exception as exc:
                 print(f"Could not stop the Scaleway run {run_id}: {exc}", file=sys.stderr, flush=True)
         try:
-            jobs.call("DELETE", f"/job-definitions/{definition_id}", ok=(200, 204, 404))
+            _http("DELETE", f"{JOBS_API}/job-definitions/{definition_id}", token, ok=(200, 204, 404))
         except Exception as exc:  # left in Scaleway: delete it by hand (windmill-<job id>)
             print(f"Could not delete the job definition {name}: {exc}", file=sys.stderr, flush=True)
 
@@ -208,11 +201,11 @@ def main(
     signal.signal(signal.SIGINT, on_cancel)
 
     try:
-        run_id = jobs.call("POST", f"/job-definitions/{definition_id}/start", {})["job_runs"][0]["id"]
+        run_id = _http("POST", f"{JOBS_API}/job-definitions/{definition_id}/start", token, {})["job_runs"][0]["id"]
         print(f"Started {image} on Scaleway ({cpu / 1000:g} vCPU, {memory} MiB), run {run_id}", flush=True)
-        logs = _Logs(settings, run_id, name, stdout_logs)
+        logs = _Logs(token, project_id, run_id, stdout_logs)
         while True:
-            run = jobs.call("GET", f"/job-runs/{run_id}")
+            run = _http("GET", f"{JOBS_API}/job-runs/{run_id}", token)
             if run.get("state") != state:
                 state = run.get("state")
                 print(f"Scaleway run: {state}", flush=True)

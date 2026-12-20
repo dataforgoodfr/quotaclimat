@@ -13,7 +13,7 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)) |
 | `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
-| `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test`, `scaleway_run_test` (Windmill only, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
+| `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test`, `scaleway_job` (Windmill only, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
 | `f/thematic_extracts` | — | `thematic_articles` (press, `print_media_db`) and `thematic_s3` (audiovisual, S3 transcripts with the ads removed, `barometre`): light thematic tables of the schema `thematic_extracts`, configured by `thematic_jobs_config.yml` (Windmill only, no schedule, run by hand; entrypoints `entrypoints/thematic_articles.sh`, migrations of `alembic_factiva.ini`, and `entrypoints/thematic_s3.sh`) |
@@ -144,25 +144,20 @@ No `registry` argument: Scaleway pulls the image itself, from a registry of the 
 
 **What a run does.** The step, which runs on a default worker of the orchestrator:
 
-1. reads `f/secrets/WINDMILL_SCALEWAY_JOBS` (API key, project, Cockpit URL and token);
-2. creates a job definition `windmill-<job id>` in the project of the registry (`barometre`), with the image, the size, the command and the environment, then starts it;
-3. reads the run's state every 10 s and prints the new lines of its logs, read from Cockpit (Loki API, labels `resource_id` = run id or `resource_name` = definition name). A `::windmill-result::<JSON>` line gives the step's result, as with `docker_run`;
+1. reads the Scaleway key `f/secrets/SCW_SECRET`, already used to pull the images (no secret of its own);
+2. creates a job definition `windmill-<job id>` in the project of the pipeline's jobs (the one of `job-mediatree`, or the `project_id` argument), with the image, the size, the command and the environment, then starts it;
+3. reads the run's state every 10 s and prints the new lines of its logs, read from Cockpit (Loki API, found through the Cockpit API, labels `resource_type="serverless_job"` and `resource_id` = run id, same `X-Auth-Token` key). A `::windmill-result::<JSON>` line gives the step's result, as with `docker_run`;
 4. deletes the definition at the end, and fails the step with the last 40 lines of the logs when the run is not `succeeded`. Cancelling the step stops the run and deletes the definition. A definition left behind (step killed) is deleted by hand.
 
 Nothing is created in Scaleway by hand or kept between runs: the code stays in the image.
 
-**Secrets.** This first version passes none: no `secret_env`, and no job uses it with secrets. `env` becomes the environment of the job definition, readable by anyone who can read the Serverless Jobs of the project while it exists. The test flow passes a fake secret to see whether Scaleway keeps it once the definition is deleted; secrets will be discussed after that.
+**Secrets.** This first version passes none: no `secret_env`, and no job uses it with secrets. `env` becomes the environment of the job definition, readable by anyone who can read the Serverless Jobs of the project while it exists. The flow `f/quotaclimat_dev/scaleway_job` passes a fake secret to see whether Scaleway keeps it once the definition is deleted; secrets will be discussed after that.
 
-**Logs.** Cockpit receives the logs a few seconds late: the step prints them with that delay and waits 30 s after the end of the run for the last lines. They also stay in Cockpit (Grafana, "Serverless Jobs logs") for 7 days. If Cockpit cannot be read, the step goes on without logs and says so once; its success only depends on the state of the run.
+**Logs.** Cockpit receives the logs a few seconds late: the step prints them with that delay and reads them three more times (30 s) after the end of the run for the last lines. They also stay in Cockpit (Grafana, "Serverless Jobs logs") for 7 days. If Cockpit cannot be read, the step goes on without logs and says so once; its success only depends on the state of the run.
 
-**Setup, once.**
+**Setup.** Nothing beyond the deployment of the flows: the key of `f/secrets/SCW_SECRET` needs the management of Serverless Jobs (`ServerlessJobsFullAccess`) and the reading of Cockpit logs on the jobs project; without them the step fails with a 403. Then run `f/quotaclimat_dev/scaleway_job` by hand. For now it is a first test: it passes only a fake secret, `FAKE_SECRET` (fixed value in the flow), in `env`; the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
 
-1. `make target=orchestrator env=prod tg-apply` (`live/orchestrator/template/windmill_scaleway_jobs.tf`): IAM application `windmill-scaleway-jobs` with `ServerlessJobsFullAccess` on the project `barometre` only (`TF_VAR_jobs_project_name`), its API key, and a Cockpit token that can only read the logs of that project.
-2. `make target=orchestrator env=prod tg-output name=windmill_scaleway_jobs`: one JSON line, to put in Vaultwarden and in `.env.secrets` as `WINDMILL_SCALEWAY_JOBS='...'`.
-3. `make tags=windmill ansible`: writes `f/secrets/WINDMILL_SCALEWAY_JOBS`.
-4. Merge the flows, then run `f/quotaclimat_dev/scaleway_run_test` by hand. It passes only a fake secret, `FAKE_SECRET` (fixed value in the flow), in `env`: the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
-
-**Limits.** A step waits for the start of its machine and the pull of its image (not measured yet). Cockpit tokens are deprecated by the Scaleway provider in favour of IAM authentication, still documented for the Loki API ([LogCLI](https://www.scaleway.com/en/docs/cockpit/api-cli/querying-logs-with-logcli/)): to replace when Scaleway documents the IAM way. The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
+**Limits.** A step waits for the start of its machine and the pull of its image (not measured yet). The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
 
 ## dbt: one run at a time
 
@@ -252,4 +247,4 @@ In the UI, open the flow, fill the inputs (defaults as in Kestra) and run it. A 
 2. `f/quotaclimat_dev/glitchtip_log_test`: its logs and error reach GlitchTip, filtered on its `run_id`;
 3. a dev flow running a container, e.g. `f/rrs_dev/rrs_climate` with `run_clustering=false`;
 4. `f/quotaclimat_dev/main_pipeline`;
-5. `f/quotaclimat_dev/scaleway_run_test`: a container on Scaleway Serverless Jobs ([above](#heavy-steps-on-scaleway-serverless-jobs)).
+5. `f/quotaclimat_dev/scaleway_job`: a container on Scaleway Serverless Jobs ([above](#heavy-steps-on-scaleway-serverless-jobs)).

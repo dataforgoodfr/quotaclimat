@@ -544,7 +544,3 @@ Resources marked *per country* are `for_each` over the `countries` input (addres
 | IAM API key | `scaleway_iam_api_key.glitchtip_s3` | Access/secret key, read with `make env=prod target=orchestrator tg-output name=glitchtip_s3_secret_key` |
 | Bucket policy | `scaleway_object_bucket_policy.glitchtip` | Read/write on the GlitchTip bucket only; needs `project_id` or Scaleway answers 403 |
 | Baremetal server | `scaleway_baremetal_server.orchestrator` | Elastic Metal server (EM-A610R-NVMe) hosting Kestra + GlitchTip via Docker Compose/Ansible |
-| IAM application | `scaleway_iam_application.windmill_jobs` | Identity of Windmill's `f/shared/scaleway_run` (heavy steps on Serverless Jobs, [`docs/windmill_flows.md`](../docs/windmill_flows.md#heavy-steps-on-scaleway-serverless-jobs)) |
-| IAM policy | `scaleway_iam_policy.windmill_jobs` | `ServerlessJobsFullAccess` on the jobs project only (`jobs_project_name`, default `barometre`) |
-| IAM API key | `scaleway_iam_api_key.windmill_jobs` | Part of the output `windmill_scaleway_jobs`, stored as `WINDMILL_SCALEWAY_JOBS` |
-| Cockpit token | `scaleway_cockpit_token.windmill_jobs_logs` | Reads the logs of the jobs project only (`query_logs`), part of `windmill_scaleway_jobs` |

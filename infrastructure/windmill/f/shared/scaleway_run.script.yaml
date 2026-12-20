@@ -2,7 +2,8 @@ summary: Run a container on Scaleway Serverless Jobs
 description: "Heavy-step counterpart of docker_run: runs the image on a Scaleway
   machine of the chosen size (job definition created for the run and deleted at
   its end), prints its logs from Cockpit and fails the step when it fails.
-  No secret_env in this first version. See docs/windmill_flows.md."
+  Uses f/secrets/SCW_SECRET. No secret_env in this first version.
+  See docs/windmill_flows.md."
 lock: '!inline f/shared/scaleway_run.script.lock'
 kind: script
 schema:
@@ -18,6 +19,7 @@ schema:
     - local_storage
     - timeout_secs
     - stdout_logs
+    - project_id
   properties:
     command:
       type: array
@@ -55,6 +57,12 @@ schema:
       type: integer
       description: Memory in MiB (at most 16384).
       default: 16384
+    project_id:
+      type: string
+      description: Scaleway project of the job. Empty takes the one of the job
+        definition job-mediatree (the pipeline's jobs and registry).
+      default: ''
+      originalType: string
     stdout_logs:
       type: boolean
       description: False prints none of the container's logs (the last lines still

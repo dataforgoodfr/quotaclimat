@@ -47,16 +47,3 @@ output "windmill_db_name" {
 output "windmill_db_user" {
   value = scaleway_rdb_user.windmill.name
 }
-
-# Value of WINDMILL_SCALEWAY_JOBS in .env.secrets (Windmill secret f/secrets/WINDMILL_SCALEWAY_JOBS, read by
-# f/shared/scaleway_run): make target=orchestrator env=prod tg-output name=windmill_scaleway_jobs
-output "windmill_scaleway_jobs" {
-  sensitive = true
-  value = jsonencode({
-    secret_key = scaleway_iam_api_key.windmill_jobs.secret_key
-    project_id = data.scaleway_account_project.jobs.id
-    region     = "fr-par"
-    logs_url   = data.scaleway_cockpit_source.jobs_logs.url
-    logs_token = scaleway_cockpit_token.windmill_jobs_logs.secret_key
-  })
-}

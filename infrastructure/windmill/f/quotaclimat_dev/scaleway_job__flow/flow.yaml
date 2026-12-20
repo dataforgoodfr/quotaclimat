@@ -1,22 +1,21 @@
-summary: quotaclimat-dev/scaleway-run-test
+summary: quotaclimat-dev/scaleway-job
 description: >-
-  Dev: manual check of f/shared/scaleway_run (docs/windmill_flows.md, "Heavy
-  steps on Scaleway Serverless Jobs").
+  Runs a container of `quotaclimat_base` on Scaleway Serverless Jobs with
+  f/shared/scaleway_run (docs/windmill_flows.md, "Heavy steps on Scaleway
+  Serverless Jobs").
 
-  Runs `quotaclimat_base` on Scaleway Serverless Jobs with the given size: the
-  container prints the CPUs and memory it sees and whether a secret reached it.
-  The logs of the step show whether Cockpit is read.
-
-  The only secret sent is a fake one, `FAKE_SECRET` (fixed value in this
-  flow). `check_leftovers` then reads the run through the Scaleway API, right
-  after the deletion of its job definition and 2 minutes later, and says
-  whether the run and the fake secret in its environment are still readable.
+  For now, a first test: the container prints the CPUs and memory it sees and
+  whether a fake secret, `FAKE_SECRET` (fixed value in this flow, the only
+  secret sent), reached it. The logs of the step show whether Cockpit is read.
+  `check_leftovers` then reads the run through the Scaleway API, right after
+  the deletion of its job definition and 2 minutes later, and says whether the
+  run and the fake secret in its environment are still readable.
 
   No schedule: run it by hand.
 value:
   modules:
-    - id: check_scaleway_run
-      summary: check scaleway_run
+    - id: run_on_scaleway
+      summary: run on Scaleway Serverless Jobs
       value:
         type: script
         path: f/shared/scaleway_run
@@ -58,7 +57,7 @@ value:
         input_transforms:
           run_id:
             type: javascript
-            expr: results.check_scaleway_run.run_id
+            expr: results.run_on_scaleway.run_id
           wait_secs:
             type: static
             value: 120

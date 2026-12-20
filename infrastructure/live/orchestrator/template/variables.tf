@@ -67,11 +67,3 @@ variable "glitchtip_bucket_admin_user_ids" {
     error_message = "At least one admin user ID is required, otherwise OpenTofu loses access to the bucket."
   }
 }
-
-# --- Heavy Windmill steps on Serverless Jobs (windmill_scaleway_jobs.tf) ---
-
-variable "jobs_project_name" {
-  type        = string
-  default     = "barometre"
-  description = "Scaleway project where f/shared/scaleway_run creates its jobs: the project of the registry of the pipeline images (namespace-barometre)."
-}

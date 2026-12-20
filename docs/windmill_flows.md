@@ -168,7 +168,7 @@ The workers of the orchestrator share one machine (6 cores, 32 GB) with Kestra a
 - one `start_worker` per `highmem` step: a worker takes one job. Two flows running at the same time each start their own worker, and either worker may take either job;
 - no `retry` on the `highmem` step: a retry is a new job, and no worker is left to take it. Retry the two steps together (put them in a branch or a subflow) or rerun the flow;
 - the step runs in Windmill's own sandbox, **without Docker**: `f/shared/docker_run` and the images of the pipeline (`quotaclimat_base`) cannot run there. Python dependencies are installed at each run (no cache on an ephemeral worker), which adds a few seconds to a few minutes;
-- run `f/quotaclimat_dev/highmem_test` by hand to check the setup: it prints the CPUs and memory seen by the step, reads a secret (length only) and can allocate memory (`allocate_gib`).
+- run `f/quotaclimat_dev/highmem_test` by hand to check the setup: it prints the CPUs and memory seen by the step, reads a secret (nothing of its value printed) and can allocate memory (`allocate_gib`).
 
 **Size and cost.** `windmill_ephemeral_workers` (`live/orchestrator/template/variables.tf`) gives each tag its size: `highmem` = 4 vCPU, 16 GiB, Scaleway timeout 6 h 30 (Windmill's `TIMEOUT` of 6 h plus the start). Serverless Jobs go up to 6 vCPU and 16 GB per run ([limits](https://www.scaleway.com/en/docs/serverless-jobs/reference-content/jobs-limitations/)); billing is per second of run. Another size is a new entry (e.g. `highcpu`), whose key is the worker tag: add it to `windmill_custom_tags` and give `scaleway_worker_start` its `definition_name` (`windmill-worker-<tag>`).
 

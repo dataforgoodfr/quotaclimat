@@ -5,7 +5,7 @@ description: >-
 
   `start_worker` starts the Scaleway job `windmill-worker-highmem`; `check_worker`,
   tagged `highmem`, waits in the queue until that worker takes it, prints its CPUs
-  and memory, reads a Windmill secret (length only) and can allocate memory.
+  and memory, reads a Windmill secret (nothing of its value printed) and can allocate memory.
 
   Copy these two steps to run a heavy step of another flow. No schedule: run it
   by hand.
@@ -48,7 +48,7 @@ schema:
       default: 0
     secret_variable:
       type: string
-      description: Windmill variable read on the worker (only its length is printed),
+      description: Windmill variable read on the worker (nothing of its value is printed),
         to check that the secrets work there. Empty to skip.
       default: f/secrets/SENTRY_DSN
   required: []

@@ -27,10 +27,12 @@ def main(allocate_gib: int, secret_variable: str):
     }
     print(info)
 
-    # A Windmill secret, read as in any other step: only its length is printed
+    # A Windmill secret, read as in any other step: nothing derived from its value is printed or returned
     if secret_variable:
-        info["secret_length"] = len(wmill.get_variable(secret_variable) or "")
-        print(f"{secret_variable} read: {info['secret_length']} characters")
+        if not wmill.get_variable(secret_variable):
+            raise RuntimeError(f"{secret_variable} is empty or unreadable on this worker")
+        print(f"{secret_variable} read")
+        info["secret_read"] = True
 
     # Holds allocate_gib GiB for a moment, to check the memory the step can use
     if allocate_gib > 0:

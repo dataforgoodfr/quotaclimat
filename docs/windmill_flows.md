@@ -13,11 +13,11 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)) |
 | `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
-| `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test` |
+| `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test`, `scaleway_job` (Windmill only, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
 | `f/thematic_extracts` | — | `thematic_articles` (press, `print_media_db`) and `thematic_s3` (audiovisual, S3 transcripts with the ads removed, `barometre`): light thematic tables of the schema `thematic_extracts`, configured by `thematic_jobs_config.yml` (Windmill only, no schedule, run by hand; entrypoints `entrypoints/thematic_articles.sh`, migrations of `alembic_factiva.ini`, and `entrypoints/thematic_s3.sh`) |
-| `f/shared` | — | `docker_run` (runs a container) and `mattermost_alert` (failure alert) |
+| `f/shared` | — | `docker_run` (runs a container), `scaleway_run` (runs a container on Scaleway Serverless Jobs, see [below](#heavy-steps-on-scaleway-serverless-jobs)) and `mattermost_alert` (failure alert) |
 | `f/secrets` | — | one secret variable per Kestra secret (not in the repository, see [Secrets](#secrets)) |
 
 Flow names are the Kestra ids with `_` instead of `-` (`rrs/rrs-pollution` → `f/rrs/rrs_pollution`). In the repository, a flow is a folder `f/<folder>/<name>__flow/` holding `flow.yaml` and, for inline Python steps, the `.py` file and its `.lock`. A shared script is `f/shared/<name>.py` with `<name>.script.yaml` (arguments, description) and `<name>.script.lock` (pinned dependencies).
@@ -127,6 +127,38 @@ When the container fails, the step's error ends with the last 40 lines of its ou
 
 Jobs are stopped after `TIMEOUT` (`windmill_timeout_secs`, 6 h, `ansible/roles/windmill/defaults/main.yml`).
 
+## Heavy steps on Scaleway Serverless Jobs
+
+`f/shared/docker_run` runs the containers on the orchestrator, which has 6 cores and 32 GB for Windmill, Kestra and GlitchTip together. **Being tested, used by no flow yet:** `f/shared/scaleway_run` runs the same image on a machine of its own, for a step that needs more, on [Scaleway Serverless Jobs](https://www.scaleway.com/en/docs/serverless-jobs/): billed per second of run, up to 6 vCPU and 16 GB per run ([limits](https://www.scaleway.com/en/docs/serverless-jobs/reference-content/jobs-limitations/)).
+
+It takes the arguments of `docker_run` (`image`, `entrypoint`, `command`, `env`, `stdout_logs`), except `secret_env` in this first version, plus the size:
+
+| Argument | Default | Use |
+|---|---|---|
+| `cpu` | `4000` | mvCPU (1000 = 1 vCPU, at most 6000) |
+| `memory` | `16384` | MiB (at most 16384) |
+| `local_storage` | `4096` | disk of the container, MiB |
+| `timeout_secs` | `21600` | Scaleway stops the run after it |
+
+No `registry` argument: Scaleway pulls the image itself, from a registry of the organization (`namespace-barometre`). No `shm_size` either.
+
+**What a run does.** The step, which runs on a default worker of the orchestrator:
+
+1. reads the Scaleway key `f/secrets/SCW_SECRET`, already used to pull the images (no secret of its own);
+2. creates a job definition `windmill-<job id>` in the project of the pipeline's jobs (the one of `job-mediatree`, or the `project_id` argument), with the image, the size, the command and the environment, then starts it;
+3. reads the run's state every 10 s and prints the new lines of its logs, read from Cockpit (Loki API, found through the Cockpit API, labels `resource_type="serverless_job"` and `resource_id` = run id, same `X-Auth-Token` key). A `::windmill-result::<JSON>` line gives the step's result, as with `docker_run`;
+4. deletes the definition at the end, and fails the step with the last 40 lines of the logs when the run is not `succeeded`. Cancelling the step stops the run and deletes the definition. A definition left behind (step killed) is deleted by hand.
+
+Nothing is created in Scaleway by hand or kept between runs: the code stays in the image.
+
+**Secrets.** This first version passes none: no `secret_env`, and no job uses it with secrets. `env` becomes the environment of the job definition, readable by anyone who can read the Serverless Jobs of the project while it exists. The flow `f/quotaclimat_dev/scaleway_job` passes a fake secret to see whether Scaleway keeps it once the definition is deleted; secrets will be discussed after that.
+
+**Logs.** Cockpit receives the logs a few seconds late: the step prints them with that delay and reads them three more times (30 s) after the end of the run for the last lines. They also stay in Cockpit (Grafana, "Serverless Jobs logs") for 7 days. If Cockpit cannot be read, the step goes on without logs and says so once; its success only depends on the state of the run.
+
+**Setup.** Nothing beyond the deployment of the flows: the key of `f/secrets/SCW_SECRET` needs the management of Serverless Jobs (`ServerlessJobsFullAccess`) and the reading of Cockpit logs on the jobs project; without them the step fails with a 403. Then run `f/quotaclimat_dev/scaleway_job` by hand. For now it is a first test: it passes only a fake secret, `FAKE_SECRET` (fixed value in the flow), in `env`; the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
+
+**Limits.** A step waits for the start of its machine and the pull of its image (not measured yet). The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
+
 ## dbt: one run at a time
 
 Kestra's `concurrency` limit is an Enterprise feature in Windmill. The steps of `f/quotaclimat/dbt` carry the `dbt_serial` tag instead, and only one worker serves it (`windmill-worker-dbt`, `WORKER_TAGS=dbt_serial`, one worker): only one dbt container runs at a time, the others wait in the queue.
@@ -214,4 +246,5 @@ In the UI, open the flow, fill the inputs (defaults as in Kestra) and run it. A 
 1. `f/quotaclimat_dev/alert_test`: fails, and the alert reaches Mattermost (through `main_pipeline` with `test_alert=true`);
 2. `f/quotaclimat_dev/glitchtip_log_test`: its logs and error reach GlitchTip, filtered on its `run_id`;
 3. a dev flow running a container, e.g. `f/rrs_dev/rrs_climate` with `run_clustering=false`;
-4. `f/quotaclimat_dev/main_pipeline`.
+4. `f/quotaclimat_dev/main_pipeline`;
+5. `f/quotaclimat_dev/scaleway_job`: a container on Scaleway Serverless Jobs ([above](#heavy-steps-on-scaleway-serverless-jobs)).

@@ -31,7 +31,7 @@ localhost = get_localhost()
 original_timestamp = 1706437079004
 start = datetime.fromtimestamp(original_timestamp / 1000, timezone.utc)
 
-array_of_none = [None] * 29
+array_of_none = [None] * 34
 
 subtitles = [{
         "duration_ms": 34,
@@ -166,7 +166,12 @@ def test_two_themes_one_hrfp_get_themes_keywords_duration():
         number_of_biodiversite_concepts_generaux_no_hrfp,
         number_of_biodiversite_causes_no_hrfp,
         number_of_biodiversite_consequences_no_hrfp,
-        number_of_biodiversite_solutions_no_hrfp, country) = get_themes_keywords_duration(plaintext_climat, subtitles, start)
+        number_of_biodiversite_solutions_no_hrfp,
+        number_of_any_constat,
+        number_of_any_cause,
+        number_of_any_consequence,
+        number_of_any_solution,
+        number_of_changement_climatique_solutions, country) = get_themes_keywords_duration(plaintext_climat, subtitles, start)
     
     logging.info(f"Test got keywords_output: {keywords_output}")
     assert set(themes_output) == set(themes)
@@ -198,6 +203,12 @@ def test_two_themes_one_hrfp_get_themes_keywords_duration():
     assert number_of_biodiversite_causes_no_hrfp == 0
     assert number_of_biodiversite_consequences_no_hrfp == 0
     assert number_of_biodiversite_solutions_no_hrfp == 1
+    assert number_of_any_constat == 1
+    assert number_of_any_cause == 0
+    assert number_of_any_consequence == 0
+    # 3 solution themes (climate, biodiversity, resources) in the same 20-second window: counted once
+    assert number_of_any_solution == 1
+    assert number_of_changement_climatique_solutions == 1
 
 
 def test_long_sentence_theme_get_themes_keywords_duration():
@@ -303,7 +314,12 @@ def test_long_sentence_theme_get_themes_keywords_duration():
         number_of_biodiversite_concepts_generaux_no_hrfp,
         number_of_biodiversite_causes_no_hrfp,
         number_of_biodiversite_consequences_no_hrfp,
-        number_of_biodiversite_solutions_no_hrfp, country) = get_themes_keywords_duration(plaintext_climat, subtitles, start)
+        number_of_biodiversite_solutions_no_hrfp,
+        number_of_any_constat,
+        number_of_any_cause,
+        number_of_any_consequence,
+        number_of_any_solution,
+        number_of_changement_climatique_solutions, country) = get_themes_keywords_duration(plaintext_climat, subtitles, start)
 
     assert set(themes_output) == set(themes)
     # assert compare_unordered_lists_of_dicts(keywords_output, keywords)
@@ -384,7 +400,12 @@ def test_three_get_themes_keywords_duration():
         number_of_biodiversite_concepts_generaux_no_hrfp,
         number_of_biodiversite_causes_no_hrfp,
         number_of_biodiversite_consequences_no_hrfp,
-        number_of_biodiversite_solutions_no_hrfp, country) = get_themes_keywords_duration("record de température pizza adaptation au dérèglement climatique", subtitles, start)
+        number_of_biodiversite_solutions_no_hrfp,
+        number_of_any_constat,
+        number_of_any_cause,
+        number_of_any_consequence,
+        number_of_any_solution,
+        number_of_changement_climatique_solutions, country) = get_themes_keywords_duration("record de température pizza adaptation au dérèglement climatique", subtitles, start)
 
     assert set(themes_output)== themes
     logging.info(f"Got keywords:  {keywords_output}")
@@ -448,7 +469,12 @@ def test_long_get_themes_keywords_duration():
         number_of_biodiversite_concepts_generaux_no_hrfp,
         number_of_biodiversite_causes_no_hrfp,
         number_of_biodiversite_consequences_no_hrfp,
-        number_of_biodiversite_solutions_no_hrfp, country) = get_themes_keywords_duration("il rencontre aussi une crise majeure de la pénurie de l' offre laetitia jaoude des barrages sauvages", subtitles, start)
+        number_of_biodiversite_solutions_no_hrfp,
+        number_of_any_constat,
+        number_of_any_cause,
+        number_of_any_consequence,
+        number_of_any_solution,
+        number_of_changement_climatique_solutions, country) = get_themes_keywords_duration("il rencontre aussi une crise majeure de la pénurie de l' offre laetitia jaoude des barrages sauvages", subtitles, start)
     
     assert set(themes_output) == set(themes)
     assert number_of_keywords == 0
@@ -678,6 +704,11 @@ def test_lower_case_filter_and_tag_by_theme():
         ,"number_of_biodiversite_causes_no_hrfp": 0
         ,"number_of_biodiversite_consequences_no_hrfp": 0
         ,"number_of_biodiversite_solutions_no_hrfp":0
+        ,"number_of_any_constat": 1
+        ,"number_of_any_cause": 1
+        ,"number_of_any_consequence": 0
+        ,"number_of_any_solution": 0
+        ,"number_of_changement_climatique_solutions": 0
         ,"country": "france"
     }])
 
@@ -745,6 +776,11 @@ def test_singular_plural_case_filter_and_tag_by_theme():
         ,"number_of_biodiversite_causes_no_hrfp": 0
         ,"number_of_biodiversite_consequences_no_hrfp": 0
         ,"number_of_biodiversite_solutions_no_hrfp":0
+        ,"number_of_any_constat": 1
+        ,"number_of_any_cause": 1
+        ,"number_of_any_consequence": 0
+        ,"number_of_any_solution": 0
+        ,"number_of_changement_climatique_solutions": 0
         ,"country": "france"
     }])
 
@@ -861,6 +897,11 @@ def test_complexe_filter_and_tag_by_theme():
         ,"number_of_biodiversite_causes_no_hrfp": 0
         ,"number_of_biodiversite_consequences_no_hrfp": 0
         ,"number_of_biodiversite_solutions_no_hrfp":0
+        ,"number_of_any_constat": 1
+        ,"number_of_any_cause": 0
+        ,"number_of_any_consequence": 0
+        ,"number_of_any_solution": 1
+        ,"number_of_changement_climatique_solutions": 1
         ,"country": "france"
     }])
 

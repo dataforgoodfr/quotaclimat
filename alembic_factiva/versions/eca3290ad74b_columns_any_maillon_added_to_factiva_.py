@@ -17,57 +17,31 @@ depends_on = None
 
 def upgrade() -> None:
     # ========================================
-    # 1. Add causal link aggregation columns to factiva_articles (non-HRFP)
+    # 1. Add causal link predictions for at least one crisis to factiva_articles
     # ========================================
     op.add_column(
         "factiva_articles",
-        sa.Column("number_of_any_constat_no_hrfp", sa.Integer(), nullable=True),
+        sa.Column("predict_at_least_one_constat", sa.Boolean(), nullable=True),
     )
     op.add_column(
         "factiva_articles",
-        sa.Column("number_of_any_cause_no_hrfp", sa.Integer(), nullable=True),
+        sa.Column("predict_at_least_one_cause", sa.Boolean(), nullable=True),
     )
     op.add_column(
         "factiva_articles",
-        sa.Column("number_of_any_consequence_no_hrfp", sa.Integer(), nullable=True),
+        sa.Column("predict_at_least_one_consequence", sa.Boolean(), nullable=True),
     )
     op.add_column(
         "factiva_articles",
-        sa.Column("number_of_any_solution_no_hrfp", sa.Integer(), nullable=True),
-    )
-
-    # ========================================
-    # 2. Add causal link aggregation columns to lemonde_ftp_articles (non-HRFP)
-    # ========================================
-    op.add_column(
-        "lemonde_ftp_articles",
-        sa.Column("number_of_any_constat_no_hrfp", sa.Integer(), nullable=True),
-    )
-    op.add_column(
-        "lemonde_ftp_articles",
-        sa.Column("number_of_any_cause_no_hrfp", sa.Integer(), nullable=True),
-    )
-    op.add_column(
-        "lemonde_ftp_articles",
-        sa.Column("number_of_any_consequence_no_hrfp", sa.Integer(), nullable=True),
-    )
-    op.add_column(
-        "lemonde_ftp_articles",
-        sa.Column("number_of_any_solution_no_hrfp", sa.Integer(), nullable=True),
+        sa.Column("predict_at_least_one_solution", sa.Boolean(), nullable=True),
     )
 
 
 def downgrade() -> None:
-    # Remove causal link aggregation columns from lemonde_ftp_articles
-    op.drop_column("lemonde_ftp_articles", "number_of_any_solution_no_hrfp")
-    op.drop_column("lemonde_ftp_articles", "number_of_any_consequence_no_hrfp")
-    op.drop_column("lemonde_ftp_articles", "number_of_any_cause_no_hrfp")
-    op.drop_column("lemonde_ftp_articles", "number_of_any_constat_no_hrfp")
-
-    # Remove causal link aggregation columns from factiva_articles
-    op.drop_column("factiva_articles", "number_of_any_solution_no_hrfp")
-    op.drop_column("factiva_articles", "number_of_any_consequence_no_hrfp")
-    op.drop_column("factiva_articles", "number_of_any_cause_no_hrfp")
-    op.drop_column("factiva_articles", "number_of_any_constat_no_hrfp")
+    # Remove causal link predictions for at least one crisis from factiva_articles
+    op.drop_column("factiva_articles", "predict_at_least_one_solution")
+    op.drop_column("factiva_articles", "predict_at_least_one_consequence")
+    op.drop_column("factiva_articles", "predict_at_least_one_cause")
+    op.drop_column("factiva_articles", "predict_at_least_one_constat")
 
 

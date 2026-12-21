@@ -1218,7 +1218,27 @@ def calculate_prediction_flags(engine) -> int:
                 
                 -- Resource causal link predictions
                 (awt.score_ressources_constat >= awt.threshold_ressources_constat AND awt.score_ressources >= awt.threshold_ressource) AS predict_ressources_constat,
-                (awt.score_ressources_solution >= awt.threshold_ressources_solution AND awt.score_ressources >= awt.threshold_ressource) AS predict_ressources_solution
+                (awt.score_ressources_solution >= awt.threshold_ressources_solution AND awt.score_ressources >= awt.threshold_ressource) AS predict_ressources_solution,
+                
+                -- Causal link predictions for at least one crisis (OR of the causal link predictions of each crisis)
+                (
+                    (awt.score_climat_constat >= awt.threshold_climat_constat AND awt.score_climat >= awt.threshold_climat) OR
+                    (awt.score_biodiv_constat >= awt.threshold_biodiv_constat AND awt.score_biodiv >= awt.threshold_biodiv) OR
+                    (awt.score_ressources_constat >= awt.threshold_ressources_constat AND awt.score_ressources >= awt.threshold_ressource)
+                ) AS predict_at_least_one_constat,
+                (
+                    (awt.score_climat_cause >= awt.threshold_climat_cause AND awt.score_climat >= awt.threshold_climat) OR
+                    (awt.score_biodiv_cause >= awt.threshold_biodiv_cause AND awt.score_biodiv >= awt.threshold_biodiv)
+                ) AS predict_at_least_one_cause,
+                (
+                    (awt.score_climat_consequence >= awt.threshold_climat_consequence AND awt.score_climat >= awt.threshold_climat) OR
+                    (awt.score_biodiv_consequence >= awt.threshold_biodiv_consequence AND awt.score_biodiv >= awt.threshold_biodiv)
+                ) AS predict_at_least_one_consequence,
+                (
+                    (awt.score_climat_solution >= awt.threshold_climat_solution AND awt.score_climat >= awt.threshold_climat) OR
+                    (awt.score_biodiv_solution >= awt.threshold_biodiv_solution AND awt.score_biodiv >= awt.threshold_biodiv) OR
+                    (awt.score_ressources_solution >= awt.threshold_ressources_solution AND awt.score_ressources >= awt.threshold_ressource)
+                ) AS predict_at_least_one_solution
                 
             FROM article_with_thresholds awt
         )
@@ -1237,7 +1257,11 @@ def calculate_prediction_flags(engine) -> int:
             predict_biodiversite_consequence = ap.predict_biodiv_consequence,
             predict_biodiversite_solution = ap.predict_biodiv_solution,
             predict_ressources_constat = ap.predict_ressources_constat,
-            predict_ressources_solution = ap.predict_ressources_solution
+            predict_ressources_solution = ap.predict_ressources_solution,
+            predict_at_least_one_constat = ap.predict_at_least_one_constat,
+            predict_at_least_one_cause = ap.predict_at_least_one_cause,
+            predict_at_least_one_consequence = ap.predict_at_least_one_consequence,
+            predict_at_least_one_solution = ap.predict_at_least_one_solution
         FROM article_predictions ap
         WHERE fa.an = ap.an
     """)

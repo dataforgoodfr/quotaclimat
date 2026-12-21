@@ -251,15 +251,6 @@ def test_aggregated_crises():
     assert result["number_of_ressources_no_hrfp"] == 1
 
 
-def test_any_solution_two_crises():
-    """Test that solutions of different crises add up in number_of_any_solution_no_hrfp."""
-    text = "la filière hydrogène se développe près des sites natura 2000"
-    result = extract_keyword_data_from_article(text)
-
-    # "hydrogène" (only attenuation_climatique_solutions) + "Natura 2000" (only biodiversite_solutions) = 2
-    assert result["number_of_any_solution_no_hrfp"] == 2
-
-
 def test_keyword_list_empty_when_no_keywords():
     """Test that keyword lists are empty when no keywords detected."""
     text = "le chat mange une pizza au fromage"

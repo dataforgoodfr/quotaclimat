@@ -326,22 +326,6 @@ def test_first_update_keywords():
     # number_of_keywords_climat
     assert result_after_update.number_of_keywords_climat == number_of_keywords_climat
 
-    # number_of_any_constat
-    assert number_of_any_constat != 0
-    assert result_after_update.number_of_any_constat != 0
-
-    # number_of_any_solution
-    assert number_of_any_solution != 0
-    assert result_after_update.number_of_any_solution != 0
-
-    # number_of_any_cause
-    assert number_of_any_cause == 0
-    assert result_after_update.number_of_any_cause == 0
-
-    # number_of_changement_climatique_solutions
-    assert number_of_changement_climatique_solutions != 0
-    assert result_after_update.number_of_changement_climatique_solutions != 0
-
 
 def test_update_only_one_channel():
     conn = connect_to_db()

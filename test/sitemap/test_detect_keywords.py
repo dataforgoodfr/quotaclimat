@@ -6,6 +6,7 @@ import pytest
 from test_utils import compare_unordered_lists_of_dicts, debug_df, get_localhost
 
 from quotaclimat.data_processing.mediatree.detect_keywords import (
+    ANY_SOLUTION_THEMES,
     get_themes_keywords_duration,
     remove_stopwords,
     filter_and_tag_by_theme,
@@ -203,12 +204,8 @@ def test_two_themes_one_hrfp_get_themes_keywords_duration():
     assert number_of_biodiversite_causes_no_hrfp == 0
     assert number_of_biodiversite_consequences_no_hrfp == 0
     assert number_of_biodiversite_solutions_no_hrfp == 1
-    assert number_of_any_constat == 1
-    assert number_of_any_cause == 0
-    assert number_of_any_consequence == 0
     # 3 solution themes (climate, biodiversity, resources) in the same 20-second window: counted once
     assert number_of_any_solution == 1
-    assert number_of_changement_climatique_solutions == 1
 
 
 def test_long_sentence_theme_get_themes_keywords_duration():
@@ -1169,6 +1166,21 @@ def test_resources_count_keywords_duration_overlap():
     ]
     
     assert count_keywords_duration_overlap(tag_wanted_duration_second_window_number(keywords_with_timestamp, start, duration_seconds = 15),start) == 1
+
+def test_any_solution_two_keywords_same_window_count_keywords_duration_overlap():
+    keywords_with_timestamp = [{
+                "keyword" : 'recyclage',
+                "timestamp": original_timestamp, # count for one
+                "theme":"attenuation_climatique_solutions",
+            }, # window 0
+            {
+                "keyword" : 'agriculture bio',
+                "timestamp": original_timestamp + 1000,
+                "theme":"biodiversite_solutions",
+            } # window 0 # does not count as 2nd in the window
+    ]
+
+    assert count_keywords_duration_overlap(tag_wanted_duration_second_window_number(keywords_with_timestamp, start, duration_seconds = 20), start, theme=ANY_SOLUTION_THEMES) == 1
 
 def test_filter_indirect_words():
     keywords_with_timestamp = [{

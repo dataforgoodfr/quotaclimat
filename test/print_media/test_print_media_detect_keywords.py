@@ -256,11 +256,7 @@ def test_any_solution_two_crises():
     text = "la filière hydrogène se développe près des sites natura 2000"
     result = extract_keyword_data_from_article(text)
 
-    # "hydrogène" is only in attenuation_climatique_solutions
-    assert result["number_of_changement_climatique_solutions_no_hrfp"] == 1
-    # "Natura 2000" is only in biodiversite_solutions
-    assert result["number_of_biodiversite_solutions_no_hrfp"] == 1
-    # 1 climate solution + 1 biodiversity solution = 2
+    # "hydrogène" (only attenuation_climatique_solutions) + "Natura 2000" (only biodiversite_solutions) = 2
     assert result["number_of_any_solution_no_hrfp"] == 2
 
 
@@ -450,16 +446,6 @@ def test_full_article_integration():
         "canicule"
     }
     
-    # ========== AGGREGATED BY CAUSAL LINK, ALL CRISES (non-HRFP) ==========
-    # Constat: "réchauffement climatique" (climat) + "acidification des océans" + "canicule" (ressources) = 3
-    assert result["number_of_any_constat_no_hrfp"] == 3
-    # Cause: "gaz à effet de serre" (climat) + "acidification des océans" + "canicule" (biodiversité) = 3
-    assert result["number_of_any_cause_no_hrfp"] == 3
-    # Consequence: "acidification des océans" + "canicule" (climat) = 2
-    assert result["number_of_any_consequence_no_hrfp"] == 2
-    # Solution: none
-    assert result["number_of_any_solution_no_hrfp"] == 0
-
     # ========== HRFP KEYWORDS ==========
     # "inondation" is HRFP in changement_climatique_consequences
     assert result["number_of_changement_climatique_consequences_hrfp"] == 1

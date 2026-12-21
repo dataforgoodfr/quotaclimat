@@ -168,6 +168,12 @@ class Factiva_Article(FactivaBase):
     number_of_crises_hrfp = Column(Integer, nullable=True)
     crises_keywords_hrfp = Column(JSON, nullable=True)  # All unique keywords from all crises (HRFP)
 
+    # Aggregated counts by causal link for ALL crises combined - non HRFP (unique keywords across all crises)
+    number_of_any_constat_no_hrfp = Column(Integer, nullable=True)
+    number_of_any_cause_no_hrfp = Column(Integer, nullable=True)
+    number_of_any_consequence_no_hrfp = Column(Integer, nullable=True)
+    number_of_any_solution_no_hrfp = Column(Integer, nullable=True)
+
     # Keyword lists by causal link - non HRFP - JSON arrays with ALL occurrences (including duplicates)
     changement_climatique_constat_keywords = Column(JSON, nullable=True)
     changement_climatique_causes_keywords = Column(JSON, nullable=True)
@@ -391,6 +397,12 @@ class LeMonde_FTP_Article(FactivaBase):
     # Aggregated counts for ALL crises combined - HRFP (unique keywords across all crises)
     number_of_crises_hrfp = Column(Integer, nullable=True)
     crises_keywords_hrfp = Column(JSON, nullable=True)  # All unique keywords from all crises (HRFP)
+
+    # Aggregated counts by causal link for ALL crises combined - non HRFP (unique keywords across all crises)
+    number_of_any_constat_no_hrfp = Column(Integer, nullable=True)
+    number_of_any_cause_no_hrfp = Column(Integer, nullable=True)
+    number_of_any_consequence_no_hrfp = Column(Integer, nullable=True)
+    number_of_any_solution_no_hrfp = Column(Integer, nullable=True)
 
     # Keyword lists by causal link - non HRFP - JSON arrays with ALL occurrences (including duplicates)
     changement_climatique_constat_keywords = Column(JSON, nullable=True)

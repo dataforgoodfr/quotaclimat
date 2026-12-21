@@ -278,6 +278,11 @@ def extract_keyword_data_from_article(article_text: str) -> Dict:
         "crises_keywords": [],
         "number_of_crises_hrfp": 0,
         "crises_keywords_hrfp": [],
+        # Aggregated counts by causal link for ALL crises combined - non-HRFP
+        "number_of_any_constat_no_hrfp": 0,
+        "number_of_any_cause_no_hrfp": 0,
+        "number_of_any_consequence_no_hrfp": 0,
+        "number_of_any_solution_no_hrfp": 0,
         # Non-HRFP keyword lists (all occurrences including duplicates)
         "changement_climatique_constat_keywords": [],
         "changement_climatique_causes_keywords": [],
@@ -583,6 +588,33 @@ def extract_keyword_data_from_article(article_text: str) -> Dict:
     
     result["number_of_crises_hrfp"] = len(set(all_crises_keywords_hrfp_list))
     result["crises_keywords_hrfp"] = all_crises_keywords_hrfp_list
+
+    # Calculate aggregated counts by causal link for ALL crises combined (non-HRFP)
+    # Constat = climat constat + biodiversité concepts généraux + ressources constat
+    any_constat_keywords_no_hrfp = []
+    any_constat_keywords_no_hrfp.extend(result["changement_climatique_constat_keywords"])
+    any_constat_keywords_no_hrfp.extend(result["biodiversite_concepts_generaux_keywords"])
+    any_constat_keywords_no_hrfp.extend(result["ressources_constat_keywords"])
+    result["number_of_any_constat_no_hrfp"] = len(set(any_constat_keywords_no_hrfp))
+
+    # Cause = climat causes + biodiversité causes
+    any_cause_keywords_no_hrfp = []
+    any_cause_keywords_no_hrfp.extend(result["changement_climatique_causes_keywords"])
+    any_cause_keywords_no_hrfp.extend(result["biodiversite_causes_keywords"])
+    result["number_of_any_cause_no_hrfp"] = len(set(any_cause_keywords_no_hrfp))
+
+    # Consequence = climat consequences + biodiversité consequences
+    any_consequence_keywords_no_hrfp = []
+    any_consequence_keywords_no_hrfp.extend(result["changement_climatique_consequences_keywords"])
+    any_consequence_keywords_no_hrfp.extend(result["biodiversite_consequences_keywords"])
+    result["number_of_any_consequence_no_hrfp"] = len(set(any_consequence_keywords_no_hrfp))
+
+    # Solution = climat solutions (attenuation + adaptation) + biodiversité solutions + ressources solutions
+    any_solution_keywords_no_hrfp = []
+    any_solution_keywords_no_hrfp.extend(result["changement_climatique_solutions_keywords"])
+    any_solution_keywords_no_hrfp.extend(result["biodiversite_solutions_keywords"])
+    any_solution_keywords_no_hrfp.extend(result["ressources_solutions_keywords"])
+    result["number_of_any_solution_no_hrfp"] = len(set(any_solution_keywords_no_hrfp))
     
     # Build all_keywords with count_keyword for each unique keyword
     # Count occurrences of each (keyword, theme, category, is_hrfp) combination

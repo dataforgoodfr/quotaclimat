@@ -437,6 +437,16 @@ def test_full_article_integration():
         "canicule"
     }
     
+    # ========== AGGREGATED BY CAUSAL LINK, ALL CRISES (non-HRFP) ==========
+    # Constat: "réchauffement climatique" (climat) + "acidification des océans" + "canicule" (ressources) = 3
+    assert result["number_of_any_constat_no_hrfp"] == 3
+    # Cause: "gaz à effet de serre" (climat) + "acidification des océans" + "canicule" (biodiversité) = 3
+    assert result["number_of_any_cause_no_hrfp"] == 3
+    # Consequence: "acidification des océans" + "canicule" (climat) = 2
+    assert result["number_of_any_consequence_no_hrfp"] == 2
+    # Solution: none
+    assert result["number_of_any_solution_no_hrfp"] == 0
+
     # ========== HRFP KEYWORDS ==========
     # "inondation" is HRFP in changement_climatique_consequences
     assert result["number_of_changement_climatique_consequences_hrfp"] == 1

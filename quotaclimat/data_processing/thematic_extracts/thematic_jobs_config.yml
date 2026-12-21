@@ -234,3 +234,27 @@ chaleur:
         - chaleurs extrêmes
         - forte chaleur
         - fortes chaleurs
+
+## Précarité énergétique : étés 2023 à 2026, du 1er juin au 31 août inclus (fin exclue ci-dessous).
+## Noyau : termes du dictionnaire OME, avec leurs variantes de genre et de nombre.
+precarite_energetique:
+  periodes:
+    france:
+      - id: ete_2024
+        start: 2024-06-01
+        end: 2024-09-01
+      - id: ete_2025
+        start: 2025-06-01
+        end: 2025-09-01
+      - id: ete_2026
+        start: 2026-06-01
+        end: 2026-09-01
+  keywords:
+    french:
+      core_terms:
+        - précarité énergétique
+        - précarités énergétiques
+        - bouilloire thermique
+        - bouilloires thermiques
+        - passoire thermique
+        - passoires thermiques

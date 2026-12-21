@@ -235,8 +235,9 @@ chaleur:
         - forte chaleur
         - fortes chaleurs
 
-## Précarité énergétique : étés 2023 à 2026, du 1er juin au 31 août inclus (fin exclue ci-dessous).
-## Noyau : termes du dictionnaire OME, avec leurs variantes de genre et de nombre.
+## Précarité énergétique : étés 2024 à 2026, du 1er juin au 31 août inclus (fin exclue ci-dessous).
+## Noyau : précarité énergétique, bouilloire et passoire thermiques, climatisation, climatiseur, ventilation, ventilateur,
+## avec leurs variantes de genre et de nombre (ventilation n'est pas dans le dictionnaire OME).
 precarite_energetique:
   periodes:
     france:
@@ -258,3 +259,10 @@ precarite_energetique:
         - bouilloires thermiques
         - passoire thermique
         - passoires thermiques
+        - climatisation
+        - climatisations
+        - climatiseur
+        - climatiseurs
+        - ventilation
+        - ventilateur
+        - ventilateurs

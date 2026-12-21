@@ -122,7 +122,7 @@ class _Logs:
                 continue
             self.seen.add((ts, line))
             self.start_ns = max(self.start_ns, ts)
-            line = line.rstrip("\n")
+            line = _message(line).rstrip("\n")
             self.tail.append(line[:TAIL_LINE_CHARS])
             if line.startswith(RESULT_MARKER):
                 try:
@@ -131,6 +131,17 @@ class _Logs:
                     print(f"Ignored an invalid {RESULT_MARKER} line", file=sys.stderr, flush=True)
             elif self.stdout_logs:
                 print(line, flush=True)
+
+
+def _message(line: str) -> str:
+    """Cockpit stores each line of a job as a JSON object: keep its `message`."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return line
+    if isinstance(entry, dict) and isinstance(entry.get("message"), str):
+        return entry["message"]
+    return line
 
 
 def main(

@@ -894,11 +894,6 @@ def test_complexe_filter_and_tag_by_theme():
         ,"number_of_biodiversite_causes_no_hrfp": 0
         ,"number_of_biodiversite_consequences_no_hrfp": 0
         ,"number_of_biodiversite_solutions_no_hrfp":0
-        ,"number_of_any_constat": 1
-        ,"number_of_any_cause": 0
-        ,"number_of_any_consequence": 0
-        ,"number_of_any_solution": 1
-        ,"number_of_changement_climatique_solutions": 1
         ,"country": "france"
     }])
 

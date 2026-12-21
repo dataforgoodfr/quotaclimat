@@ -208,7 +208,7 @@ class Keywords(Base):
     number_of_biodiversite_solutions_no_hrfp = Column(
         Integer
     )  # ALTER TABLE keywords ADD number_of_biodiversite_solutions_directes integer;
-    # Columns added in 2026-12 (alembic f3a7c1e9b2d4)
+    # Columns added in 2026-12 (alembic 3b9296a76538)
     # link of the causal chain, any crisis (climate, biodiversity, resources) - see detect_keywords.ANY_*_THEMES
     number_of_any_constat = Column(Integer)
     number_of_any_cause = Column(Integer)

@@ -31,7 +31,7 @@ schema:
     cpu:
       type: integer
       description: CPU in mvCPU (1000 = 1 vCPU, at most 6000).
-      default: 4000
+      default: 6000
     entrypoint:
       type: array
       description: Startup command of the container. Empty keeps the image's.
@@ -55,8 +55,8 @@ schema:
       default: 4096
     memory:
       type: integer
-      description: Memory in MiB (at most 16384).
-      default: 16384
+      description: Memory in MiB, paired with cpu (6000/12228 at most, 4000/8192...).
+      default: 12228
     project_id:
       type: string
       description: Scaleway project of the job. Empty takes the one of the job

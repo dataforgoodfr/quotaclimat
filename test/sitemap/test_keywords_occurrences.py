@@ -131,6 +131,20 @@ def test_occurrences_saved_for_every_segment_and_replaced(occurrences_db):
     assert session.query(Keywords_Occurrences).count() == len(occurrences) - (occurrences["segment_id"] == first_segment).sum() + 1
 
 
+def test_sudradio_of_old_s3_files_is_sud_radio():
+    # S3 files of summer 2026 name Sud Radio "sudradio": the occurrences take the name of keywords and of the grid
+    df = pandas.read_parquet("test/s3/one-day-one-channel.parquet")
+    df["channel_name"] = "sudradio"
+    df["channel_title"] = "Sud Radio"
+    occurrences = get_occurrences_df(modin_pd.DataFrame(df), stop_words=[], df_programs=get_programs(), country=FRANCE)
+    assert occurrences is not None and len(occurrences) > 0
+    assert set(occurrences["channel_name"]) == {"sud-radio"}
+    # same segment id as the rows of keywords, named "sud-radio"
+    renamed = df.assign(channel_name="sud-radio")
+    expected = get_occurrences_df(modin_pd.DataFrame(renamed), stop_words=[], df_programs=get_programs(), country=FRANCE)
+    assert set(occurrences["segment_id"]) == set(expected["segment_id"])
+
+
 def test_update_occurrences_stop_word_flag(occurrences_db):
     conn, session = occurrences_db
     # its own occurrences: the test also runs alone (CI job stop_word, -k stop_word)

@@ -84,6 +84,9 @@ def get_occurrences_df(df, stop_words: List[str], df_programs=None, country: Cou
         return None
 
     segments = df[["plaintext", "srt", "start", "channel_name", "channel_title"]].copy()
+    # the files of S3 written before api_to_s3 normalised it (summer 2026) name Sud Radio "sudradio": the name of
+    # keywords and of the program grid is "sud-radio", else the segment ids differ and no program day is found by dbt
+    segments["channel_name"] = segments["channel_name"].apply(lambda name: "sud-radio" if name == "sudradio" else name)
     segments["occurrences"] = segments[["plaintext", "srt", "start"]].apply(
         lambda row: get_keyword_occurrences(*row, stop_words=stop_words, country=country),
         axis=1,

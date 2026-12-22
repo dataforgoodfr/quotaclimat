@@ -211,6 +211,12 @@ chaleur:
       - id: 202407_canicule
         start: 2024-07-22
         end: 2024-08-19
+      - id: 202506_episode_1
+        start: 2025-06-16
+        end: 2025-07-14
+      - id: 202508_episode_2
+        start: 2025-08-04
+        end: 2025-08-25
       - id: 202605_episode_1
         start: 2026-05-11
         end: 2026-06-08
@@ -237,38 +243,3 @@ chaleur:
         - chaleurs extrêmes
         - forte chaleur
         - fortes chaleurs
-
-## Précarité énergétique : étés 2024 à 2026, du 1er juin au 31 août inclus (fin exclue ci-dessous).
-## Noyau : précarité énergétique, bouilloire et passoire thermiques, climatisation, climatiseur, ventilation, ventilateur,
-## avec leurs variantes de genre et de nombre (ventilation n'est pas dans le dictionnaire OME).
-precarite_energetique:
-  periodes:
-    france:
-      - id: ete_2024
-        start: 2024-06-01
-        end: 2024-09-01
-      - id: ete_2025
-        start: 2025-06-01
-        end: 2025-09-01
-      - id: ete_2026
-        start: 2026-06-01
-        end: 2026-09-01
-  keywords:
-    french:
-      core_terms:
-        - précarité énergétique
-        - précarités énergétiques
-        - bouilloire thermique
-        - bouilloires thermiques
-        - passoire thermique
-        - passoires thermiques
-        - climatisation
-        - climatisations
-        - climatiseur
-        - climatiseurs
-        - ventilation
-        - ventilateur
-        - ventilateurs
-        - isolation thermique
-        - rénovation thermique
-        - rénovations thermiques

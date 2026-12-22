@@ -130,16 +130,18 @@ Jobs are stopped after `TIMEOUT` (`windmill_timeout_secs`, 6 h, `ansible/roles/w
 
 ## Heavy steps on Scaleway Serverless Jobs
 
-`f/shared/docker_run` runs the containers on the orchestrator, which has 6 cores and 32 GB for Windmill, Kestra and GlitchTip together. **Being tested, used by no flow yet:** `f/shared/scaleway_run` runs the same image on a machine of its own, for a step that needs more, on [Scaleway Serverless Jobs](https://www.scaleway.com/en/docs/serverless-jobs/): billed per second of run, up to 6 vCPU and 16 GB per run ([limits](https://www.scaleway.com/en/docs/serverless-jobs/reference-content/jobs-limitations/)).
+`f/shared/docker_run` runs the containers on the orchestrator, which has 6 cores and 32 GB for Windmill, Kestra and GlitchTip together. **Being tested, used by no flow yet:** `f/shared/scaleway_run` runs the same image on a machine of its own, for a step that needs more, on [Scaleway Serverless Jobs](https://www.scaleway.com/en/docs/serverless-jobs/): billed per second of run, up to 6 vCPU and 12 GB per run.
 
 It takes the arguments of `docker_run` (`image`, `entrypoint`, `command`, `env`, `stdout_logs`), except `secret_env` in this first version, plus the size:
 
 | Argument | Default | Use |
 |---|---|---|
-| `cpu` | `4000` | mvCPU (1000 = 1 vCPU, at most 6000) |
-| `memory` | `16384` | MiB (at most 16384) |
+| `cpu` | `6000` | mvCPU (1000 = 1 vCPU) |
+| `memory` | `12228` | MiB |
 | `local_storage` | `4096` | disk of the container, MiB |
 | `timeout_secs` | `21600` | Scaleway stops the run after it |
+
+`cpu` and `memory` must be one of the sizes Scaleway offers (`GET https://api.scaleway.com/serverless-jobs/v1alpha1/regions/fr-par/jobs-resources`): 6000/12228 at most, then 4000/8192, 3000/6144, 2240/4096, 1120/2048... A run of another size, such as 4000/16384, stays `initialized` and never starts.
 
 No `registry` argument: Scaleway pulls the image itself, from a registry of the organization (`namespace-barometre`). No `shm_size` either.
 
@@ -156,7 +158,7 @@ Nothing is created in Scaleway by hand or kept between runs: the code stays in t
 
 **Logs.** Cockpit receives the logs a few seconds late: the step prints them with that delay and reads them three more times (30 s) after the end of the run for the last lines. They also stay in Cockpit (Grafana, "Serverless Jobs logs") for 7 days. If Cockpit cannot be read, the step goes on without logs and says so once; its success only depends on the state of the run.
 
-**Setup.** Nothing beyond the deployment of the flows: the key of `f/secrets/SCW_SECRET` needs the management of Serverless Jobs (`ServerlessJobsFullAccess`) and the reading of Cockpit logs on the jobs project; without them the step fails with a 403. Then run `f/quotaclimat_dev/scaleway_job` by hand. For now it is a first test: it passes only a fake secret, `FAKE_SECRET` (fixed value in the flow), in `env`; the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
+**Setup.** Nothing beyond the deployment of the flows: the key of `f/secrets/SCW_SECRET` needs, on the jobs project, `ServerlessJobsFullAccess` (without it the step fails with a 403) and `ObservabilityReadOnly` to read the Cockpit logs (without it the step runs without logs). Then run `f/quotaclimat_dev/scaleway_job` by hand. For now it is a first test: it passes only a fake secret, `FAKE_SECRET` (fixed value in the flow), in `env`; the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
 
 **Limits.** A step waits for the start of its machine and the pull of its image (not measured yet). The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
 

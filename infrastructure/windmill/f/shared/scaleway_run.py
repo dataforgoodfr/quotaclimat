@@ -149,8 +149,8 @@ def main(
     entrypoint: list[str] | None = None,
     command: list[str] | None = None,
     env: dict | None = None,
-    cpu: int = 4000,
-    memory: int = 16384,
+    cpu: int = 6000,
+    memory: int = 12228,
     local_storage: int = 4096,
     timeout_secs: int = 21600,
     stdout_logs: bool = True,
@@ -161,7 +161,7 @@ def main(
     entrypoint: startup command (docker_run's entrypoint); empty keeps the image's.
     command: arguments given to it (docker_run's command); empty keeps the image's.
     env: environment variables of the container.
-    cpu: mvCPU (1000 = 1 vCPU, Scaleway's maximum 6000). memory: MiB (maximum 16384).
+    cpu, memory: mvCPU (1000 = 1 vCPU) and MiB, one of the sizes Scaleway offers (6000/12228 at most, 4000/8192...).
     local_storage: disk of the container in MiB. timeout_secs: Scaleway stops the run after it.
     stdout_logs: false prints nothing of the logs (the last lines still show on failure).
     project_id: Scaleway project of the job; empty takes the one of the job definition `job-mediatree`.

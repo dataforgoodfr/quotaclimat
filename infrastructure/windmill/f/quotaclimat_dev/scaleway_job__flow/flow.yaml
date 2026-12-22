@@ -42,10 +42,10 @@ value:
               FAKE_SECRET: fake-secret-scaleway-run-test
           cpu:
             type: javascript
-            expr: (flow_input.cpu ?? 4000)
+            expr: (flow_input.cpu ?? 6000)
           memory:
             type: javascript
-            expr: (flow_input.memory ?? 16384)
+            expr: (flow_input.memory ?? 12228)
           timeout_secs:
             type: static
             value: 900
@@ -74,7 +74,7 @@ schema:
     cpu:
       type: integer
       description: CPU in mvCPU (1000 = 1 vCPU).
-      default: 4000
+      default: 6000
     image:
       type: string
       description: Image to run.
@@ -82,5 +82,5 @@ schema:
     memory:
       type: integer
       description: Memory in MiB.
-      default: 16384
+      default: 12228
   required: []

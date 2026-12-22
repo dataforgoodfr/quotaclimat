@@ -139,6 +139,7 @@ It takes the arguments of `docker_run` (`image`, `entrypoint`, `command`, `env`,
 | `memory` | `12228` | MiB |
 | `local_storage` | `4096` | disk of the container, MiB |
 | `timeout_secs` | `21600` | Scaleway stops the run after it |
+| `start_timeout_secs` | `1800` | the step fails, stopping the run, when Scaleway has not started it after it |
 
 `cpu` and `memory` must be one of the sizes Scaleway offers (`GET https://api.scaleway.com/serverless-jobs/v1alpha1/regions/fr-par/jobs-resources`): 6000/12228 at most, then 4000/8192, 3000/6144, 2240/4096, 1120/2048... A run of another size, such as 4000/16384, stays `initialized` and never starts.
 
@@ -159,7 +160,7 @@ Nothing is created in Scaleway by hand or kept between runs: the code stays in t
 
 **Setup.** Nothing beyond the deployment of the flows: the key of `f/secrets/SCW_SECRET` needs, on the jobs project, `ServerlessJobsFullAccess` (without it the step fails with a 403) and `ObservabilityReadOnly` to read the Cockpit logs (without it the step runs without logs). Then run `f/quotaclimat_dev/scaleway_job` by hand. For now it is a first test: it passes only a fake secret, `FAKE_SECRET` (fixed value in the flow), in `env`; the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
 
-**Limits.** A step waits for the start of its machine and the pull of its image (not measured yet). The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
+**Limits.** A step waits for the start of its machine and the pull of its image, usually under a minute. During an incident of Scaleway, runs can stay `validated` or `initialized` for hours: `start_timeout_secs` (30 min) then fails the step instead of holding a worker until Windmill's own limit (6 h), which kills it without deleting its definition. The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
 
 ## dbt: one run at a time
 

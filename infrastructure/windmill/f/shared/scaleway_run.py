@@ -34,6 +34,8 @@ JOBS_API = f"https://api.scaleway.com/serverless-jobs/v1alpha2/regions/{REGION}"
 COCKPIT_API = f"https://api.scaleway.com/cockpit/v1/regions/{REGION}"
 NAME_PREFIX = "windmill-"
 TERMINAL = {"succeeded", "failed", "interrupted"}
+# States of a run Scaleway has not started yet
+WAITING = {"queued", "validated", "initialized"}
 # Fields of a run safe to print: never the whole run or definition, they hold the environment variables
 RUN_FIELDS = ("state", "reason", "exit_code", "error_message", "run_duration")
 RESULT_MARKER = "::windmill-result::"
@@ -155,6 +157,7 @@ def main(
     timeout_secs: int = 21600,
     stdout_logs: bool = True,
     project_id: str = "",
+    start_timeout_secs: int = 1800,
 ):
     """
     image: image to run (a Scaleway registry of the organization, e.g. rg.fr-par.scw.cloud/namespace-barometre/...).
@@ -165,6 +168,7 @@ def main(
     local_storage: disk of the container in MiB. timeout_secs: Scaleway stops the run after it.
     stdout_logs: false prints nothing of the logs (the last lines still show on failure).
     project_id: Scaleway project of the job; empty takes the one of the job definition `job-mediatree`.
+    start_timeout_secs: fail (stopping the run) if Scaleway has not started it after this many seconds.
     """
     token = wmill.get_variable("f/secrets/SCW_SECRET")
     project_id = project_id or _project_of(token, "job-mediatree")
@@ -215,6 +219,7 @@ def main(
         run_id = _http("POST", f"{JOBS_API}/job-definitions/{definition_id}/start", token, {})["job_runs"][0]["id"]
         print(f"Started {image} on Scaleway ({cpu / 1000:g} vCPU, {memory} MiB), run {run_id}", flush=True)
         logs = _Logs(token, project_id, run_id, stdout_logs)
+        started_at = time.monotonic()
         while True:
             run = _http("GET", f"{JOBS_API}/job-runs/{run_id}", token)
             if run.get("state") != state:
@@ -223,6 +228,10 @@ def main(
             logs.poll()
             if state in TERMINAL:
                 break
+            if state in WAITING and time.monotonic() - started_at > start_timeout_secs:
+                raise RuntimeError(
+                    f"Scaleway did not start the run {run_id} within {start_timeout_secs} s (state {state}): stopped"
+                )
             time.sleep(POLL_SECS)
         # Cockpit receives the last lines a few seconds after the end of the run
         for _ in range(3):

@@ -257,7 +257,7 @@ on a head unknown to main). The key `f/secrets/SCW_ACCESS` must be allowed to re
 
 The approval guards against mistakes, it is not a security barrier: a Dev can read the database password (see [Who can read the secrets](#who-can-read-the-secrets)) and run any command with `f/shared/docker_run`. A run started by Claude is recorded under the name of the person whose account the MCP uses, hence the "Launched by Claude" asked in `context`. A `SELECT` is loaded in the worker's memory (2 GB): put a `LIMIT` on a big table.
 
-**Setup.** The bucket is created by OpenTofu before the first run (`make env=prod target=barometre tg-plan`, then `tg-apply`, `live/barometre/template/s3.tf`). No new secret: the flow uses `f/secrets/SCW_ACCESS`/`SCW_SECRET`, which already write to the buckets of this project.
+**Setup.** The bucket is created by hand in the Scaleway console, not by OpenTofu, before the first run: `quotaclimat-sql-requests`, region Paris (`fr-par`), private, in the project `barometre`, next to `mediatree-videos-prod`, where the key of the flow already writes. No new secret: the flow uses `f/secrets/SCW_ACCESS`/`SCW_SECRET`.
 
 ## Running a flow by hand
 

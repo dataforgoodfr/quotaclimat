@@ -479,6 +479,7 @@ Resources marked *per country* are `for_each` over the `countries` input (addres
 | Instance IP | `scaleway_instance_ip.gpu` | Flexible IP for the GPU instance |
 | Instance server | `scaleway_instance_server.gpu` | GPU instance (Whisper transcription / ML workloads) |
 | Object bucket | `scaleway_object_bucket.mediatree_videos` | Stores Mediatree video files |
+| Object bucket | `scaleway_object_bucket.sql_requests[0]` | Prod only, `quotaclimat-sql-requests`: traces of the SQL queries run by hand (Windmill flow `f/database/run_sql`, see `docs/windmill_flows.md`) |
 | IAM Application | `scaleway_iam_application.mediatree_videos_application` | App identity scoped to the `mediatree-videos` bucket (project-wide in practice) |
 | IAM Policy | `scaleway_iam_policy.mediatree_videos_policy` | Object storage read/write for `mediatree_videos_application` |
 | IAM API key | `scaleway_iam_api_key.mediatree_videos_api_key` | Credentials for `mediatree_videos_application` |

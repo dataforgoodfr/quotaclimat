@@ -1,0 +1,86 @@
+summary: database/run_sql
+description: |-
+  Runs a SQL query on the barometre database, with the pipeline's user (every right,
+  DROP included), once a person has approved it on the run page (Admins and Devs).
+  The query, its context, who asked, who approved and the result or the error are
+  kept in a text file of the bucket quotaclimat-sql-requests. Several statements
+  separated by ; run in one transaction: all or nothing.
+  A SELECT is loaded in memory: put a LIMIT on a big table.
+  See docs/windmill_flows.md, "SQL queries by hand". No Kestra copy.
+value:
+  modules:
+    - id: request_approval
+      summary: show the query and wait for the approval
+      value:
+        type: rawscript
+        content: '!inline request_approval.py'
+        input_transforms:
+          context:
+            type: javascript
+            expr: flow_input.context
+          environment:
+            type: javascript
+            expr: (flow_input.environment ?? "prod")
+          sql:
+            type: javascript
+            expr: flow_input.sql
+        lock: '!inline request_approval.lock'
+        language: python3
+      suspend:
+        required_events: 1
+        timeout: 86400
+    - id: run_sql
+      summary: run the query and write its trace to S3
+      value:
+        type: rawscript
+        content: '!inline run_sql.py'
+        input_transforms:
+          approvers:
+            type: javascript
+            expr: approvers
+          context:
+            type: javascript
+            expr: flow_input.context
+          environment:
+            type: javascript
+            expr: (flow_input.environment ?? "prod")
+          requested_at:
+            type: javascript
+            expr: results.request_approval.requested_at
+          sql:
+            type: javascript
+            expr: flow_input.sql
+        lock: '!inline run_sql.lock'
+        language: python3
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  prompt_for_ai: >-
+    In context, start with "Launched by Claude", then say why the query is run and
+    link the conversation or the pull request it comes from: the run is recorded
+    under the name of the person whose account you use. Never put a secret or
+    personal data in sql or context. After launching, give the person the link of
+    the run: they read the query and approve it there, you never approve it.
+  order:
+    - sql
+    - context
+    - environment
+  properties:
+    sql:
+      type: string
+      description: One or several statements separated by ; (one transaction, all or nothing).
+      format: sql
+    context:
+      type: string
+      description: Why the query is run, with a link (PR, conversation). Kept with the result.
+    environment:
+      type: string
+      description: Database the query runs on.
+      default: prod
+      enum:
+        - prod
+        - dev
+  required:
+    - sql
+    - context
+    - environment

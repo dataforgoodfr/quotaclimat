@@ -1,0 +1,9 @@
+summary: "SQL queries run by hand on the barometre database, after a human approval."
+display_name: database
+owners:
+  - g/Admins
+  - g/Devs
+extra_perms:
+  g/Admins: true
+  g/Devs: true
+  g/Operators: false

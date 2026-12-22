@@ -1,4 +1,4 @@
-summary: database/run_sql
+summary: shared/run_sql
 description: |-
   Runs a SQL query on the barometre database, with the pipeline's user (every right,
   DROP included), once a person has approved it on the run page (Admins and Devs).

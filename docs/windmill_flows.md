@@ -13,12 +13,11 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)) |
 | `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
-| `f/database` | — | `run_sql` (Windmill only, see [below](#sql-queries-by-hand)) |
 | `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test`, `scaleway_job` (Windmill only, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
 | `f/thematic_extracts` | — | `thematic_articles` (press, `print_media_db`) and `thematic_s3` (audiovisual, S3 transcripts with the ads removed, `barometre`): light thematic tables of the schema `thematic_extracts`, configured by `thematic_jobs_config.yml` (Windmill only, no schedule, run by hand; entrypoints `entrypoints/thematic_articles.sh`, migrations of `alembic_factiva.ini`, and `entrypoints/thematic_s3.sh`) |
-| `f/shared` | — | `docker_run` (runs a container), `scaleway_run` (runs a container on Scaleway Serverless Jobs, see [below](#heavy-steps-on-scaleway-serverless-jobs)) and `mattermost_alert` (failure alert) |
+| `f/shared` | — | `docker_run` (runs a container), `scaleway_run` (runs a container on Scaleway Serverless Jobs, see [below](#heavy-steps-on-scaleway-serverless-jobs)), `mattermost_alert` (failure alert) and the flow `run_sql` (Windmill only, see [below](#sql-queries-by-hand)) |
 | `f/secrets` | — | one secret variable per Kestra secret (not in the repository, see [Secrets](#secrets)) |
 
 Flow names are the Kestra ids with `_` instead of `-` (`rrs/rrs-pollution` → `f/rrs/rrs_pollution`). In the repository, a flow is a folder `f/<folder>/<name>__flow/` holding `flow.yaml` and, for inline Python steps, the `.py` file and its `.lock`. A shared script is `f/shared/<name>.py` with `<name>.script.yaml` (arguments, description) and `<name>.script.lock` (pinned dependencies).
@@ -56,7 +55,7 @@ They need `WINDMILL_TOKEN` (a token of a **superadmin**, since SMTP and the assi
 `wmill sync push` makes the workspace match the repository, **deletions included**, but only in the folders listed in `infrastructure/windmill/wmill.yaml` (`includes`). Flows, scripts and schedules are synced; variables and resources are left out. So:
 
 - never create or edit a flow or a schedule **in the Windmill UI** in these folders: the next deploy (any merge on `main` touching `infrastructure/windmill/`) overwrites or deletes it. Flows are created and changed in the repository (`infrastructure/windmill/f/...`), then deployed. The copy on the server (`/opt/services/windmill/workspace/`) is recreated at each deploy: do not edit it either. Outside these folders (e.g. a personal script under `u/<user>/`), the UI can be used freely;
-- the access to each folder is set by group in its `folder.meta.yaml` and pushed with the flows (`skipFolders: false`): `g/Admins` is in `owners` (admin) and also in `extra_perms` with `true` (Windmill rejects an owner without write permission), `g/Devs` has write (`extra_perms: true`) and `g/Operators` is viewer (`extra_perms: false`). In `f/database`, `g/Devs` is also in `owners`: approving a run needs it. The three groups must exist in the workspace before the deploy (names are case-sensitive); a permission changed by hand in the UI is overwritten at the next deploy;
+- the access to each folder is set by group in its `folder.meta.yaml` and pushed with the flows (`skipFolders: false`): `g/Admins` is in `owners` (admin) and also in `extra_perms` with `true` (Windmill rejects an owner without write permission), `g/Devs` has write (`extra_perms: true`) and `g/Operators` is viewer (`extra_perms: false`). In `f/shared`, `g/Devs` is also in `owners`: approving a run of `run_sql` needs it. The three groups must exist in the workspace before the deploy (names are case-sensitive); a permission changed by hand in the UI is overwritten at the next deploy;
 - a second deploy with nothing changed reports `remote (...) <- local: 0 changes to apply`.
 
 ## From Kestra to Windmill
@@ -244,7 +243,7 @@ on a head unknown to main). The key `f/secrets/SCW_ACCESS` must be allowed to re
 
 ## SQL queries by hand
 
-`f/database/run_sql` runs a SQL query on the `barometre` database, without a personal access to it: a one-off correction, a `DROP` after a migration... It has no Kestra copy and no schedule. A recurring correction stays in the code. It is started from the UI, or by Claude through the Windmill MCP.
+`f/shared/run_sql` runs a SQL query on the `barometre` database, without a personal access to it: a one-off correction, a `DROP` after a migration... It has no Kestra copy and no schedule. A recurring correction stays in the code. It is started from the UI, or by Claude through the Windmill MCP.
 
 | Input | Use |
 |---|---|

@@ -1,4 +1,4 @@
-"""f/database/run_sql (Windmill): trace on S3 and execution of the query.
+"""f/shared/run_sql (Windmill): trace on S3 and execution of the query.
 
 The execution tests need psycopg 3 (not in the default Poetry groups: `pip install "psycopg[binary]"`) and the test
 Postgres; without them they are skipped. The trace tests run everywhere, on a fake S3.
@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from botocore.exceptions import ClientError
 
-FLOW = Path("infrastructure/windmill/f/database/run_sql__flow")
+FLOW = Path("infrastructure/windmill/f/shared/run_sql__flow")
 REQUEST = {
     "sql": "DELETE FROM t",
     "context": "Test",

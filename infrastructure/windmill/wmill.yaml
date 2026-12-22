@@ -10,7 +10,6 @@ includes:
   - "f/quotaclimat_dev/**"
   - "f/advertising/**"
   - "f/corlab/**"
-  - "f/database/**"
   - "f/rrs/**"
   - "f/rrs_dev/**"
   - "f/shared/**"

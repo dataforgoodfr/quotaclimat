@@ -17,7 +17,7 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
 | `f/thematic_extracts` | — | `thematic_articles` (press, `print_media_db`) and `thematic_s3` (audiovisual, S3 transcripts with the ads removed, `barometre`): light thematic tables of the schema `thematic_extracts`, configured by `thematic_jobs_config.yml` (Windmill only, no schedule, run by hand; entrypoints `entrypoints/thematic_articles.sh`, migrations of `alembic_factiva.ini`, and `entrypoints/thematic_s3.sh`) |
-| `f/shared` | — | `docker_run` (runs a container), `scaleway_run` (runs a container on Scaleway Serverless Jobs, see [below](#heavy-steps-on-scaleway-serverless-jobs)) and `mattermost_alert` (failure alert) |
+| `f/shared` | — | `docker_run` (runs a container), `scaleway_run` (runs a container on Scaleway Serverless Jobs, see [below](#heavy-steps-on-scaleway-serverless-jobs)), `mattermost_alert` (failure alert) and the flow `run_sql` (Windmill only, see [below](#sql-queries-by-hand)) |
 | `f/secrets` | — | one secret variable per Kestra secret (not in the repository, see [Secrets](#secrets)) |
 
 Flow names are the Kestra ids with `_` instead of `-` (`rrs/rrs-pollution` → `f/rrs/rrs_pollution`). In the repository, a flow is a folder `f/<folder>/<name>__flow/` holding `flow.yaml` and, for inline Python steps, the `.py` file and its `.lock`. A shared script is `f/shared/<name>.py` with `<name>.script.yaml` (arguments, description) and `<name>.script.lock` (pinned dependencies).
@@ -55,7 +55,7 @@ They need `WINDMILL_TOKEN` (a token of a **superadmin**, since SMTP and the assi
 `wmill sync push` makes the workspace match the repository, **deletions included**, but only in the folders listed in `infrastructure/windmill/wmill.yaml` (`includes`). Flows, scripts and schedules are synced; variables and resources are left out. So:
 
 - never create or edit a flow or a schedule **in the Windmill UI** in these folders: the next deploy (any merge on `main` touching `infrastructure/windmill/`) overwrites or deletes it. Flows are created and changed in the repository (`infrastructure/windmill/f/...`), then deployed. The copy on the server (`/opt/services/windmill/workspace/`) is recreated at each deploy: do not edit it either. Outside these folders (e.g. a personal script under `u/<user>/`), the UI can be used freely;
-- the access to each folder is set by group in its `folder.meta.yaml` and pushed with the flows (`skipFolders: false`): `g/Admins` is in `owners` (admin) and also in `extra_perms` with `true` (Windmill rejects an owner without write permission), `g/Devs` has write (`extra_perms: true`) and `g/Operators` is viewer (`extra_perms: false`). The three groups must exist in the workspace before the deploy (names are case-sensitive); a permission changed by hand in the UI is overwritten at the next deploy;
+- the access to each folder is set by group in its `folder.meta.yaml` and pushed with the flows (`skipFolders: false`): `g/Admins` is in `owners` (admin) and also in `extra_perms` with `true` (Windmill rejects an owner without write permission), `g/Devs` has write (`extra_perms: true`) and `g/Operators` is viewer (`extra_perms: false`). In `f/shared`, `g/Devs` is also in `owners`: approving a run of `run_sql` needs it. The three groups must exist in the workspace before the deploy (names are case-sensitive); a permission changed by hand in the UI is overwritten at the next deploy;
 - a second deploy with nothing changed reports `remote (...) <- local: 0 changes to apply`.
 
 ## From Kestra to Windmill
@@ -240,6 +240,25 @@ Like every entrypoint, `entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh` ap
 (`alembic upgrade head`) before the job: a branch image applies its own migrations to the production database, so
 only run a branch whose migrations are ready for main (a later different revision on main would leave the database
 on a head unknown to main). The key `f/secrets/SCW_ACCESS` must be allowed to read the bucket `mediatree`.
+
+## SQL queries by hand
+
+`f/shared/run_sql` runs a SQL query on the `barometre` database, without a personal access to it: a one-off correction, a `DROP` after a migration... It has no Kestra copy and no schedule. A recurring correction stays in the code. It is started from the UI, or by Claude through the Windmill MCP.
+
+| Input | Use |
+|---|---|
+| `sql` | one or several statements separated by `;`, run in one transaction (all or nothing), unless the query has its own `BEGIN`/`COMMIT` |
+| `context` | why the query is run, with a link (PR, conversation) |
+| `environment` | `prod` (default) or `dev` |
+
+1. **`request_approval`** shows the query and its context, then the flow waits, 24 hours at most, for someone to approve or refuse it on the run page. The owners of the folder can (`g/Admins` and `g/Devs`), the person who started the run included: requiring someone else, or a given group, is an [Enterprise feature](https://www.windmill.dev/docs/flows/flow_approval#permissions). The step does not return the approval URLs, which anyone able to read the run could open.
+2. **`run_sql`** runs the query with the pipeline's user (`f/secrets/POSTGRES_USER`), so with every right it has, `DROP` and `TRUNCATE` included. It gives up after 1 minute waiting for a lock (a waiting `DROP` blocks every reader of the table) and after 1 hour per statement. A `BEGIN` without `COMMIT` is an error.
+
+**Trace.** Each approved query has a text file in the private bucket `quotaclimat-sql-requests`, `<environment>/<YYYY>/<MM>/<date>_<user>_<run id>.txt`: who asked, who approved, link to the run, context, query, status and result (rows as CSV, the first 10,000 of each statement) or error. It is written before the query, which is not run if this fails, then again with the result. A file left at `STARTED` means that the job was killed: check the database. A request that was refused, or never approved, has no file, only its run in Windmill. The run page shows the first 100 rows.
+
+The approval guards against mistakes, it is not a security barrier: a Dev can read the database password (see [Who can read the secrets](#who-can-read-the-secrets)) and run any command with `f/shared/docker_run`. A run started by Claude is recorded under the name of the person whose account the MCP uses, hence the "Launched by Claude" asked in `context`. A `SELECT` is loaded in the worker's memory (2 GB): put a `LIMIT` on a big table.
+
+**Setup.** The bucket is created by hand in the Scaleway console, not by OpenTofu, before the first run: `quotaclimat-sql-requests`, region Paris (`fr-par`), private, in the project `barometre`, next to `mediatree-videos-prod`, where the key of the flow already writes. No new secret: the flow uses `f/secrets/SCW_ACCESS`/`SCW_SECRET`.
 
 ## Running a flow by hand
 

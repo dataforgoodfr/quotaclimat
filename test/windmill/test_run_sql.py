@@ -95,7 +95,7 @@ def test_trace_is_written_before_and_after_the_query(run_sql, s3, monkeypatch):
         "===== CONTEXT =====\nTest\n",
         "===== QUERY =====\nDELETE FROM t\n",
         "NOTICE: hello",
-        '[1] DELETE 2\n\n[2] SELECT 3\na,b\n1,"x,y"\n[datetime.date(2026, 1, 2)],\n(first 2 rows of 3)\n',
+        '[1] DELETE 2\n\n[2] SELECT 3\na,b\n1,"x,y"\n"[datetime.date(2026, 1, 2)]",\n(first 2 rows of 3)\n',
     ):
         assert expected in text
     assert result["trace"] == f"s3://quotaclimat-sql-requests/{key}"

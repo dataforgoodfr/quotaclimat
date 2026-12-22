@@ -208,9 +208,9 @@ black_friday:
 chaleur:
   periodes:
     france:
-      - id: 202406_ete_2024
-        start: 2024-06-01
-        end: 2024-09-01
+      - id: 202407_canicule
+        start: 2024-07-22
+        end: 2024-08-19
       - id: 202605_episode_1
         start: 2026-05-11
         end: 2026-06-08

@@ -12,6 +12,7 @@ windmill_timeout_secs: 21600
 # instance setting, which only superadmins may go beyond. dbt_serial: steps of f/quotaclimat/dbt.
 windmill_custom_tags:
   - dbt_serial
+  - pdp_serial
 
 # Flows and secrets (tasks/flows.yml, tasks/secrets.yml)
 # The CLI is pinned to the server version

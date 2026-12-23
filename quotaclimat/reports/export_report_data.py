@@ -85,7 +85,7 @@ STATEMENT_TIMEOUT_MS = 15 * 60 * 1000
 FETCH_SIZE = 10_000
 PARIS = ZoneInfo("Europe/Paris")
 # prefix of the stdout line holding the result of the run, returned by f/shared/docker_run (Windmill)
-RUN_RESULT_MARKER = "::windmill-result::"
+RUN_RESULT_MARKER = "::job-result::"
 
 logger = logging.getLogger(__name__)
 

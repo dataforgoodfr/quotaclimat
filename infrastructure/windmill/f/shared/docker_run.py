@@ -26,9 +26,19 @@ API = "/v1.41"  # Docker Engine API 1.41 (Docker 20.10+), accepted by newer daem
 # result and in the Mattermost alert, not only in the logs. Lines are cut at TAIL_LINE_CHARS characters.
 TAIL_LINES = 40
 TAIL_LINE_CHARS = 500
-# A container gives the result of the step by printing one line `::windmill-result::<JSON>` on stdout (the last
+# A container gives the result of the step by printing one line `::job-result::<JSON>` on stdout (the last
 # one wins), e.g. {"html": "..."}, rendered by Windmill. Without it, the result is {image, exit_code}.
-RESULT_MARKER = "::windmill-result::"
+RESULT_MARKER = "::job-result::"
+# Former marker, still read until no image prints it
+LEGACY_RESULT_MARKER = "::windmill-result::"
+
+
+def _result_json(line):
+    """JSON text after a result marker, or None when the line is not a result line."""
+    for marker in (RESULT_MARKER, LEGACY_RESULT_MARKER):
+        if line.startswith(marker):
+            return line[len(marker) :]
+    return None
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -131,9 +141,10 @@ def _stream_logs(container_id, stdout_logs):
     def emit(kind, raw):
         nonlocal result
         line = raw.decode(errors="replace")
-        if kind == 1 and line.startswith(RESULT_MARKER):
+        payload = _result_json(line) if kind == 1 else None
+        if payload is not None:
             try:
-                result = json.loads(line[len(RESULT_MARKER) :])
+                result = json.loads(payload)
             except ValueError:
                 print(f"Ignored an invalid {RESULT_MARKER} line", file=sys.stderr, flush=True)
         tail.append(line[:TAIL_LINE_CHARS])

@@ -165,7 +165,7 @@ CSV files written to `<ADVERTISING_BUCKET_NAME>/<REPORT_PREFIX>/<run id>/` (`REP
   `occurrence_video`, `chaine_video`, `date_video_utc`, `nb_empreintes`, `texte_representatif`.
 - `parametres.csv`: the configuration of the run.
 
-The run result (`::windmill-result::`) gives the extraction counts, the number of ads per decision (and per split
+The run result (`::job-result::`) gives the extraction counts, the number of ads per decision (and per split
 action), the report folder (its run id ends with `_apply` when the split was written) and whether the run stopped at
 `MAX_RUN_DURATION_MIN`.
 

@@ -38,7 +38,7 @@ TERMINAL = {"succeeded", "failed", "interrupted"}
 WAITING = {"queued", "validated", "initialized"}
 # Fields of a run safe to print: never the whole run or definition, they hold the environment variables
 RUN_FIELDS = ("state", "reason", "exit_code", "error_message", "run_duration")
-RESULT_MARKER = "::windmill-result::"
+RESULT_MARKER = "::job-result::"
 TAIL_LINES = 40
 TAIL_LINE_CHARS = 500
 POLL_SECS = 10

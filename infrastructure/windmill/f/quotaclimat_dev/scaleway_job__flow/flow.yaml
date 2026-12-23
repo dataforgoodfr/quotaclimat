@@ -6,10 +6,8 @@ description: >-
 
   For now, a first test: the container prints the CPUs and memory it sees and
   whether a fake secret, `FAKE_SECRET` (fixed value in this flow, the only
-  secret sent), reached it. The logs of the step show whether Cockpit is read.
-  `check_leftovers` then reads the run through the Scaleway API, right after
-  the deletion of its job definition and 2 minutes later, and says whether the
-  run and the fake secret in its environment are still readable.
+  secret sent), reached it, then gives them as the result of the step with a
+  `::job-result::` line. The logs of the step show whether Cockpit is read.
 
   No schedule: run it by hand.
 value:
@@ -35,7 +33,8 @@ value:
                 cpus=$(nproc);
                 mem=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo);
                 if [ -n "$FAKE_SECRET" ]; then secret=true; else secret=false; fi;
-                echo "CPUs: $cpus, memory: $mem MiB, Scaleway limits: ${SCW_SLS_CPU:-?} CPU, ${SCW_SLS_RAM:-?} RAM, secret received: $secret"
+                echo "CPUs: $cpus, memory: $mem MiB, Scaleway limits: ${SCW_SLS_CPU:-?} CPU, ${SCW_SLS_RAM:-?} RAM, secret received: $secret";
+                echo "::job-result::{\"cpus\": $cpus, \"memory_mib\": $mem, \"secret_received\": $secret}"
           env:
             type: static
             value:
@@ -49,20 +48,6 @@ value:
           timeout_secs:
             type: static
             value: 900
-    - id: check_leftovers
-      summary: is the run still readable once its definition is deleted
-      value:
-        type: rawscript
-        content: '!inline check_leftovers.py'
-        input_transforms:
-          run_id:
-            type: javascript
-            expr: results.run_on_scaleway.run_id
-          wait_secs:
-            type: static
-            value: 120
-        lock: '!inline check_leftovers.lock'
-        language: python3
 schema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object

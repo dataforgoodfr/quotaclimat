@@ -526,4 +526,4 @@ if __name__ == "__main__":
     getLogger()
     outcome = run(Config())
     # shown on the run page of the Windmill flow (f/shared/docker_run)
-    print("::windmill-result::" + json.dumps(outcome, ensure_ascii=False, default=str))
+    print("::job-result::" + json.dumps(outcome, ensure_ascii=False, default=str))

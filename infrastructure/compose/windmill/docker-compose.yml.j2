@@ -86,6 +86,23 @@ services:
           cpus: "0.5"
           memory: 1024M
 
+  # Only worker serving the "pdp_serial" tag (heavy steps of f/prise_de_parole, deployed from the repository
+  # quotaclimat/prise-de-parole): OCR and daily chain run one after the other, and never hold a default worker for hours.
+  windmill-worker-pdp:
+    <<: [*windmill-common, *windmill-docker-worker]
+    container_name: windmill-worker-pdp
+    environment:
+      <<: *windmill-env
+      MODE: worker
+      WORKER_GROUP: pdp
+      WORKER_TAGS: pdp_serial
+      NUM_WORKERS: 1
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 1024M
+
   windmill-worker-native:
     <<: *windmill-common
     container_name: windmill-worker-native

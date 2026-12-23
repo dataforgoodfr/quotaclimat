@@ -20,6 +20,7 @@ schema:
     - timeout_secs
     - stdout_logs
     - project_id
+    - start_timeout_secs
   properties:
     command:
       type: array
@@ -63,6 +64,11 @@ schema:
         definition job-mediatree (the pipeline's jobs and registry).
       default: ''
       originalType: string
+    start_timeout_secs:
+      type: integer
+      description: Fails the step, stopping the run, when Scaleway has not started
+        it after this many seconds.
+      default: 1800
     stdout_logs:
       type: boolean
       description: False prints none of the container's logs (the last lines still

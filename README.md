@@ -262,6 +262,25 @@ The chunks of the week are first compared with the ads already in `advertising.a
 
 The comparisons of fingerprints of `chunk_identification` (a task per page of 1000 ads of the database) and `chunk_grouping` (a task per range of 500 chunks of the week, candidate search and comparison) run in the `AUDIO_WORKERS` processes (`s01_detection/tools/parallel.py`). The fingerprints of the week are given to them once, packed in numpy arrays (with the fork start method, the workers share them without copy). The garbage collector is frozen (`gc.freeze()`, `frozen_gc` of `parallel.py`) while a pool of workers lives, the audio processing pool included: otherwise the full collections of each worker write in the Python objects inherited from the main process (the chunks of the week), and each worker gets its own copy of them. `fragment_classification` stays in one process: its merges of groups that follow each other (`Classification: merging <n> couples of groups` in the logs) only visit the fragments of the two groups.
 
+### Read the detection chunks (DuckDB)
+At the end of each week processed, the detection saves every chunk of the week (ads or not) with its fingerprint in the advertising bucket, as a hive-partitioned Parquet dataset (`export_chunks_to_s3` in `e07_export_raw_data.py`), one folder per Paris day and channel:
+```
+chunks/year=2026/month=12/day=14/channel=tf1/week_2026-12-14.parquet
+```
+```sql
+CREATE SECRET (TYPE s3, KEY_ID '<BUCKET>', SECRET '<BUCKET_SECRET>', REGION 'fr-par', ENDPOINT 's3.fr-par.scw.cloud', URL_STYLE 'path');
+
+SELECT channel, day, count(*) AS nb_chunks, avg(duration_sec) AS mean_duration_sec
+FROM read_parquet('s3://<ADVERTISING_BUCKET_NAME>/chunks/**/*.parquet', hive_partitioning = true)
+WHERE year = 2026 AND month = 12
+GROUP BY ALL;
+```
+- `year`, `month`, `day` (numbers, no leading zero) and `channel` come from the path: a filter on them only opens the matching files. `peaks` and `pairs` hold almost all the size: leave them out of the `SELECT` when they are not needed.
+- `start_at` (UTC) is `start_sec` (epoch, seconds) as a timestamp. `fingerprint_hash` and `chunk_creator_hash` identify the parameters the chunk was computed with: only compare fingerprints with the same `fingerprint_hash`.
+- `week_start` is the Monday of the run that wrote the row. The 15 minutes margins around the shows make two weeks overlap around Monday midnight: this audio is in the files of both weeks. To count it once, keep the rows whose Paris day is in their week: `WHERE make_date(year, month, day) BETWEEN week_start AND week_start + 6`.
+- A new run of a week replaces its files. They are in `ONEZONE_IA`, not `GLACIER`, to stay readable.
+- The weeks processed before this format are still one JSON per week and channel in `GLACIER`, under `raw_chunks/year=/month=/day=<Monday>/channel=/chunks.json`: DuckDB can't read them before they are restored.
+
 ### Explore postgres data using Metabase - a BI tool
 ```
 docker compose up metabase -d

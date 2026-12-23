@@ -218,6 +218,12 @@ async def processor(
 
         if report_folder:
             reports.save_to_s3(report_folder)
-            export_chunks_to_s3(chunks, report_folder)
+            export_chunks_to_s3(
+                chunks,
+                channel=channel,
+                week_start=start_date.date(),
+                fingerprint_hash=fingerprint_hash,
+                chunk_creator_hash=chunk_creator_hash,
+            )
 
     return fragments

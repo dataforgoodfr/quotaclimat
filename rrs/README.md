@@ -182,7 +182,7 @@ A segment is kept if it has at least one keyword matching the target dictionary'
 
 ### `keyword_detection/import_cases.py` — Import Annotated Cases
 
-Imports annotated rows from the quotaclimat `analytics.task_global_completion` table (Label Studio annotations) into the RRS `cases` table, for the `climate` subject. A case whose segment is not in `segments` for the `climate` subject is skipped with a warning in the logs: on the extended perimeter `label-misinformation` screens every chunk with an environmental keyword, while `import_segments` only takes those with a climate keyword.
+Imports annotated rows from the quotaclimat `analytics.task_global_completion` table (Label Studio annotations) into the RRS `cases` table, for the `climate` subject. A case whose segment is not in `segments` for the `climate` subject is skipped with a warning in the logs. `label-misinformation` and `import_segments` both keep only the chunks with a climate keyword, but a task can still point to a missing segment: tasks of the extended perimeter created before this filter was aligned, or a chunk whose climate keywords disappeared when it was reprocessed.
 
 ---
 

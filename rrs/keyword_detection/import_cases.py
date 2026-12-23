@@ -204,9 +204,9 @@ def import_cases(start_date: date = None, end_date: date = None) -> None:
     ]
 
     # A Label Studio task can point to a segment that import_segments leaves out: it only takes
-    # number_of_keywords_climat > 0, while label_misinformation screens every number_of_keywords > 0
-    # on the extended perimeter (e.g. a biodiversity-only segment). Such a case is not about the
-    # climate subject and would break the cases -> segments foreign key: skip it, keep the others.
+    # number_of_keywords_climat > 0. label_misinformation uses the same filter, but older tasks of the
+    # extended perimeter were created on every number_of_keywords > 0, and the count can drop to 0 when
+    # keywords are reprocessed. Such a case would break the cases -> segments foreign key: skip it.
     existing_ids = _get_existing_segment_ids(cases["segment_id"].dropna().unique().tolist(), subject_id)
     is_orphan = cases["segment_id"].notna() & ~cases["segment_id"].isin(existing_ids)
     if is_orphan.any():

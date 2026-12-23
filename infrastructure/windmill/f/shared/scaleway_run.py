@@ -39,8 +39,6 @@ WAITING = {"queued", "validated", "initialized"}
 # Fields of a run safe to print: never the whole run or definition, they hold the environment variables
 RUN_FIELDS = ("state", "reason", "exit_code", "error_message", "run_duration")
 RESULT_MARKER = "::job-result::"
-# Former marker, still read until no image prints it
-LEGACY_RESULT_MARKER = "::windmill-result::"
 TAIL_LINES = 40
 TAIL_LINE_CHARS = 500
 POLL_SECS = 10
@@ -128,12 +126,9 @@ class _Logs:
             self.start_ns = max(self.start_ns, ts)
             line = _message(line).rstrip("\n")
             self.tail.append(line[:TAIL_LINE_CHARS])
-            payload = next(
-                (line[len(m) :] for m in (RESULT_MARKER, LEGACY_RESULT_MARKER) if line.startswith(m)), None
-            )
-            if payload is not None:
+            if line.startswith(RESULT_MARKER):
                 try:
-                    self.result = json.loads(payload)
+                    self.result = json.loads(line[len(RESULT_MARKER) :])
                 except ValueError:
                     print(f"Ignored an invalid {RESULT_MARKER} line", file=sys.stderr, flush=True)
             elif self.stdout_logs:

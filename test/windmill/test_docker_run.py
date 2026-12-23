@@ -67,9 +67,3 @@ def test_no_result_or_invalid_result(docker_run, monkeypatch):
     assert stream(docker_run, monkeypatch, frames((1, "log line")))[1] is None
     invalid = frames((1, docker_run.RESULT_MARKER + "{not json"))
     assert stream(docker_run, monkeypatch, invalid)[1] is None
-
-
-def test_legacy_result_marker_still_read(docker_run, monkeypatch):
-    legacy = docker_run.LEGACY_RESULT_MARKER
-    tail, result = stream(docker_run, monkeypatch, frames((1, legacy + json.dumps({"ok": 1}))))
-    assert result == {"ok": 1}

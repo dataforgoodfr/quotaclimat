@@ -9,8 +9,8 @@ from country import (
     ALL_COUNTRIES,
     BELGIUM_COUNTRY,
     BRAZIL_COUNTRY,
+    CLIMATE_KEYWORDS_COUNTRIES,
     FRANCE_COUNTRY,
-    LEGACY_COUNTRIES,
     Country,
     CountryCollection,
     convert_to_base_country_name,
@@ -244,7 +244,7 @@ def get_keywords_for_a_day_and_channel(
         statement = statement.filter(
             or_(Keywords.number_of_keywords_climat > 0, Keywords.number_of_keywords > 0)
         )
-    elif country in LEGACY_COUNTRIES:  # preserve legacy format
+    elif country in CLIMATE_KEYWORDS_COUNTRIES:
         statement = statement.filter(Keywords.country == convert_to_base_country_name(country.name))
         statement = statement.filter(Keywords.channel_name.in_(country.channels))
         statement = statement.filter(Keywords.number_of_keywords_climat > 0)
@@ -311,7 +311,7 @@ def get_keywords_for_period_and_channels(
         statement = statement.filter(
             or_(Keywords.number_of_keywords_climat > 0, Keywords.number_of_keywords > 0)
         )
-    elif country in LEGACY_COUNTRIES:  # preserve legacy format
+    elif country in CLIMATE_KEYWORDS_COUNTRIES:
         statement = statement.filter(Keywords.country == convert_to_base_country_name(country.name))
         statement = statement.filter(Keywords.channel_name.in_(country.channels))
         statement = statement.filter(Keywords.number_of_keywords_climat > 0)

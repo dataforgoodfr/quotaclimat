@@ -90,6 +90,17 @@ def _get_auto_date_range() -> tuple[Optional[date], Optional[date]]:
     return max_cases, max_segments
 
 
+def _get_existing_segment_ids(segment_ids: list[str], subject_id: str) -> set[str]:
+    """Return the ids among segment_ids that are in the RRS segments table for this subject."""
+    with psycopg.connect(_rrs_conninfo()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT segment_id FROM segments WHERE subject_id = %s AND segment_id = ANY(%s)",
+                (subject_id, segment_ids),
+            )
+            return {row[0] for row in cur.fetchall()}
+
+
 # (project id, tab id) of the Label Studio project per source perimeter
 LABEL_STUDIO_DEFAULTS = {"fra": (6, 121), "ext-fra": (24, 139)}
 
@@ -191,6 +202,23 @@ def import_cases(start_date: date = None, end_date: date = None) -> None:
             "mesinfo_choice",
         ]
     ]
+
+    # A Label Studio task can point to a segment that import_segments leaves out: it only takes
+    # number_of_keywords_climat > 0. label_misinformation uses the same filter, but older tasks of the
+    # extended perimeter were created on every number_of_keywords > 0, and the count can drop to 0 when
+    # keywords are reprocessed. Such a case would break the cases -> segments foreign key: skip it.
+    existing_ids = _get_existing_segment_ids(cases["segment_id"].dropna().unique().tolist(), subject_id)
+    is_orphan = cases["segment_id"].notna() & ~cases["segment_id"].isin(existing_ids)
+    if is_orphan.any():
+        orphans = cases.loc[is_orphan, ["case_id", "segment_id"]].to_dict("records")
+        logging.warning(
+            f"  {len(orphans)} case(s) skipped, their segment is not in the RRS segments table "
+            f"(subject: {SUBJECT_NAME!r}): {orphans}"
+        )
+        cases = cases[~is_orphan]
+    if cases.empty:
+        logging.info("Nothing to upsert.")
+        return
 
     con.register("cases_batch", cases)
     with _masked_db_errors():

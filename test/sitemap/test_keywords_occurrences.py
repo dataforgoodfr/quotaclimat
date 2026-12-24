@@ -17,6 +17,8 @@ from quotaclimat.data_processing.mediatree.channel_program import get_programs
 from quotaclimat.data_processing.mediatree.detect_keywords import (
     get_keyword_occurrences,
     get_srt_word_offsets,
+    get_stop_word_matcher,
+    get_stopword_pattern,
     is_occurrence_in_stop_word,
 )
 from quotaclimat.data_processing.mediatree.i8n.country import BELGIUM_FLANDERS, FRANCE
@@ -86,6 +88,61 @@ def test_flag_recomputed_from_context_only():
     keyword_end = keyword_start + len("transition énergétique")
     assert is_occurrence_in_stop_word(context, keyword_start, keyword_end, ["gaz de bordeaux pour la transition"])
     assert not is_occurrence_in_stop_word(context, keyword_start, keyword_end, ["gaz de bordeaux pour"])
+
+
+def is_occurrence_in_stop_word_one_by_one(context, keyword_start, keyword_end, stop_words):
+    """The former implementation, each stop word tested in turn: the reference of the matcher."""
+    for stop_word in stop_words:
+        compiled = get_stopword_pattern(stop_word)
+        if compiled is None:
+            continue
+        longest_word, pattern = compiled
+        if longest_word not in context:
+            continue
+        for match in pattern.finditer(context):
+            if match.start() < keyword_end and match.end() > keyword_start:
+                return True
+    return False
+
+
+def test_matcher_gives_the_same_flag_as_each_stop_word_in_turn():
+    stop_words = [
+        "gaz de bordeaux pour la transition",
+        "gaz de bordeaux pour",
+        "l' isolation de vos combles",
+        "la transition, énergétique avec engie",
+        "transition",  # same longest word as another stop word
+        "...",  # no word: ignored
+        "votre chaudière à 1 euro",
+    ] + [f"publicité numéro {i} pour la planète" for i in range(2000)]
+    contexts = [
+        "xx gaz de bordeaux pour la transition énergétique yy",
+        "avec l 'isolation de vos combles et la transition énergétique",
+        "la transition énergétique avec engie, votre chaudière à 1 euro",
+        "publicité numéro 1999 pour la planète et le climat",
+        "rien à voir avec le climat",
+    ]
+    for context in contexts:
+        for keyword in ["transition", "climat", "planète", "énergétique"]:
+            if keyword not in context:
+                continue
+            keyword_start = context.index(keyword)
+            keyword_end = keyword_start + len(keyword)
+            for words in [stop_words, stop_words[:4], [], ["climat"]]:
+                assert is_occurrence_in_stop_word(context, keyword_start, keyword_end, words) == \
+                    is_occurrence_in_stop_word_one_by_one(context, keyword_start, keyword_end, words), (context, keyword)
+
+
+def test_matcher_is_rebuilt_for_another_list():
+    first = ["gaz de bordeaux"]
+    second = ["autre chose"]
+    assert get_stop_word_matcher(first) is get_stop_word_matcher(first)
+    assert get_stop_word_matcher(second).stop_words is second
+    context = "le gaz de bordeaux et la transition"
+    assert is_occurrence_in_stop_word(context, 3, 6, first)
+    assert not is_occurrence_in_stop_word(context, 3, 6, second)
+    first.append("transition")  # a list changed in place is seen through its length
+    assert is_occurrence_in_stop_word(context, context.index("transition"), len(context), first)
 
 
 def test_switch(monkeypatch):

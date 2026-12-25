@@ -28,6 +28,7 @@ class Subject(RRSBase):
     cases = relationship("Case", back_populates="subject")
     clusters = relationship("Cluster", back_populates="subject")
     dictionary_entries = relationship("DictionaryEntry", back_populates="subject")
+    ads = relationship("Ad", back_populates="subject")
 
 
 class DictionaryEntry(RRSBase):
@@ -76,6 +77,30 @@ class Segment(RRSBase):
 
     subject = relationship("Subject", back_populates="segments")
     cases = relationship("Case", back_populates="segment", overlaps="subject,cases")
+
+
+class Ad(RRSBase):
+    """Advertising text found around the keywords of a subject (rrs/keyword_detection/detect_ads.py):
+    a context repeated many times in the transcripts. ad_id is a hash of the subject and of the
+    normalized text."""
+
+    __tablename__ = "ads"
+
+    ad_id = Column(String, primary_key=True)
+    subject_id = Column(String, ForeignKey("subjects.subject_id"), nullable=False, index=True)
+    text = Column(Text, nullable=False)
+    keywords_contained = Column(ARRAY(Text), nullable=True)
+    first_seen = Column(DateTime(timezone=True), nullable=True)
+    last_seen = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(
+        DateTime(),
+        server_default=sql_text("(now() at time zone 'utc')"),
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        nullable=True,
+    )
+
+    subject = relationship("Subject", back_populates="ads")
 
 
 class Case(RRSBase):

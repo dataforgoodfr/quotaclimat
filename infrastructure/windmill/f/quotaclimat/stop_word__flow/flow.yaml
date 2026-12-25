@@ -1,0 +1,89 @@
+summary: quotaclimat/stop_word
+description: |-
+  Stop word job: finds the texts repeated around the top keywords of each
+  channel over the last 30 days and saves them as advertising stop words in the
+  `stop_word` table (validated by default). The detection of keywords
+  (`barometre`, `detect_keywords`) then removes them from the transcripts.
+  Runs first in `main_pipeline`, so the stop words found are used by the same
+  run. Code: quotaclimat/data_processing/mediatree/stop_word/main.py, see
+  docs/stop_words.md. No Kestra copy (flow created after the move to Windmill).
+value:
+  modules:
+    - id: stop_word
+      summary: find the repeated advertising texts
+      value:
+        type: script
+        path: f/shared/docker_run
+        input_transforms:
+          image:
+            type: static
+            value: rg.fr-par.scw.cloud/namespace-barometre/quotaclimat_base:latest
+          entrypoint:
+            type: static
+            value:
+              - /bin/sh
+              - -c
+              - cd /app && /app/entrypoints/stop_word.sh
+          env:
+            type: javascript
+            expr: |-
+              ({
+                "ENV": "prod",
+                "HEALTHCHECK_SERVER": "0.0.0.0",
+                "LOGLEVEL": "INFO",
+                "MIN_REPETITION": (flow_input.min_repetition ?? 15),
+                "MODIN_CPUS": 4,
+                "MODIN_ENGINE": "ray",
+                "MODIN_MEMORY": 3000000000,
+                "NUMBER_OF_PREVIOUS_DAYS": (flow_input.number_of_previous_days ?? 30),
+                "PORT_HS": 5002,
+                "POSTGRES_DB": "barometre",
+                "POSTGRES_PORT": 22737,
+                "RAY_COLOR_PREFIX": 1,
+                "RAY_memory_monitor_refresh_ms": 0,
+                "START_DATE": Math.floor((flow_input.start_date ? Date.parse(flow_input.start_date) : Date.now()) / 1000),
+                "SENTRY_LOGGING": "true",
+                "SERVICE_NAME": "stop-word"
+              })
+          secret_env:
+            type: static
+            value:
+              POSTGRES_USER: f/secrets/POSTGRES_USER
+              POSTGRES_HOST: f/secrets/POSTGRES_HOST
+              POSTGRES_PASSWORD: f/secrets/POSTGRES_PASSWORD
+              SENTRY_DSN: f/secrets/SENTRY_DSN
+          registry:
+            type: static
+            value: rg.fr-par.scw.cloud/namespace-barometre
+          registry_password_secret:
+            type: static
+            value: f/secrets/SCW_SECRET
+          shm_size:
+            type: static
+            value: 6g
+          stdout_logs:
+            type: static
+            value: false
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  type: object
+  order:
+    - number_of_previous_days
+    - min_repetition
+    - start_date
+  properties:
+    number_of_previous_days:
+      type: integer
+      description: Days of transcripts observed to find the repeated texts. Defaults to 30.
+      default: 30
+    min_repetition:
+      type: integer
+      description: Times a text must be repeated to become a stop word. Defaults to 15.
+      default: 15
+    start_date:
+      type: string
+      format: date
+      description: End of the observed window (YYYY-MM-DD). Defaults to now.
+  required:
+    - number_of_previous_days
+    - min_repetition

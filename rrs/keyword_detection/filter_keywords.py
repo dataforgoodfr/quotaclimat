@@ -42,6 +42,7 @@ from quotaclimat.data_processing.mediatree.detect_keywords import (
 )
 from rrs.dictionary.subjects import subjects
 from rrs.dictionary.upsert_subjects import subject_id as make_subject_id
+from rrs.keyword_detection.ads_filter import get_ads, keywords_still_present, remove_ads
 from rrs.utils.mediatree import get_url_mediatree
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -187,6 +188,7 @@ def filter_keywords(
     subject_name: str = DEFAULT_SUBJECT_NAME,
     start_date: date = None,
     end_date: date = None,
+    exclude_ads: bool = True,
 ) -> None:
     keywords_index = get_dictionary_keywords(subject_name)
     if not keywords_index["strings"]:
@@ -214,6 +216,14 @@ def filter_keywords(
         date_filter += " AND start < $end_date"
         params["end_date"] = end_date
 
+    # ads of the subject seen in the days before the earliest segment: cut out of the plaintext (needs it)
+    ads = []
+    if exclude_ads:
+        earliest = start_date.date() if isinstance(start_date, datetime) else start_date
+        if earliest is not None:
+            ads = get_ads(sid, earliest=earliest)
+    plaintext_column = "plaintext," if ads else ""
+
     logging.info("Fetching rows from quotaclimat keywords table...")
     df = con.execute(
         f"""
@@ -223,6 +233,7 @@ def filter_keywords(
             channel_name,
             channel_title,
             channel_program,
+            {plaintext_column}
             keywords_with_timestamp
         FROM barometre.keywords
         WHERE number_of_keywords_biodiversite > 0
@@ -240,6 +251,17 @@ def filter_keywords(
     df["keywords_found"] = df["keywords_with_timestamp"].apply(_extract_keywords)
     df["keywords"] = df["keywords_found"].apply(lambda kws: _matching_keywords(kws, keywords_index))
     df = df[df["keywords"].apply(len) > 0]
+
+    if ads and not df.empty:
+        # detect again without the ads: the keywords that were only in an ad are dropped, and so are the
+        # segments left without any keyword
+        cleaned = df["plaintext"].map(lambda text: remove_ads(text, ads))
+        df["keywords"] = [
+            keywords_still_present(keywords, text) for keywords, text in zip(df["keywords"], cleaned)
+        ]
+        before = len(df)
+        df = df[df["keywords"].apply(len) > 0]
+        logging.info(f"  {before - len(df)} segment(s) dropped: their keywords were in an ad.")
 
     logging.info(f"  {len(df)} segment(s) matched the {subject_name!r} dictionary.")
     if df.empty:
@@ -314,10 +336,16 @@ if __name__ == "__main__":
         default=os.getenv("END_DATE"),
         help="Filter rows with start < this date.",
     )
+    parser.add_argument(
+        "--keep-ads",
+        action="store_true",
+        help="Do not cut the known ads (`ads` table) out of the transcripts before the filter",
+    )
     args = parser.parse_args()
 
     filter_keywords(
         subject_name=args.subject,
         start_date=date.fromisoformat(args.start_date) if args.start_date else None,
         end_date=date.fromisoformat(args.end_date) if args.end_date else None,
+        exclude_ads=not args.keep_ads,
     )

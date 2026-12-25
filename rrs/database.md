@@ -66,3 +66,16 @@ columns: <br/>
 - cluster_id (fk, string)
 - created_at (datetime)
 - updated_at (datetime)
+
+Table 7
+--
+schema: `public` <br/>
+table name: `ads`<br/>
+columns: <br/>
+- ad_id (pk, string): hash of the subject and of the normalized text
+- subject_id (fk, string)
+- text (text): the repeated advertising text
+- keywords_contained (text[]): keywords of the subject in the text
+- first_seen (datetime): oldest segment where the text was said
+- last_seen (datetime): latest segment where the text was said
+- updated_at (datetime)

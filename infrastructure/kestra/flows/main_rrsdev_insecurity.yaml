@@ -32,12 +32,46 @@ inputs:
     type: STRING
     required: false
     description: "End of the analysis window (YYYY-MM-DD), inclusive. Defaults to now when not set."
+  - id: run_detect_ads
+    type: BOOLEAN
+    required: true
+    defaults: true
+    description: "Find the repeated advertising texts of the subject (`ads` table) before the keyword detection, which then cuts them out of the transcripts. Last 30 days up to end_date."
   - id: run_clustering
     type: BOOLEAN
     required: true
     defaults: true
 
 tasks:
+  - id: detect_ads
+    runIf: "{{ inputs.run_detect_ads }}"
+    shmSize: 6gb
+    type: io.kestra.plugin.docker.Run
+    containerImage: "rg.fr-par.scw.cloud/rrs-dev/rrs-base:latest"
+    pullPolicy: ALWAYS
+    credentials:
+      registry: rg.fr-par.scw.cloud/rrs-dev
+      username: nologin
+      password: "{{ secret('RRS_SCW_SECRET_DEV') }}"
+    entryPoint:
+      - python
+      - -m
+      - rrs.keyword_detection.detect_ads
+    env:
+      PYTHONPATH: /app
+      START_DATE: ""
+      END_DATE: "{{ inputs.end_date ?? '' }}"
+      DAYS_PRIOR: 30
+      BUCKET_NAME: "{{ inputs.source == 'extended' ? 'mediatree-extended-perimeter-dev' : 'mediatree' }}"
+      RRS_PG_DATABASE: rrs
+      RRS_PG_PORT: 18047
+      BUCKET: "{{ inputs.source == 'extended' ? secret('RRS_SCW_ACCESS_DEV') : secret('SCW_ACCESS') }}"
+      BUCKET_SECRET: "{{ inputs.source == 'extended' ? secret('RRS_SCW_SECRET_DEV') : secret('SCW_SECRET') }}"
+      RRS_PG_HOST: "{{ secret('RRS_PG_HOST_DEV') }}"
+      RRS_PG_USER: "{{ secret('RRS_PG_USER_DEV') }}"
+      RRS_PG_PASSWORD: "{{ secret('RRS_PG_PASSWORD_DEV') }}"
+      SUBJECT: insecurity
+
   - id: analyse_keywords
     shmSize: 6gb
     type: io.kestra.plugin.docker.Run

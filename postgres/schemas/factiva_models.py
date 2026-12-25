@@ -232,6 +232,12 @@ class Factiva_Article(FactivaBase):
     predict_ressources_constat = Column(Boolean, nullable=True)
     predict_ressources_solution = Column(Boolean, nullable=True)
     
+    # Causal link predictions for at least one crisis (OR of the causal link predictions of each crisis)
+    predict_at_least_one_constat = Column(Boolean, nullable=True)
+    predict_at_least_one_cause = Column(Boolean, nullable=True)
+    predict_at_least_one_consequence = Column(Boolean, nullable=True)
+    predict_at_least_one_solution = Column(Boolean, nullable=True)
+    
     # Sector keyword lists - JSON arrays of unique keywords per sector
     agriculture_alimentation_unique_keywords = Column(JSON, nullable=True)
     mobilite_unique_keywords = Column(JSON, nullable=True)

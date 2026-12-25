@@ -145,6 +145,11 @@ def update_keywords(session: Session, batch_size: int = 50000, start_date : str 
                     ,number_of_biodiversite_causes_no_hrfp \
                     ,number_of_biodiversite_consequences_no_hrfp \
                     ,number_of_biodiversite_solutions_no_hrfp \
+                    ,number_of_any_constat \
+                    ,number_of_any_cause \
+                    ,number_of_any_consequence \
+                    ,number_of_any_solution \
+                    ,number_of_changement_climatique_solutions \
                     ,country_name = get_themes_keywords_duration(plaintext, srt, start, stop_words=stop_words, country=country)
 
                     
@@ -194,6 +199,11 @@ def update_keywords(session: Session, batch_size: int = 50000, start_date : str 
                     ,number_of_biodiversite_causes_no_hrfp
                     ,number_of_biodiversite_consequences_no_hrfp
                     ,number_of_biodiversite_solutions_no_hrfp
+                    ,number_of_any_constat
+                    ,number_of_any_cause
+                    ,number_of_any_consequence
+                    ,number_of_any_solution
+                    ,number_of_changement_climatique_solutions
                     )
                 except Exception as err:
                     logging.error(f"update_keyword_row - continuing loop but met error : {err}")
@@ -367,7 +377,12 @@ def update_keyword_row(session: Session,
                         number_of_biodiversite_concepts_generaux_no_hrfp: int,
                         number_of_biodiversite_causes_no_hrfp: int,
                         number_of_biodiversite_consequences_no_hrfp: int,
-                        number_of_biodiversite_solutions_no_hrfp: int
+                        number_of_biodiversite_solutions_no_hrfp: int,
+                        number_of_any_constat: int,
+                        number_of_any_cause: int,
+                        number_of_any_consequence: int,
+                        number_of_any_solution: int,
+                        number_of_changement_climatique_solutions: int
     ):
     if matching_themes is not None:
         session.query(Keywords).filter(Keywords.id == keyword_id).update(
@@ -401,6 +416,11 @@ def update_keyword_row(session: Session,
                 Keywords.number_of_biodiversite_causes_no_hrfp:number_of_biodiversite_causes_no_hrfp ,
                 Keywords.number_of_biodiversite_consequences_no_hrfp:number_of_biodiversite_consequences_no_hrfp ,
                 Keywords.number_of_biodiversite_solutions_no_hrfp:number_of_biodiversite_solutions_no_hrfp,
+                Keywords.number_of_any_constat: number_of_any_constat,
+                Keywords.number_of_any_cause: number_of_any_cause,
+                Keywords.number_of_any_consequence: number_of_any_consequence,
+                Keywords.number_of_any_solution: number_of_any_solution,
+                Keywords.number_of_changement_climatique_solutions: number_of_changement_climatique_solutions,
             },
             synchronize_session=False
         )

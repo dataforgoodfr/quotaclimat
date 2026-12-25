@@ -183,6 +183,11 @@ def test_delete_keywords():
             ,0
             ,0
             ,0
+            ,0
+            ,0
+            ,0
+            ,0
+            ,0
             )
     session.commit()
     session.close()
@@ -271,6 +276,11 @@ def test_first_update_keywords():
         ,number_of_biodiversite_causes_no_hrfp
         ,number_of_biodiversite_consequences_no_hrfp
         ,number_of_biodiversite_solutions_no_hrfp
+        ,number_of_any_constat
+        ,number_of_any_cause
+        ,number_of_any_consequence
+        ,number_of_any_solution
+        ,number_of_changement_climatique_solutions
         ,country) = NLP_RESULT
 
     assert result_after_update.id == result_before_update.id
@@ -444,6 +454,11 @@ def test_update_only_one_channel():
         ,number_of_biodiversite_causes_no_hrfp
         ,number_of_biodiversite_consequences_no_hrfp
         ,number_of_biodiversite_solutions_no_hrfp
+        ,number_of_any_constat
+        ,number_of_any_cause
+        ,number_of_any_consequence
+        ,number_of_any_solution
+        ,number_of_changement_climatique_solutions
         ,country) = NLP_RESULT
 
     conn.dispose()
@@ -940,6 +955,11 @@ def test_update_only_keywords_that_includes_some_keywords():
         ,number_of_biodiversite_causes_no_hrfp
         ,number_of_biodiversite_consequences_no_hrfp
         ,number_of_biodiversite_solutions_no_hrfp
+        ,number_of_any_constat
+        ,number_of_any_cause
+        ,number_of_any_consequence
+        ,number_of_any_solution
+        ,number_of_changement_climatique_solutions
         ,country) = NLP_RESULT
     
     assert result_after_update.id == result_before_update.id

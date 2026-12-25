@@ -37,6 +37,15 @@ indirectes = 'indirectes'
 MEDIATREE_TRANSCRIPTION_PROBLEM = "<unk> "
 DEFAULT_WINDOW_DURATION = int(os.environ.get("DEFAULT_WINDOW_DURATION", 20))
 
+# Link of the causal chain, whatever the crisis (climate, biodiversity, resources):
+# the general concepts of biodiversity and resources count as their "constat"
+ANY_CONSTAT_THEMES = ["changement_climatique_constat", "biodiversite_concepts_generaux", "ressources"]
+ANY_CAUSE_THEMES = ["changement_climatique_causes", "biodiversite_causes"]
+ANY_CONSEQUENCE_THEMES = ["changement_climatique_consequences", "biodiversite_consequences"]
+ANY_SOLUTION_THEMES = ["attenuation_climatique_solutions", "adaptation_climatique_solutions",
+                       "biodiversite_solutions", "ressources_solutions"]
+CLIMATE_SOLUTION_THEMES = ["attenuation_climatique_solutions", "adaptation_climatique_solutions"]
+
 LANGUAGE_CODES = {
     "french": "fr",
     "dutch": "nl",
@@ -469,7 +478,7 @@ def get_detected_keywords(plaintext_without_stopwords: str, keywords_dict, count
 def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], start: datetime,
                                 stop_words: List[str] = [], country=FRANCE):
     keywords_with_timestamp = []
-    number_of_elements_in_array = 29
+    number_of_elements_in_array = 34
     default_window_in_seconds = DEFAULT_WINDOW_DURATION
     plaintext = replace_word_with_context(text=plaintext, word=MEDIATREE_TRANSCRIPTION_PROBLEM, length_to_remove=0)
     plaitext_without_stopwords = remove_stopwords(plaintext=plaintext, stopwords=stop_words, country=country)
@@ -565,6 +574,14 @@ def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], s
             number_of_biodiversite_solutions_no_hrfp = count_keywords_duration_overlap(filtered_keywords_with_timestamp, start,theme=["biodiversite_solutions"], \
                 count_high_risk_false_positive=False)
 
+            # 20-second windows with a keyword of this link, of any crisis (a window counted once)
+            number_of_any_constat = count_keywords_duration_overlap(filtered_keywords_with_timestamp, start, theme=ANY_CONSTAT_THEMES)
+            number_of_any_cause = count_keywords_duration_overlap(filtered_keywords_with_timestamp, start, theme=ANY_CAUSE_THEMES)
+            number_of_any_consequence = count_keywords_duration_overlap(filtered_keywords_with_timestamp, start, theme=ANY_CONSEQUENCE_THEMES)
+            number_of_any_solution = count_keywords_duration_overlap(filtered_keywords_with_timestamp, start, theme=ANY_SOLUTION_THEMES)
+            # climate solutions: mitigation or adaptation (a window counted once)
+            number_of_changement_climatique_solutions = count_keywords_duration_overlap(filtered_keywords_with_timestamp, start, theme=CLIMATE_SOLUTION_THEMES)
+
             return [ # Change number_of_elements_in_array if a new element is added here
                 theme
                 ,keywords_with_timestamp 
@@ -594,6 +611,11 @@ def get_themes_keywords_duration(plaintext: str, subtitle_duration: List[str], s
                 ,number_of_biodiversite_causes_no_hrfp
                 ,number_of_biodiversite_consequences_no_hrfp
                 ,number_of_biodiversite_solutions_no_hrfp
+                ,number_of_any_constat
+                ,number_of_any_cause
+                ,number_of_any_consequence
+                ,number_of_any_solution
+                ,number_of_changement_climatique_solutions
                 ,country.name
             ]
         else:
@@ -819,6 +841,11 @@ def filter_and_tag_by_theme(df: pd.DataFrame, stop_words: list[str] = [], countr
                  ,"number_of_biodiversite_causes_no_hrfp"
                  ,"number_of_biodiversite_consequences_no_hrfp"
                  ,"number_of_biodiversite_solutions_no_hrfp"
+                 ,"number_of_any_constat"
+                 ,"number_of_any_cause"
+                 ,"number_of_any_consequence"
+                 ,"number_of_any_solution"
+                 ,"number_of_changement_climatique_solutions"
                  ,'country'
                 ]
             ] = df[['plaintext','srt', 'start']]\

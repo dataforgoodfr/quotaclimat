@@ -10,7 +10,7 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 
 | Folder | Kestra namespace | Contents |
 |---|---|---|
-| `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)) |
+| `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)), `stop_word` (Windmill only, see [below](#stop-word)) |
 | `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
 | `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test`, `scaleway_job` (Windmill only, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
@@ -206,6 +206,10 @@ The task only adds the groups of `windmill_secrets_folder_perms` and keeps the o
 4. Open a PR: GitHub Actions lints it, and deploys it when it is merged on `main`. A new secret goes through Ansible first ([Secrets](#secrets)).
 
 Keep the Kestra flow in sync while Kestra is kept for a rollback.
+
+## Stop word
+
+`f/quotaclimat/stop_word` has no Kestra copy. It is the first step of `main_pipeline` (before the extended perimeter, whatever `with_rrs`), so that the stop words it saves are removed from the transcripts by the same run. It runs `entrypoints/stop_word.sh` (migrations, then `quotaclimat/data_processing/mediatree/stop_word/main.py`) in the image `quotaclimat_base`, on the `barometre` database (secrets `POSTGRES_USER`, `POSTGRES_HOST`, `POSTGRES_PASSWORD`, `SENTRY_DSN`). Inputs: `number_of_previous_days` (default 30), `min_repetition` (default 15), `start_date` (end of the window, default now; `main_pipeline` passes its own). A failure stops `main_pipeline` and sends the alert. What the job does: [`stop_words.md`](stop_words.md).
 
 ## Mediatree bucket retention
 

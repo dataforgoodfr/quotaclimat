@@ -304,6 +304,12 @@ Interactive version: [`diagrams/flows/rrs-insecurity.html`](diagrams/flows/rrs-i
 
 Insecurity/immigration has no keyword pipeline in the OME, so this flow detects it directly from the raw transcripts on S3. It has the same inputs as `rrs-climate`, but `days_back` defaults to 1 and is used by every step (`DAYS_PRIOR`). Step 1 (`analyse_keywords`, write side) reads the search's transcripts with `RRS_SCW_ACCESS`/`RRS_SCW_SECRET` when `source=extended` and `SCW_ACCESS`/`SCW_SECRET` otherwise. All tasks run in `rrs-base` with `SUBJECT=insecurity`.
 
+### 0. `detect_ads`: repeated advertising texts to `rrs.ads` (`run_detect_ads`)
+
+- **Runs:** `python -m rrs.keyword_detection.detect_ads`, first, unless `run_detect_ads` is false (default `true`). Same for [`rrs-purchase-power`](#rrs-purchase-power).
+- **What happens:** over the 30 days up to `end_date` (`DAYS_PRIOR=30`, whatever `days_back`), detects the subject's keywords in the S3 transcripts, takes the top 5 keywords of each channel and saves the contexts repeated at least 15 times as ads in `rrs.ads` (first/last time seen, keywords contained). Step 1 then cuts the ads seen in the 15 days before its earliest day out of the transcripts before matching. See `rrs/README.md`, `detect_ads.py`.
+- **Reads:** S3 transcripts, `rrs.dictionary`. **Writes:** `rrs.ads`. Both sources (`barometre`, `extended`) write to the same table.
+
 ### 1. `analyse_keywords`: S3 transcripts to `rrs.segments`
 
 - **Runs:** `python -m rrs.keyword_detection.analyse_keywords`.
@@ -325,7 +331,7 @@ Same code as [`rrs-climate` step 3](#3-clustering-narratives-only-when-run_clust
 
 *(No diagram yet — see "Updating the diagrams" below to add one.)*
 
-Purchase power (`purchase_power`: what it costs to live, what people earn or receive, what the State takes in and spends) follows the same three steps as [`rrs-insecurity`](#rrs-insecurity), with the same inputs (`source`, `days_back` defaulting to 1, `start_date`, `end_date`, `run_clustering`), secrets and `rrs-base` image, and `SUBJECT=purchase_power`. It runs in `main-pipeline` (steps 5 and 10) and can also be run by hand (`rrs-dev` namespace for tests). The image must contain the purchase power code (dictionary, definition, grid).
+Purchase power (`purchase_power`: what it costs to live, what people earn or receive, what the State takes in and spends) follows the same three steps as [`rrs-insecurity`](#rrs-insecurity), with the same inputs (`source`, `days_back` defaulting to 1, `start_date`, `end_date`, `run_detect_ads`, `run_clustering`) and the `detect_ads` step before `analyse_keywords`, secrets and `rrs-base` image, and `SUBJECT=purchase_power`. It runs in `main-pipeline` (steps 5 and 10) and can also be run by hand (`rrs-dev` namespace for tests). The image must contain the purchase power code (dictionary, definition, grid).
 
 - **`analyse_keywords`:** same code as insecurity with the purchase power dictionary (990 keywords, 153 `weak`). Matching is by lemma (`MATCH_MODE`, default `lemma`): a `weak` keyword is not enough on its own.
 - **`detect_misinformation`:** unlike insecurity, the model gives no verdict. It answers a grid of questions (theme, advert, type of claim, corrected in the extract, checkable element, general fact, doubt, French or EU law cited) and the code computes a priority score from 0 to 100 (`misinformation_detection/grid.py`). Each on-theme segment is graded twice, and a third time if the two labels differ (`GRID_RUNS`, default 3, is the maximum number of passes). Only the `prioritaire` segments (score of 90 or more) are upserted into `cases`, with `[priorité=…/100 passages=…]` and the question to check in `model_reason`; none of the labels means misinformation. See `rrs/README.md`, "Grid scoring".

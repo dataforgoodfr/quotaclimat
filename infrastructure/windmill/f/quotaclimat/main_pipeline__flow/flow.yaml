@@ -1,7 +1,8 @@
 summary: quotaclimat/main-pipeline
 description: |-
-  Main pipeline, twice daily (01:10 and 12:30). Runs the extended perimeter
-  pipeline, processes it in RRS (without clustering), runs the standard OME
+  Main pipeline, twice daily (01:10 and 12:30). Starts with the stop word job
+  (repeated advertising texts, removed from the transcripts by the next steps),
+  then runs the extended perimeter pipeline, processes it in RRS (without clustering), runs the standard OME
   `barometre` pipeline, then the RRS flows on the barometre source, and last
   updates the Metabase questions versioned in metabase/ (`metabase-sync`,
   once all the tables they read are built).
@@ -11,6 +12,15 @@ description: |-
   overwritten by the versioned one (differences in its logs).
 value:
   modules:
+  - id: stop_word
+    summary: stop word
+    value:
+      type: flow
+      path: f/quotaclimat/stop_word
+      input_transforms:
+        start_date:
+          type: javascript
+          expr: '(flow_input.start_date ? String(flow_input.start_date).slice(0, 10) : new Date().toISOString().slice(0, 10))'
   - id: extended_perimeter
     summary: extended perimeter
     value:

@@ -4,6 +4,58 @@ description: |-
   transcripts, flags the claims to fact-check with a scoring grid, and clusters them.
 value:
   modules:
+  - id: detect_ads
+    summary: detect ads
+    value:
+      type: script
+      path: f/shared/docker_run
+      input_transforms:
+        image:
+          type: static
+          value: rg.fr-par.scw.cloud/rrs-prod/rrs-base:prod
+        entrypoint:
+          type: static
+          value:
+          - python
+          - -m
+          - rrs.keyword_detection.detect_ads
+        env:
+          type: javascript
+          expr: |-
+            ({
+              "PYTHONPATH": "/app",
+              "START_DATE": '',
+              "END_DATE": flow_input.end_date ?? '',
+              "DAYS_PRIOR": 30,
+              "BUCKET_NAME": (flow_input.source ?? "barometre") === 'extended' ? 'mediatree-extended-perimeter-prod' : 'mediatree',
+              "RRS_PG_DATABASE": "rrs",
+              "RRS_PG_PORT": 18492,
+              "SUBJECT": "purchase_power"
+            })
+        secret_env:
+          type: javascript
+          expr: |-
+            ({
+              "BUCKET": (flow_input.source ?? "barometre") === 'extended' ? 'f/secrets/RRS_SCW_ACCESS' : 'f/secrets/SCW_ACCESS',
+              "BUCKET_SECRET": (flow_input.source ?? "barometre") === 'extended' ? 'f/secrets/RRS_SCW_SECRET' : 'f/secrets/SCW_SECRET',
+              "RRS_PG_HOST": "f/secrets/RRS_PG_HOST",
+              "RRS_PG_USER": "f/secrets/RRS_PG_USER",
+              "RRS_PG_PASSWORD": "f/secrets/RRS_PG_PASSWORD"
+            })
+        registry:
+          type: static
+          value: rg.fr-par.scw.cloud/rrs-prod
+        registry_password_secret:
+          type: static
+          value: f/secrets/RRS_SCW_SECRET
+        shm_size:
+          type: static
+          value: 6g
+        stdout_logs:
+          type: static
+          value: true
+    skip_if:
+      expr: '!(flow_input.run_detect_ads ?? true)'
   - id: analyse_keywords
     summary: analyse keywords
     value:
@@ -183,6 +235,7 @@ schema:
   - days_back
   - start_date
   - end_date
+  - run_detect_ads
   - run_clustering
   properties:
     source:
@@ -204,6 +257,10 @@ schema:
     end_date:
       type: string
       description: End of the analysis window (YYYY-MM-DD), inclusive. Defaults to now when not set.
+    run_detect_ads:
+      type: boolean
+      description: 'Find the repeated advertising texts of the subject (`ads` table) before the keyword detection, which then cuts them out of the transcripts. Last 30 days up to end_date.'
+      default: true
     run_clustering:
       type: boolean
       default: true

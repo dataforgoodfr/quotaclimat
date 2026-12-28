@@ -1,12 +1,18 @@
+import io
 import json
 import logging
 import os
 import time
+from collections import defaultdict
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
 import boto3
+import pyarrow as pa
+import pyarrow.parquet as pq
 
+from .e01_check_partition_cover import tz_paris
 from .tools.common_objects import Chunk, Fragment
 from .tools.memory import MemoryPeak
 from .tools.visualizer.weekly_viewer import generate_weekly_viewer
@@ -19,7 +25,45 @@ BUCKET_NAME = os.environ.get("ADVERTISING_BUCKET_NAME")
 REGION = os.environ.get("ADVERTISING_BUCKET_REGION", "fr-par")
 ENDPOINT_URL = f"https://s3.{REGION}.scw.cloud"
 REPORTS_S3_PREFIX = "reports"
-RAW_CHUNKS_S3_PREFIX = "raw_chunks"
+# Hive-partitioned Parquet dataset. The runs before it wrote one JSON per week and channel in GLACIER, under
+# raw_chunks/: another prefix, so that a glob on this one never meets an archived or a JSON file.
+CHUNKS_S3_PREFIX = "chunks"
+CHUNKS_SCHEMA = pa.schema(
+    [
+        ("week_start", pa.date32()),
+        ("start_at", pa.timestamp("ms", tz="UTC")),
+        ("start_sec", pa.float64()),
+        ("end_sec", pa.float64()),
+        ("duration_sec", pa.float64()),
+        ("energy_mean", pa.float64()),
+        ("spectral_centroid", pa.float64()),
+        ("zcr_mean", pa.float64()),
+        (
+            "peaks",
+            pa.list_(
+                pa.struct(
+                    [("t", pa.int32()), ("f", pa.int32()), ("amplitude", pa.float32())]
+                )
+            ),
+        ),
+        (
+            "pairs",
+            pa.list_(
+                pa.struct(
+                    [
+                        ("f1", pa.int32()),
+                        ("f2", pa.int32()),
+                        ("dt", pa.int32()),
+                        ("t1", pa.int32()),
+                        ("amplitude", pa.int32()),
+                    ]
+                )
+            ),
+        ),
+        ("fingerprint_hash", pa.string()),
+        ("chunk_creator_hash", pa.string()),
+    ]
+)
 S3_FOLDER_ACCESS_URL = os.environ.get(
     "S3_FOLDER_ACCESS_URL",
     "https://console.scaleway.com/object-storage/buckets/{REGION}/{BUCKET_NAME}/files/{ENCODED_KEY}/",
@@ -159,12 +203,79 @@ class Report:
         logger.info(f"Reports uploaded in folder: {_s3_folder_url(s3_folder)}")
 
 
-def export_chunks_to_s3(chunks: list[Chunk], report_folder: str):
-    s3_client = get_s3_client()
-    s3_path = f"{RAW_CHUNKS_S3_PREFIX}/{report_folder}/chunks.json"
-    s3_client.put_object(
-        Body=json.dumps([c.to_dict() for c in chunks]),
-        Bucket=BUCKET_NAME,
-        Key=s3_path,
-        StorageClass="GLACIER",
+def chunks_to_table(
+    chunks: list[Chunk],
+    week_start: date,
+    fingerprint_hash: str,
+    chunk_creator_hash: str,
+) -> pa.Table:
+    """One row per chunk, without the partition columns (year, month, day, channel): they are in the path."""
+    peak_fields = ("t", "f", "amplitude")
+    pair_fields = ("f1", "f2", "dt", "t1", "amplitude")
+    return pa.Table.from_pylist(
+        [
+            {
+                "week_start": week_start,
+                "start_at": datetime.fromtimestamp(c.start_sec, tz=tz_paris),
+                "start_sec": c.start_sec,
+                "end_sec": c.end_sec,
+                "duration_sec": c.fingerprint.duration_sec,
+                "energy_mean": c.fingerprint.energy_mean,
+                "spectral_centroid": c.fingerprint.spectral_centroid,
+                "zcr_mean": c.fingerprint.zcr_mean,
+                "peaks": [dict(zip(peak_fields, p)) for p in c.fingerprint.peaks or []],
+                "pairs": [dict(zip(pair_fields, p)) for p in c.fingerprint.pairs or []],
+                "fingerprint_hash": fingerprint_hash,
+                "chunk_creator_hash": chunk_creator_hash,
+            }
+            for c in chunks
+        ],
+        schema=CHUNKS_SCHEMA,
     )
+
+
+def chunks_s3_key(day: date, channel: str, week_start: date) -> str:
+    # month and day without leading zero, like the other hive buckets (mediatree transcripts).
+    # The week is in the file name: the margins of a week overflow on the Sunday before and the Monday after,
+    # whose folders also hold the file of the neighbouring week.
+    return (
+        f"{CHUNKS_S3_PREFIX}/year={day.year}/month={day.month}/day={day.day}/channel={channel}/"
+        f"week_{week_start.isoformat()}.parquet"
+    )
+
+
+def export_chunks_to_s3(
+    chunks: list[Chunk],
+    channel: str,
+    week_start: date,
+    fingerprint_hash: str,
+    chunk_creator_hash: str,
+):
+    """Write the chunks of the week, one Parquet file per Paris day they start on."""
+    # The 7 days are always written, even empty: a new run of the week replaces every file of the previous one
+    chunks_by_day: dict[date, list[Chunk]] = defaultdict(list)
+    for offset in range(7):
+        chunks_by_day[week_start + timedelta(days=offset)] = []
+    for chunk in chunks:
+        chunks_by_day[
+            datetime.fromtimestamp(chunk.start_sec, tz=tz_paris).date()
+        ].append(chunk)
+
+    s3_client = get_s3_client()
+    for day, day_chunks in chunks_by_day.items():
+        buffer = io.BytesIO()
+        pq.write_table(
+            chunks_to_table(
+                day_chunks, week_start, fingerprint_hash, chunk_creator_hash
+            ),
+            buffer,
+            compression="zstd",
+        )
+        s3_client.put_object(
+            Body=buffer.getvalue(),
+            Bucket=BUCKET_NAME,
+            Key=chunks_s3_key(day, channel, week_start),
+            # not GLACIER: an archived object can't be read before it is restored
+            StorageClass="ONEZONE_IA",
+        )
+    logger.info(f"{len(chunks)} chunks exported in {len(chunks_by_day)} Parquet files")

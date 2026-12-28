@@ -317,6 +317,12 @@ def convert_to_base_country_name(name: str):
 # ALL_COUNTRIES/LEGACY_COUNTRIES/PROD_COUNTRIES, so COUNTRY=all/prod/legacy never sweeps them in.
 EXPLICIT_ONLY_COUNTRIES = [EXTENDED_FRANCE_COUNTRY, CORLAB_COUNTRY]
 
+# Countries screened only on the segments with a climate keyword (number_of_keywords_climat > 0),
+# the others on every segment with an environmental keyword (number_of_keywords > 0).
+# The extended perimeter is one of them because RRS only imports its climate segments
+# (rrs/keyword_detection/import_segments.py): a task on another segment has no segment in RRS.
+CLIMATE_KEYWORDS_COUNTRIES = [*LEGACY_COUNTRIES, EXTENDED_FRANCE_COUNTRY]
+
 
 def get_country_or_collection_from_code(code: str):
     for entity in [

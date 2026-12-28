@@ -31,6 +31,10 @@ inputs:
     type: STRING
     required: false
     description: "Runs the pipeline on a single channel."
+  - id: keywords_occurrences
+    type: BOOL
+    defaults: false
+    description: "KEYWORDS_OCCURRENCES=true: also save every keyword occurrence in keywords_occurrences (provisional and nominal methods). Defaults to false."
 
 tasks:
   - id: ingest_data_to_s3
@@ -95,6 +99,7 @@ tasks:
       ENV: prod
       FILTER_DAYS_STOP_WORD: 3000
       HEALTHCHECK_SERVER: 0.0.0.0
+      KEYWORDS_OCCURRENCES: "{{ inputs.keywords_occurrences ?? false }}"
       KEYWORDS_URL: https://keywords.mediatree.fr/api/v2/subtitle/
       LOGLEVEL: INFO
       MEDIATREE_AUTH_URL: https://keywords.mediatree.fr/api/auth/token/

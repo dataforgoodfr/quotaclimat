@@ -211,11 +211,11 @@ def create_advertising_tables(db_connection):
             ) VALUES
                 -- product of the ad_type entry, trimmed
                 ('pytest_ad_1', '2000-01-01', 30, '[]', 'AD', 'subcat_done', 'PYTEST_AUTO', 'PYTEST_AUTO_EV', 'Pytest Škoda',
-                 '[{"stage": "ad_type", "raw_response": {"brand_name": "Škoda", "product_name": " Pytest Enyaq "}},
+                 '[{"stage": "ad_type", "raw_response": {"brand_name": "Škoda", "product_name": " Pytest Enyaq ", "product_type": "SUV électrique"}},
                    {"stage": "dict_match", "product_name": "not this one"}]'),
                 -- "null" answered as text: no product
                 ('pytest_ad_2', '2000-01-01', 20, '[]', 'AD', 'dict_tier1', 'PYTEST_FOOD', NULL, 'Pytest Biscuits',
-                 '[{"stage": "ad_type", "raw_response": {"product_name": "null"}}]'),
+                 '[{"stage": "ad_type", "raw_response": {"product_name": "null", "product_type": "biscuits"}}]'),
                 ('pytest_ad_3', '2000-01-01', 10, '[]', 'AD', 'pending', NULL, NULL, 'Pytest Škoda', NULL),
                 -- classified, then corrected by hand to another content type: left out of publicites
                 ('pytest_other', '2000-01-01', 15, '[]', 'OTHER', 'subcat_done', 'PYTEST_FOOD', NULL, 'Pytest Biscuits', NULL),
@@ -371,6 +371,9 @@ def load_test_external_sources():
             ["Pytest Brand Without Group"],
             # company to check: not used; numeric looking brand stays text
             ["1664", "Pytest Carlsberg", "à vérifier", "", "", "", "", "Kronenbourg"],
+            # brand "null" (empty answer of the model proposed as a brand): left out (required_columns),
+            # dbt seed would load it as NULL
+            ["null", "null", "non vérifié", "", "", "", "", "titulaire INPI Null Solutions"],
         ],
         "_lisez-moi": [["note"], ["for humans only"]],
     }
@@ -1404,11 +1407,11 @@ def test_publicites_brand_companies(db_connection):
 
 
 def test_publicites_product_name(db_connection):
-    """product_name: the one of the ad_type entry of the prediction, trimmed; NULL for a "null" answer and for a
-    prediction that is not a list. curated.publicite gives it as produit."""
+    """product_name and product_type: the ones of the ad_type entry of the prediction, trimmed; NULL for a "null"
+    answer and for a prediction that is not a list. curated.publicite gives them as produit and type_produit."""
     with db_connection.cursor() as cur:
         cur.execute("""
-            SELECT DISTINCT p.ad_id, p.product_name, c.produit
+            SELECT DISTINCT p.ad_id, p.product_name, c.produit, p.product_type, c.type_produit
             FROM analytics.publicites p
             JOIN curated.publicite c ON c.publicite_id = p.occurrence_id
             WHERE p.ad_id IN ('pytest_ad_1', 'pytest_ad_2', 'pytest_ad_sponsor')
@@ -1416,9 +1419,9 @@ def test_publicites_product_name(db_connection):
         """)
         rows = cur.fetchall()
     assert rows == [
-        ("pytest_ad_1", "Pytest Enyaq", "Pytest Enyaq"),
-        ("pytest_ad_2", None, None),
-        ("pytest_ad_sponsor", None, None),
+        ("pytest_ad_1", "Pytest Enyaq", "Pytest Enyaq", "SUV électrique", "SUV électrique"),
+        ("pytest_ad_2", None, None, "biscuits", "biscuits"),
+        ("pytest_ad_sponsor", None, None, None, None),
     ]
 
 
@@ -1626,6 +1629,30 @@ def test_external_source_helpers():
             parse_folder_id(value)
     assert drive_query_literal("it's a \\ test") == "'it\\'s a \\\\ test'"
     assert to_snake_case("Catégories Transversales (v2)") == "categories_transversales_v2"
+
+
+def test_external_source_required_columns():
+    """required_columns: the rows whose value is empty or "null" (any case) in one of them are left out, as
+    dbt seed would load it as NULL; "null" in another column is kept. A missing required column leaves the
+    table unchanged. The brand "null" of the inventory: see the brand_sheets of the seeds fixture."""
+    from quotaclimat.data_ingestion.external_sources.download_external_sources import (
+        ExternalSourceError,
+        drop_rows_without,
+    )
+
+    rows = [
+        ["marque", "entreprise"],
+        ["Acme", "null"],
+        ["null", "null"],
+        [" NULL ", "Acme SAS"],
+        ["", "Orphan SAS"],
+        ["Beta", ""],
+    ]
+    assert drop_rows_without(rows, ["marque"]) == ([["marque", "entreprise"], ["Acme", "null"], ["Beta", ""]], 3)
+    with pytest.raises(ExternalSourceError):
+        drop_rows_without(rows, ["siren"])
+    with pytest.raises(ExternalSourceError):
+        drop_rows_without(rows[:1] + rows[2:3], ["marque"])
 
 
 class FakeResponse:
@@ -2210,14 +2237,12 @@ def test_publicites_start_date(db_connection):
 
 
 def test_ad_airtime(db_connection):
-    """The "hors pub" columns leave out the classified ads (airtime and keywords said during them), the historical
-    columns are unchanged: the ad models, emission_jour and the shares rebuilt from 2025 (default start date 2026:
-    no ad in the other tests), then restored."""
+    """The airtime of the classified ads (ad_airtime_intervals, ad_airtime_program_day, emission_jour.pub_heures),
+    read by the nominal and provisional methods: the ad models and emission_jour rebuilt from 2025 (default start
+    date 2026: no ad in the other tests), then restored."""
     db_connection.rollback()
     models = [
-        "--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day", "--select", "keywords_hors_pub",
-        "--select", "emission_jour", "--select", "core_query_environmental_shares",
-        "--select", "homepage_environment_by_media_by_month",
+        "--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day", "--select", "emission_jour",
     ]
     run_dbt_command(["run", *models, "--full-refresh", "--vars", '{"ad_keyword_start_date": "2025-01-01"}'])
     try:
@@ -2245,40 +2270,12 @@ def test_ad_airtime(db_connection):
             """)
             emissions = cur.fetchall()
             cur.execute("""
-                SELECT k.start, k.number_of_keywords, h.number_of_keywords, h.number_of_keywords_climat,
-                       h.number_of_changement_climatique_constat, h.number_of_keywords_biodiversite
-                FROM public.keywords_hors_pub h
-                JOIN public.keywords k ON k.id = h.id AND k.start = h.start
-                ORDER BY k.start
-            """)
-            hors_pub = cur.fetchall()
-            cur.execute("""
                 SELECT COUNT(*),
-                       COUNT(*) FILTER (WHERE env_hors_pub_heures IS NULL OR climat_hors_pub_heures IS NULL
-                                        OR biodiversite_hors_pub_heures IS NULL OR ressources_hors_pub_heures IS NULL
-                                        OR pub_heures IS NULL),
-                       COUNT(*) FILTER (WHERE env_hors_pub_heures > env_heures OR pub_heures > volume_heures)
+                       COUNT(*) FILTER (WHERE pub_heures IS NULL),
+                       COUNT(*) FILTER (WHERE pub_heures > volume_heures)
                 FROM public.emission_jour
             """)
             emission_checks = cur.fetchone()
-            cur.execute("""
-                SELECT sum_duration_minutes, sum_duration_minutes_hors_pub, "% environnement total",
-                       "% environnement total hors pub", "% climat", "% climat hors pub", "% biodiversite",
-                       "% biodiversite hors pub", "% ressources", "% ressources hors pub"
-                FROM public.core_query_environmental_shares
-                WHERE "Program Metadata - Channel Name__channel_title" = 'Arte' AND start = '2025-01-27'
-            """)
-            shares = cur.fetchall()
-            cur.execute("""
-                SELECT avg, avg_hors_pub FROM public.homepage_environment_by_media_by_month
-                WHERE channel_title = 'Arte' AND start = '2025-01-01'
-            """)
-            homepage = cur.fetchall()
-            cur.execute("""
-                SELECT COUNT(*) FROM public.core_query_environmental_shares
-                WHERE "% environnement total hors pub" IS DISTINCT FROM "% environnement total"
-            """)
-            nb_weeks_changed = cur.fetchone()[0]
         db_connection.rollback()
         # the sponsorship of arte (the jingle and the OTHER fragment are left out), the four 30 s ads of france2
         # (Paris time, UTC+2)
@@ -2296,22 +2293,143 @@ def test_ad_airtime(db_connection):
         assert [(nom, float(volume), float(pub)) for nom, volume, pub in emissions] == [
             ("JT 13h", pytest.approx(40 / 60), pytest.approx(40 / 60 / 60)),
         ]
-        # the only keyword said during a classified ad: "climatique" of the arte segment of 20:50 (stored in UTC by
-        # the seed), its only direct keyword
-        assert hors_pub == [(datetime.datetime(2025, 2, 1, 19, 50), 1, 0, 0, 0, 0)]
         nb_rows, nb_null, nb_above = emission_checks
         assert nb_rows > 0 and nb_null == 0 and nb_above == 0
-        # Arte, week of 2025-01-27: 10 min of environment out of 65, 9 of climate; the 20 s window of "climatique"
-        # leaves the "hors pub" numerators; the sponsorship (20:51) is after the monitored programs: same
-        # denominator; the historical columns are unchanged
-        assert [tuple(map(float, row)) for row in shares] == [(
-            65, 65, pytest.approx(10 / 65), pytest.approx((10 - 1 / 3) / 65), pytest.approx(9 / 65),
-            pytest.approx((9 - 1 / 3) / 65), pytest.approx(0.0717948717948718), pytest.approx(0.0717948717948718),
-            pytest.approx(0.1076923076923077), pytest.approx(0.1076923076923077),
-        )]
-        assert nb_weeks_changed == 1
-        assert [tuple(map(float, row)) for row in homepage] == [
-            (pytest.approx(100 * 10 / 65), pytest.approx(100 * (10 - 1 / 3) / 65)),
-        ]
     finally:
         run_dbt_command(["run", *models, "--full-refresh"])
+
+
+def test_keywords_occurrence_methods(db_connection):
+    """The provisional and nominal methods, recomputed from public.keywords_occurrences (created by the import, absent
+    from the test database before this test): counts by 20 s window, hrfp, stop words, ads, program days and the new
+    columns of the shares. The occurrences are on the arte segment of 2025-02-01 20:50 (Paris) whose "climatique" is
+    said during the classified sponsorship (20:51:00 - 20:51:04, test_ad_airtime); the models are rebuilt from 2025,
+    then the table is dropped and the models restored."""
+    from sqlalchemy import create_engine
+
+    from postgres.schemas.models import Keywords_Occurrences
+
+    db_connection.rollback()
+    engine = create_engine(
+        f"postgresql://{os.getenv('POSTGRES_USER')}:{os.getenv('POSTGRES_PASSWORD')}@{os.getenv('POSTGRES_HOST')}:"
+        f"{os.getenv('POSTGRES_PORT')}/{os.getenv('POSTGRES_DB')}"
+    )
+    Keywords_Occurrences.__table__.create(engine, checkfirst=True)
+    segment_start = "2025-02-01 19:50:00+00"
+    segment_ms = int(datetime.datetime(2025, 2, 1, 19, 50, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+    # keyword, theme, seconds after the start of the segment, in a stop word
+    occurrences = [
+        # said during the sponsorship (20:51:03 Paris): out of nominal, kept by provisional (window 3)
+        ("climatique", "changement_climatique_constat", 63.084, False),
+        # a repetition in a stop word (window 0): out of provisional, kept by nominal
+        ("climatique", "changement_climatique_constat", 5, True),
+        # indirect, next to the direct biodiversity occurrence of window 2: counted as direct (hrfp)
+        ("naturelle", "biodiversite_concepts_generaux_indirectes", 25, False),
+        ("biodiversité", "biodiversite_concepts_generaux", 45, False),
+        # indirect without a direct occurrence of its subject nearby: not counted
+        ("pétrole", "ressources_indirectes", 110, False),
+    ]
+    rows = [
+        {
+            "id": f"pytest_occ_{i}",
+            "segment_id": "pytest_segment_arte",
+            "segment_start": segment_start,
+            "channel_name": "arte",
+            "channel_title": "Arte",
+            "channel_program": "28 minutes",
+            "channel_program_type": "Information - Magazine",
+            "program_metadata_id": None,
+            "country": "france",
+            "keyword": keyword,
+            "theme": theme,
+            "category": "",
+            "timestamp_ms": segment_ms + int(seconds * 1000),
+            "is_timestamp_estimated": False,
+            "char_start": i * 10,
+            "matched_text": keyword,
+            "context": keyword,
+            "context_keyword_start": 0,
+            "is_in_stop_word": in_stop_word,
+        }
+        for i, (keyword, theme, seconds, in_stop_word) in enumerate(occurrences)
+    ]
+    # before the start date (occurrences_start_date): left out
+    rows.append({**rows[0], "id": "pytest_occ_2024", "segment_id": "pytest_segment_2024",
+                 "segment_start": "2024-02-03 19:50:00+00",
+                 "timestamp_ms": segment_ms - 364 * 86400 * 1000})
+    with engine.begin() as conn:
+        conn.execute(Keywords_Occurrences.__table__.insert(), rows)
+    models = [
+        "--select", "keywords_occurrence_counts", "--select", "keywords_occurrence_program_day",
+        "--select", "core_query_environmental_shares", "--select", "homepage_environment_by_media_by_month",
+    ]
+    variables = '{"occurrences_start_date": "2025-01-01", "ad_keyword_start_date": "2025-01-01"}'
+    try:
+        run_dbt_command(["run", "--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day",
+                         "--vars", variables])
+        run_dbt_command(["run", *models, "--full-refresh", "--vars", variables])
+        with db_connection.cursor() as cur:
+            cur.execute("""
+                SELECT method, jour, channel_title, duration_minutes, is_ad_classified, number_of_keywords,
+                       number_of_keywords_climat, number_of_changement_climatique_constat,
+                       number_of_keywords_biodiversite, number_of_biodiversite_concepts_generaux,
+                       number_of_keywords_ressources
+                FROM public.keywords_occurrence_counts
+                ORDER BY method
+            """)
+            counts = cur.fetchall()
+            cur.execute("""
+                SELECT method, channel_program, ad_minutes, nb_weeks_ad_estimate, crise_env_minutes,
+                       climat_total_minutes, biodiversite_total_minutes, ressource_total_minutes
+                FROM public.keywords_occurrence_program_day
+                ORDER BY method
+            """)
+            program_days = cur.fetchall()
+            cur.execute("""
+                SELECT "% environnement total", "sum_duration_minutes_provisional", "% environnement total provisional",
+                       "% climat provisional", "% biodiversite provisional", "% ressources provisional",
+                       "sum_duration_minutes_nominal", "% environnement total nominal"
+                FROM public.core_query_environmental_shares
+                WHERE "Program Metadata - Channel Name__channel_title" = 'Arte' AND start = '2025-01-27'
+            """)
+            shares = cur.fetchall()
+            cur.execute("""
+                SELECT COUNT(*) FROM public.core_query_environmental_shares
+                WHERE "% environnement total provisional" IS NOT NULL
+            """)
+            nb_weeks_provisional = cur.fetchone()[0]
+            cur.execute("""
+                SELECT avg_provisional, avg_nominal FROM public.homepage_environment_by_media_by_month
+                WHERE channel_title = 'Arte' AND start = '2025-01-01'
+            """)
+            homepage = cur.fetchall()
+        db_connection.rollback()
+        # nominal: climate in window 0, biodiversity in windows 1 (hrfp) and 2; provisional: climate in window 3.
+        # The ads of arte are classified only up to 2000-01-02 (test_ad_coverage): nominal not meaningful
+        assert counts == [
+            ("nominal", datetime.date(2025, 2, 1), "Arte", 45, False, 3, 1, 1, 2, 2, 0),
+            ("provisional", datetime.date(2025, 2, 1), "Arte", 45, False, 3, 1, 1, 2, 2, 0),
+        ]
+        # the sponsorship is after the end of the program (20:50): no ad minutes; no classified day before: no
+        # estimate
+        assert program_days == [
+            ("nominal", "28 minutes", 0, 0, 1.0, pytest.approx(1 / 3), pytest.approx(2 / 3), 0),
+            ("provisional", "28 minutes", 0, 0, 1.0, pytest.approx(1 / 3), pytest.approx(2 / 3), 0),
+        ]
+        # the historical share is unchanged (65 minutes, 10 of environment); the new ones on the 45 minutes of the program day with
+        # occurrences; nominal empty as the ads are not classified
+        assert [tuple(None if v is None else float(v) for v in row) for row in shares] == [(
+            pytest.approx(10 / 65), 45, pytest.approx(1 / 45), pytest.approx(1 / 3 / 45), pytest.approx(2 / 3 / 45),
+            0, None, None,
+        )]
+        assert nb_weeks_provisional == 1
+        # 2025-02-01 is a Saturday: its week, the only one with occurrences, starts in January
+        assert [tuple(None if v is None else float(v) for v in row) for row in homepage] == [
+            (pytest.approx(100 / 45), None),
+        ]
+    finally:
+        with engine.begin() as conn:
+            Keywords_Occurrences.__table__.drop(conn, checkfirst=True)
+        run_dbt_command(["run", "--select", "ad_airtime_intervals", "--select", "ad_airtime_program_day"])
+        run_dbt_command(["run", *models, "--full-refresh"])
+        engine.dispose()

@@ -1,7 +1,8 @@
-summary: "Scripts shared by the flows: Docker runner and Mattermost alert."
+summary: "Scripts shared by the flows (Docker runner, Mattermost alert) and SQL queries run by hand (run_sql)."
 display_name: shared
 owners:
   - g/Admins
+  - g/Devs
 extra_perms:
   g/Admins: true
   g/Devs: true

@@ -262,6 +262,25 @@ The chunks of the week are first compared with the ads already in `advertising.a
 
 The comparisons of fingerprints of `chunk_identification` (a task per page of 1000 ads of the database) and `chunk_grouping` (a task per range of 500 chunks of the week, candidate search and comparison) run in the `AUDIO_WORKERS` processes (`s01_detection/tools/parallel.py`). The fingerprints of the week are given to them once, packed in numpy arrays (with the fork start method, the workers share them without copy). The garbage collector is frozen (`gc.freeze()`, `frozen_gc` of `parallel.py`) while a pool of workers lives, the audio processing pool included: otherwise the full collections of each worker write in the Python objects inherited from the main process (the chunks of the week), and each worker gets its own copy of them. `fragment_classification` stays in one process: its merges of groups that follow each other (`Classification: merging <n> couples of groups` in the logs) only visit the fragments of the two groups.
 
+### Read the detection chunks (DuckDB)
+At the end of each week processed, the detection saves every chunk of the week (ads or not) with its fingerprint in the advertising bucket, as a hive-partitioned Parquet dataset (`export_chunks_to_s3` in `e07_export_raw_data.py`), one folder per Paris day and channel:
+```
+chunks/year=2026/month=12/day=14/channel=tf1/week_2026-12-14.parquet
+```
+```sql
+CREATE SECRET (TYPE s3, KEY_ID '<BUCKET>', SECRET '<BUCKET_SECRET>', REGION 'fr-par', ENDPOINT 's3.fr-par.scw.cloud', URL_STYLE 'path');
+
+SELECT channel, day, count(*) AS nb_chunks, avg(duration_sec) AS mean_duration_sec
+FROM read_parquet('s3://<ADVERTISING_BUCKET_NAME>/chunks/**/*.parquet', hive_partitioning = true)
+WHERE year = 2026 AND month = 12
+GROUP BY ALL;
+```
+- `year`, `month`, `day` (numbers, no leading zero) and `channel` come from the path: a filter on them only opens the matching files. `peaks` and `pairs` hold almost all the size: leave them out of the `SELECT` when they are not needed.
+- `start_at` (UTC) is `start_sec` (epoch, seconds) as a timestamp. `fingerprint_hash` and `chunk_creator_hash` identify the parameters the chunk was computed with: only compare fingerprints with the same `fingerprint_hash`.
+- `week_start` is the Monday of the run that wrote the row. The 15 minutes margins around the shows make two weeks overlap around Monday midnight: this audio is in the files of both weeks. To count it once, keep the rows whose Paris day is in their week: `WHERE make_date(year, month, day) BETWEEN week_start AND week_start + 6`.
+- A new run of a week replaces its files. They are in `ONEZONE_IA`, not `GLACIER`, to stay readable.
+- The weeks processed before this format are still one JSON per week and channel in `GLACIER`, under `raw_chunks/year=/month=/day=<Monday>/channel=/chunks.json`: DuckDB can't read them before they are restored.
+
 ### Explore postgres data using Metabase - a BI tool
 ```
 docker compose up metabase -d
@@ -597,17 +616,25 @@ Env variables used :
 A stop word is compared with the text without case, punctuation or spacing (`detect_keywords.remove_stopword`): the transcription format of Mediatree changed in August 2026 (capitals, punctuation, `l 'isolation` instead of `l' isolation`), and the stop words saved before and after must match both formats.
 
 ### Stop word candidates from the ad detection
-Off by default (`AD_STOP_WORDS=true` to turn it on): the historical method of `public.keywords` must not depend on the ad detection, to stay comparable with the years before. The code is kept for a future corrected method.
+Off by default (`AD_STOP_WORDS=true` to turn it on). The historical method of `public.keywords` must not depend on the ad detection, to stay comparable with the years before: the import and the update (`update_pg_keywords`) never remove these stop words from `keywords` (`get_stop_words(..., exclude_ad_detection=True)`). They only set `is_in_stop_word` of `keywords_occurrences`, for the provisional method (see "Keyword occurrences" below).
 
-With `AD_STOP_WORDS=true`, the job also reads the words of the subtitles (`keywords.srt`) said during the classified ads of the advertising pipeline (`advertising.ad_occurrence` of the content types `AD_STOP_WORD_CONTENT_TYPES`) and saves the context of each keyword said in them (`CONTEXT_TOTAL_LENGTH` characters, cut inside the ad) when it was said in at least `AD_STOP_WORD_MIN_REPETITION` broadcasts (`stop_word/ad_stop_words.py`). They are saved with `validated = true` (an ad detected and classified is not reviewed again), `source = 'ad_detection'` and their `ad_id`: the next imports and updates leave them out of the keywords, like the other stop words. To list them: `SELECT * FROM stop_word WHERE source = 'ad_detection';`, to refuse one, see "Remove a stop word" below. A context already in the table is never overwritten, so a stop word refused by hand stays refused.
+With `AD_STOP_WORDS=true`, the job also reads the words of the subtitles (`keywords.srt`) said during the classified ads of the advertising pipeline (`advertising.ad_occurrence` of the content types `AD_STOP_WORD_CONTENT_TYPES`) and saves the context of each keyword said in them (`CONTEXT_TOTAL_LENGTH` characters, cut inside the ad) when it was said in at least `AD_STOP_WORD_MIN_REPETITION` broadcasts (`stop_word/ad_stop_words.py`). They are saved with `validated = true` (an ad detected and classified is not reviewed again), `source = 'ad_detection'` and their `ad_id`: they flag the occurrences of `keywords_occurrences` said in them (`is_in_stop_word`), not the keywords of `public.keywords`. To list them: `SELECT * FROM stop_word WHERE source = 'ad_detection';`, to refuse one, see "Remove a stop word" below. A context already in the table is never overwritten, so a stop word refused by hand stays refused.
 
-## Keywords said during the ads ("hors pub" columns)
-The ads found by the advertising pipeline (weekly detection, then the classification) are left out of new "hors pub" columns of the barometer, built by dbt; the historical columns keep the method of the years before, to compare with them. From the dbt var `ad_keyword_start_date` (default 2026-01-01), with the ads of the content types `ad_keyword_content_types` (default `AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER`):
-* their airtime leaves the denominator (`ad_airtime_intervals`, `ad_airtime_program_day`, `emission_jour.pub_heures`);
-* the keywords said during them leave the numerator (`keywords_hors_pub`, recomputed from `keywords.keywords_with_timestamp`; `public.keywords` is not changed);
-* the "hors pub" columns: `sum_duration_minutes_hors_pub` and `% ... hors pub` of `core_query_environmental_shares`, `avg_hors_pub` of `homepage_environment_by_media_by_month`, `..._hors_pub_heures` of `emission_jour` and `..._hors_pub_...` of `curated.emission_jour`.
+## Airtime of the ads
+The ads found by the advertising pipeline (weekly detection, then the classification) of the content types `ad_keyword_content_types` (default `AD,SPONSORSHIP,CHANNEL_PROMO,BUMPER`), from the dbt var `ad_keyword_start_date` (default 2026-01-01), give their airtime (`ad_airtime_intervals`, `ad_airtime_program_day`, `emission_jour.pub_heures`, `curated.emission_jour.duree_pub_min`), read by the nominal and provisional methods (below). The historical columns keep the method of the years before, to compare with them; the stop words saved from the ads (above, off by default) do not change them. Rebuilt in full at each run: an ad classified or corrected late changes the figures at the next run. See `my_dbt_project/README.md`.
 
-These models are rebuilt in full at each run (the incremental ones in their window, in full on the first day of each month): an ad classified or corrected late changes the figures at the next run, with no reprocessing of the keywords. See `my_dbt_project/README.md`. The stop words saved from the ads (above, off by default) would change the historical columns too, for the segments imported or updated after they are saved.
+## Keyword occurrences (provisional and nominal methods)
+Two methods without the biases of the historical one (a repetition counted once, the timestamp of the first occurrence given to the others) are computed by dbt from `public.keywords_occurrences`: one row per occurrence of a keyword in the raw transcript of a segment (lowercase, `<unk>` removed), repetitions included, each with the time of its own subtitle word (`timestamp_ms`, estimated in proportion to its position when no word of the srt is aligned: `is_timestamp_estimated`), the `OCCURRENCE_CONTEXT_CHARS` (default 150) characters around it (`context`) and `is_in_stop_word`, true when a validated stop word of any source (the ad detection included) said in the transcript covers it. French segments only. `public.keywords` and its counts are not changed.
+
+* **provisional**: the occurrences outside the stop words, the ad airtime estimated (average of the last 8 classified weeks of the same program and weekday) left out of the denominator. The short term estimate, while the ads are not classified yet.
+* **nominal**: every occurrence (no stop word), except those said during a classified ad, the real ad airtime left out. Meaningful only for the days whose ads are classified (`advertising.ad_coverage.classified_until`).
+
+Environment variables of the import (`api_import.py`):
+* KEYWORDS_OCCURRENCES (boolean): default false - the import also writes the occurrences of the days it reads from S3. On in production: input `keywords_occurrences` of the Windmill flows `barometre` and `barometre-catchup`, true by default (the Kestra copies, no longer run, keep false). An error there is logged and never stops the write of `keywords`. Occurrences cost about as much as the historical detection: the detection step takes about twice as long.
+* OCCURRENCES_ONLY (boolean): default false - the import writes only the occurrences (`keywords` and `time_monitored` are not changed): catch-up of past days from S3 with `START_DATE`, `NUMBER_OF_PREVIOUS_DAYS` and `CHANNEL`, without rewriting `keywords` with today's stop words. The occurrences of the segments read are replaced (no duplicate on a second run).
+* UPDATE_OCCURRENCES_STOP_WORDS (boolean): default false - with `UPDATE=true`, recomputes only `is_in_stop_word` of the saved occurrences from their `context` with the current validated stop words (`START_DATE_UPDATE`, `END_DATE`, `CHANNEL`), to run after the stop word job. No row is deleted, `keywords` is not changed.
+
+dbt: `keywords_occurrence_counts` (counts per segment and method, 20 s windows and hrfp as the historical method) and `keywords_occurrence_program_day` (minutes per program day and method, with the ad minutes) give the columns `..._provisional` and `..._nominal` of `core_query_environmental_shares` and `avg_provisional`, `avg_nominal` of `homepage_environment_by_media_by_month`, from the dbt var `occurrences_start_date` (default 2026-01-01). See `my_dbt_project/README.md`. Not to be read before the catch-up of the occurrences of 2026 is done.
  
 ## Remove a stop word
 To remove a false positive, we set to false the `validated` attribute :

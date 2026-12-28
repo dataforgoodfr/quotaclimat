@@ -20,6 +20,13 @@ from quotaclimat.data_processing.mediatree.config import (
     get_keywords_url,
 )
 from quotaclimat.data_processing.mediatree.update_pg_keywords import update_keywords
+from quotaclimat.data_processing.mediatree.keywords_occurrences import (
+    get_occurrences_df,
+    is_keywords_occurrences_enabled,
+    is_occurrences_only,
+    save_occurrences,
+    update_occurrences_stop_word_flag,
+)
 from quotaclimat.data_processing.mediatree.channel_program import get_programs
 from quotaclimat.data_processing.mediatree.stop_word.main import get_all_stop_word, get_stop_words
 from quotaclimat.data_processing.mediatree.api_import_utils.db import get_last_date_and_number_of_delay_saved_in_keywords, KeywordLastStats, get_delay_date
@@ -87,6 +94,14 @@ async def update_pg_data(exit_event):
         logging.warning(f"Updating already saved data for channel {channel} from Postgresql from date {start_date} - env variable START_DATE_UPDATE until {end_date} - you can use END_DATE to set it (optional)")
         
         session = get_db_session()
+        if os.environ.get("UPDATE_OCCURRENCES_STOP_WORDS", "false") == "true":
+            # keywords_occurrences only: is_in_stop_word recomputed with every validated stop word
+            logging.warning(f"Update - UPDATE_OCCURRENCES_STOP_WORDS to true: only is_in_stop_word of keywords_occurrences from {start_date} to {end_date}")
+            stop_words_all = get_stop_words(session, validated_only=True, country=country)
+            update_occurrences_stop_word_flag(session, stop_words_all, start_date=start_date, end_date=end_date,
+                                              channel=channel, country=country)
+            exit_event.set()
+            return
         update_keywords(session, batch_size=batch_size, start_date=start_date, program_only=program_only, end_date=end_date,\
                         channel=channel, empty_program_only=empty_program_only
                         ,stop_word_keyword_only=stop_word_keyword_only, biodiversity_only=biodiversity_only
@@ -146,7 +161,14 @@ async def get_and_save_s3_data_to_pg(exit_event):
                     logging.info(f"Using all channels for country {country.name} from config")
                     channels = country.channels
 
-                stop_words = get_stop_words(session, validated_only=True, country=country)
+                # historical method (keywords): without the stop words of the ad detection
+                stop_words = get_stop_words(session, validated_only=True, country=country, exclude_ad_detection=True)
+                # keywords_occurrences: every stop word, for its flag is_in_stop_word (provisional calculation)
+                write_occurrences = is_keywords_occurrences_enabled()
+                occurrences_only = is_occurrences_only()
+                stop_words_all = get_stop_words(session, validated_only=True, country=country) if write_occurrences else []
+                if occurrences_only:
+                    logging.warning("OCCURRENCES_ONLY to true: only keywords_occurrences is written, keywords and time_monitored are not changed")
                 
                 (start_date, number_of_previous_days) = get_start_time_to_query_from(session, country=country)
                 (start_date_to_query, end_date) = get_start_end_date_env_variable_with_default(start_date, minus_days=number_of_previous_days)
@@ -157,7 +179,17 @@ async def get_and_save_s3_data_to_pg(exit_event):
                         try:
                             logging.info("Querying day %s for channel %s" % (day, channel))
                             df_channel_for_a_day = read_folder_from_s3(date=day, channel=channel, country=country)
-                            if(df_channel_for_a_day is not None):
+                            if(df_channel_for_a_day is not None and write_occurrences):
+                                # before transform_raw_keywords, which changes the rows of the dataframe. An error here
+                                # never stops keywords, the historical method
+                                try:
+                                    df_occurrences = get_occurrences_df(df_channel_for_a_day.copy(), stop_words=stop_words_all,
+                                                                        df_programs=df_programs, country=country)
+                                    save_occurrences(df_occurrences, conn)
+                                    del df_occurrences
+                                except Exception as err:
+                                    logging.error(f"keywords_occurrences not saved for {channel} - day {day}: {err}")
+                            if(df_channel_for_a_day is not None and not occurrences_only):
                                 # count how many rows are in the dataframe and save it to postgresql inside a new table called time_monitor
                                 save_time_monitored(number_of_rows=len(df_channel_for_a_day),day=day, channel=channel, country=country.name,session=session)
 

@@ -25,7 +25,8 @@
 ### the ads of their period are removed, only kept in memory.
 ### Writing: one transaction per day for the ingestion (a day is in the table whole or not at all, rolled back on
 ### failure), one UPDATE per period for the ads (a period is cleaned whole or not at all). A stopped run keeps the
-### days and periods done before: rerun with MODE=resume.
+### days and periods done before: rerun with MODE=resume. A day missing in S3, of a period or of a margin, is
+### skipped with a warning; more than s3_utils.MAX_MISSING_DAYS (2) in a run fail it after the report.
 
 ### given following environment variables
 ### - THEMATIC (mandatory): keywords and periods fetched in yaml (period start included, end excluded)
@@ -183,6 +184,7 @@ def run() -> None:
 
     counter_to_ingest = 0
     n_excluded = 0  # thematic chunks dropped: keywords only inside exclusions
+    missing_days = set()  # days missing in S3, of the periods and of the margins (s3_utils.check_missing_days)
     ingested = 0 # only in DRY_RUN = False
     stopped_day = None
 
@@ -207,7 +209,8 @@ def run() -> None:
         try:
             # 1. Thematic chunks and their neighbours
             day_to_ingest_df, n_excluded_day = s3_utils.find_thematic_chunks_and_adjacent(
-                _con, day, COUNTRY_CONF, S3_BUCKET_NAME, kw_list, exclusions, channel_titles)
+                _con, day, COUNTRY_CONF, S3_BUCKET_NAME, kw_list, exclusions, channel_titles,
+                missing_days=missing_days)
             n_excluded += n_excluded_day
             if n_excluded_day:
                 logging.info(f"[S3] {day}: {n_excluded_day} chunks dropped (keywords only inside exclusions)")
@@ -260,11 +263,11 @@ def run() -> None:
             logging.info("[ADS] No period with new chunks (is_ad NULL): no ad to remove, no row to update")
         for period in periods_to_recompute:
             margin_chunks = s3_utils.read_margin_chunks(_con, period, COUNTRY_CONF, S3_BUCKET_NAME, kw_list,
-                                                        exclusions, channel_titles)
+                                                        exclusions, channel_titles, missing_days)
             s3_utils.remove_ads_in_period(_con, table, period, margin_chunks, kw_list, exclusions, HIGH_RISK_OF_ADS)
 
     ### Checking results
-    s3_utils.check_thematic_s3(_con, table, DRY_RUN, n_excluded)
+    s3_utils.check_thematic_s3(_con, table, DRY_RUN, n_excluded, missing_days)
     logging.info("[END RUN]")
 
 

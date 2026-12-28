@@ -21,6 +21,9 @@ from app.country import (
 
 from app.pg_utils import *
 
+# from `country`, like pg_utils: the objects of `app.country` are not equal to its own
+from country import EXTENDED_FRANCE_COUNTRY, GERMANY_COUNTRY
+
 
 def save_to_pg(df, table, conn):
     number_of_elements = len(df)
@@ -169,6 +172,49 @@ def test_get_keywords_for_a_day_and_channel_ignore_id():
     output = output._to_pandas()
     dataframe_to_save = dataframe_to_save._to_pandas()
     pd.testing.assert_frame_equal(dataframe_to_save, output, check_like=True)
+
+
+@pytest.mark.parametrize(
+    "country, country_name, channel_name, expected_ids",
+    [
+        # RRS only imports the climate segments of the extended perimeter
+        (EXTENDED_FRANCE_COUNTRY, "france", "lcp", ["climate"]),
+        (FRANCE_COUNTRY, "france", "itele", ["climate"]),
+        (GERMANY_COUNTRY, "germany", "daserste", ["biodiversity", "climate"]),
+    ],
+)
+def test_get_keywords_climate_only_countries(
+    country, country_name, channel_name, expected_ids
+):
+    create_tables()
+    session = get_db_session()
+    empty_tables(session)
+    start = pd.to_datetime("2024-12-12 10:10:10")
+    rows = [
+        {
+            "id": id,
+            "start": start,
+            "plaintext": "hello world",
+            "channel_name": channel_name,
+            "channel_title": channel_name,
+            "number_of_keywords": 2,
+            "number_of_keywords_climat": number_of_keywords_climat,
+            "channel_program_type": "program_type",
+            "channel_program": "program",
+            "country": country_name,
+        }
+        for id, number_of_keywords_climat in [("climate", 1), ("biodiversity", 0)]
+    ]
+    assert save_to_pg(pd.DataFrame(rows), table=keywords_table, conn=connect_to_db()) == 2
+
+    by_day = get_keywords_for_a_day_and_channel(
+        session, date=start, country=country, channel_name=channel_name
+    )
+    by_period = get_keywords_for_period_and_channels(
+        session, date_start=start, date_end=start, channels=[channel_name], country=country
+    )
+    assert sorted(by_day["id"].tolist()) == expected_ids
+    assert sorted(by_period["id"].tolist()) == expected_ids
 
 
 def test_get_labelstudio_ids():

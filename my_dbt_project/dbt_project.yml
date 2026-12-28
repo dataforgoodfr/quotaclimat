@@ -170,10 +170,9 @@ vars:
     - {channel_name: france24}
     - {channel_name: france2, from_hour: 20, to_hour: 6}
     - {channel_name: fr3-idf, from_hour: 20, to_hour: 6}
-  # "Hors pub" columns of the barometer (the historical columns are unchanged): the ads of the content types
-  # ad_keyword_content_types from ad_keyword_start_date leave the airtime analysed (ad_airtime_intervals,
-  # ad_airtime_program_day, emission_jour.pub_heures) and their keywords the counts (keywords_hors_pub).
-  # false: no ad interval, the "hors pub" columns equal the historical ones
+  # Classified ads (ad_keyword_content_types from ad_keyword_start_date): their airtime (ad_airtime_intervals,
+  # ad_airtime_program_day, emission_jour.pub_heures) and the occurrences said during them, left out of the nominal
+  # method (keywords_occurrence_counts). false: no ad interval
   ad_airtime_excluded: true
-  # Duration of the windows of the keyword counts (detect_keywords.py), recomputed by keywords_hors_pub
+  # Duration of the windows of the keyword counts (detect_keywords.py), recomputed by keywords_occurrence_counts
   keyword_window_sec: 20

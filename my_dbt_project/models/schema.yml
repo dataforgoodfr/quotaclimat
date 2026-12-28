@@ -14,11 +14,17 @@ models:
         tests:
           - not_null
 
-      - name: avg_hors_pub
+      - name: avg_provisional
         description: >
-          avg without the classified ads (from ad_keyword_start_date): their airtime left out of the denominator
-          (ad_airtime_program_day), the keywords said during them of the numerator (keywords_hors_pub). Equal to
-          avg where no ad is detected. Empty on the months built before the column, until a full refresh.
+          The same share with the provisional method (keywords_occurrence_program_day): occurrences outside the stop
+          words (every source), estimated ad airtime out of the denominator. Empty before occurrences_start_date and
+          without occurrences; not to be read before the catch-up of 2026.
+
+      - name: avg_nominal
+        description: >
+          The same share with the nominal method (keywords_occurrence_program_day): every occurrence except those said
+          during a classified ad, the real ad airtime out of the denominator. Empty unless every week of the month has
+          its ads classified (ad_coverage); on the 'Aucun' row, unless every channel of the month has it.
 
       - name: channel_title
         description: "Channel_Title"
@@ -71,20 +77,34 @@ models:
         description: 'Original: % ressources constat'
       - name: ressources_solutions_pct
         description: 'Original: % ressources solutions'
-      - name: sum_duration_minutes_hors_pub
+      - name: sum_duration_minutes_provisional
         description: >
-          sum_duration_minutes without the classified ads (ad_airtime_program_day): the denominator of the "hors pub"
-          shares. The other columns keep the historical method, to compare with the years before.
-      - name: '% environnement total hors pub'
+          Denominator of the provisional shares (keywords_occurrence_program_day): duration of the program days with at least
+          one segment kept by the method, minus their ad minutes. Occurrences outside the stop words (every source), estimated ad airtime out of the denominator; empty without occurrences.
+      - name: '% environnement total provisional'
         description: >
-          % environnement total without the classified ads: their airtime out of the denominator
-          (sum_duration_minutes_hors_pub), the keywords said during them out of the numerator (keywords_hors_pub).
-      - name: '% climat hors pub'
-        description: '% climat without the classified ads, like % environnement total hors pub.'
-      - name: '% biodiversite hors pub'
-        description: '% biodiversite without the classified ads, like % environnement total hors pub.'
-      - name: '% ressources hors pub'
-        description: '% ressources without the classified ads, like % environnement total hors pub.'
+          % environnement total with the provisional method: occurrences outside the stop words (every source), estimated ad airtime out of the denominator; empty without occurrences. Not to be read before the catch-up of the occurrences of
+          2026.
+      - name: '% climat provisional'
+        description: '% climat with the provisional method, like % environnement total provisional.'
+      - name: '% biodiversite provisional'
+        description: '% biodiversite with the provisional method, like % environnement total provisional.'
+      - name: '% ressources provisional'
+        description: '% ressources with the provisional method, like % environnement total provisional.'
+      - name: sum_duration_minutes_nominal
+        description: >
+          Denominator of the nominal shares (keywords_occurrence_program_day): duration of the program days with at least
+          one segment kept by the method, minus their ad minutes. Every occurrence except those said during a classified ad, the real ad airtime out of the denominator; empty unless the ads of every program day of the week are classified (ad_coverage).
+      - name: '% environnement total nominal'
+        description: >
+          % environnement total with the nominal method: every occurrence except those said during a classified ad, the real ad airtime out of the denominator; empty unless the ads of every program day of the week are classified (ad_coverage). Not to be read before the catch-up of the occurrences of
+          2026.
+      - name: '% climat nominal'
+        description: '% climat with the nominal method, like % environnement total nominal.'
+      - name: '% biodiversite nominal'
+        description: '% biodiversite with the nominal method, like % environnement total nominal.'
+      - name: '% ressources nominal'
+        description: '% ressources with the nominal method, like % environnement total nominal.'
 
   - name: core_query_environmental_shares_i8n
     description: >
@@ -547,6 +567,15 @@ models:
           of advertising.ad.prediction, trimmed), e.g. "Clio E-Tech", "livret A". NULL when the model gave none
           (ad promoting the brand itself, product not identified; "null" / "none" answers count as none). Not
           normalised: the same product can be spelled several ways. Not changed by a manual brand correction.
+          Break on 2026-01-01: the ads of 2026 are classified by a prompt that also gives product_type and keeps
+          product_name for actual product names, so it is less often filled than in 2025.
+      - name: product_type
+        description: >-
+          Type of the product or service advertised, as given by the classification model (product_type of the
+          ad_type entry of advertising.ad.prediction, trimmed), e.g. "assurance habitation", "barre chocolatée",
+          "console de jeux vidéo". Filled from 2026-01-01: the ads of 2026 are classified by a prompt that gives
+          it, NULL for those of 2025. NULL too when the model gave none ("null" / "none" answers count as none). Free text,
+          not normalised. Not changed by a manual brand correction.
       - name: mesinfo_distance_sec
         description: >
           Distance in seconds (absolute value) to the nearest validated misinformation on the same
@@ -903,10 +932,10 @@ models:
 
   - name: ad_airtime_intervals
     description: >
-      Ad breaks left out of the "hors pub" columns of the barometer: one row per interval of a channel covered by
+      Ad breaks of the classified ads: one row per interval of a channel covered by
       occurrences of ads of the content types ad_keyword_content_types (classified ads), overlapping occurrences
-      merged, from ad_keyword_start_date. Their airtime leaves the denominator (ad_airtime_program_day,
-      emission_jour.pub_heures) and the keywords said during them the numerator (keywords_hors_pub). Any channel with ad detection, radios included. Empty when the advertising tables are
+      merged, from ad_keyword_start_date. Their airtime gives ad_airtime_program_day and emission_jour.pub_heures,
+      the occurrences said during them are left out of the nominal method (keywords_occurrence_counts). Any channel with ad detection, radios included. Empty when the advertising tables are
       missing from the database or when the var ad_airtime_excluded is false. Built in models/dashboards (not
       models/advertising) for the first dbt run of entrypoints/dbt.sh, which excludes models/advertising.
     columns:
@@ -932,9 +961,8 @@ models:
   - name: ad_airtime_program_day
     description: >
       Ad minutes of each monitored program of public.program_metadata and each day: ad_airtime_intervals cut to the
-      program slot. Subtracted from program_metadata.duration_minutes for the "hors pub" columns of
-      core_query_environmental_shares and homepage_environment_by_media_by_month (the historical columns are
-      unchanged). jour is the day whose weekday is program_metadata.weekday (the slot
+      program slot. Subtracted from program_metadata.duration_minutes by the nominal method, and averaged for the
+      estimate of the provisional method (keywords_occurrence_program_day). jour is the day whose weekday is program_metadata.weekday (the slot
       runs from its start that day to its end, the day after for a program ending after midnight), joined to
       CAST(keywords.start AS date) like the weekday. Only the programs and days with ads. The incremental models
       that read it only recompute their window: a full refresh brings the ad minutes of older weeks.
@@ -954,30 +982,84 @@ models:
         tests:
           - not_null
 
-  - name: keywords_hors_pub
+  - name: keywords_occurrence_counts
     description: >
-      Keyword counts of public.keywords without the keywords said during a classified ad (ad_airtime_intervals):
-      one row per segment with at least one such keyword, French channels, from ad_keyword_start_date. Read as
-      COALESCE(keywords_hors_pub.<count>, keywords.<count>) by the "hors pub" columns of
-      core_query_environmental_shares, homepage_environment_by_media_by_month and emission_jour. Rebuilt in full at
-      each run: an ad classified or corrected late changes its segments at the next run (the incremental models
-      that read it recompute their window, a full refresh the older weeks). The 20 s windows are recomputed from
-      keywords_with_timestamp as detect_keywords.get_themes_keywords_duration does, with and without the keywords
-      said during an ad; the stored count is lowered by the windows lost. A keyword turned direct (hrfp) stays
-      direct only if another direct keyword of its subject is left within one window.
+      Keyword counts of the provisional and nominal methods, recomputed from public.keywords_occurrences (one row per
+      occurrence of the raw transcript, repetitions included, each with its own timestamp): one row per method and
+      segment with at least one occurrence kept, French segments from occurrences_start_date (default 2026-01-01).
+      provisional keeps the occurrences outside the stop words (is_in_stop_word false, every source of stop words);
+      nominal keeps every occurrence except those said during a classified ad (ad_airtime_intervals). Counts as
+      detect_keywords.get_themes_keywords_duration: number of 20 s windows of the segment holding a direct
+      occurrence of the themes; an indirect occurrence counts as direct (hrfp) next to a direct occurrence of its
+      subject kept by the method. The hard-coded rules of remove_stopwords are not applied. Rebuilt in full at each
+      run; empty when public.keywords_occurrences does not exist. ad_coverage is read as built by the previous run
+      (the advertising models run after this one in entrypoints/dbt.sh).
     columns:
-      - name: id
-        description: public.keywords.id of the segment.
+      - name: method
+        description: provisional or nominal.
         tests:
           - not_null
-      - name: start
-        description: public.keywords.start of the segment.
+          - accepted_values:
+              arguments:
+                values: ['provisional', 'nominal']
+      - name: segment_id
+        description: public.keywords_occurrences.segment_id, the id the segment has in public.keywords.
         tests:
           - not_null
+      - name: segment_start
+        description: Start of the segment.
+        tests:
+          - not_null
+      - name: jour
+        description: Day of the segment, Paris time.
+      - name: program_metadata_id
+        description: >
+          public.program_metadata.id of the program (channel, program, type, weekday and grid dates, as
+          core_query_environmental_shares). Empty for a segment outside the grid.
+      - name: is_ad_classified
+        description: The ads of the channel are classified up to this day (ad_coverage.classified_until).
       - name: number_of_keywords
-        description: number_of_keywords without the keywords said during an ad; the other number_of_* columns likewise.
+        description: >
+          Windows of 20 s with a direct occurrence kept by the method; the other number_of_* columns likewise for their
+          themes, as in public.keywords.
         tests:
           - not_null
+
+  - name: keywords_occurrence_program_day
+    description: >
+      Program days of the provisional and nominal methods (keywords_occurrence_counts): one row per method, monitored
+      program of public.program_metadata and day (Paris) with at least one segment kept by the method, as the
+      historical dashboards count a program day only when it has a keyword segment. Read by the provisional and
+      nominal columns of core_query_environmental_shares and homepage_environment_by_media_by_month.
+    columns:
+      - name: method
+        description: provisional or nominal.
+        tests:
+          - not_null
+      - name: program_metadata_id
+        description: public.program_metadata.id of the program.
+        tests:
+          - not_null
+      - name: jour
+        description: Day, Paris time.
+        tests:
+          - not_null
+      - name: is_ad_classified
+        description: Every segment of the day is on a day whose ads are classified (ad_coverage).
+      - name: ad_minutes
+        description: >
+          Ad minutes subtracted from duration_minutes. nominal: the classified ads of that day
+          (ad_airtime_program_day). provisional: estimate, average of ad_airtime_program_day of the same program
+          (same weekday) over the last occurrences_ad_estimate_weeks (default 8) classified days before it, a
+          classified day without ad counting 0; 0 without any.
+        tests:
+          - not_null
+      - name: nb_weeks_ad_estimate
+        description: Number of classified days averaged by the provisional estimate (0 for nominal or without any).
+      - name: crise_env_minutes
+        description: >
+          Minutes of environment (windows of number_of_keywords, 20 s each); the other ..._minutes columns likewise
+          for their counts.
 
   - name: ad_tunnels
     description: >
@@ -1223,25 +1305,8 @@ models:
       - name: pub_heures
         description: >
           Airtime of the classified ads in the slots that day, in hours (ad_airtime_intervals: content types
-          ad_keyword_content_types, from ad_keyword_start_date), included in volume_heures: volume_heures -
-          pub_heures is the denominator of the "hors pub" shares. 0 before, on the channels without ad detection
+          ad_keyword_content_types, from ad_keyword_start_date), included in volume_heures. 0 before, on the channels without ad detection
           and on the weeks not classified yet. Empty on the days built before the column, until a full refresh.
-      - name: env_hors_pub_heures
-        description: >
-          env_heures without the keywords said during a classified ad (keywords_hors_pub). Equal to env_heures
-          where no ad is detected. Empty on the days built before the column, until a full refresh.
-      - name: climat_hors_pub_heures
-        description: >
-          climat_heures without the keywords said during a classified ad (keywords_hors_pub). Equal to climat_heures
-          where no ad is detected. Empty on the days built before the column, until a full refresh.
-      - name: biodiversite_hors_pub_heures
-        description: >
-          biodiversite_heures without the keywords said during a classified ad (keywords_hors_pub). Equal to biodiversite_heures
-          where no ad is detected. Empty on the days built before the column, until a full refresh.
-      - name: ressources_hors_pub_heures
-        description: >
-          ressources_heures without the keywords said during a classified ad (keywords_hors_pub). Equal to ressources_heures
-          where no ad is detected. Empty on the days built before the column, until a full refresh.
 
   - name: pub_annonceur_emission_jour
     description: >

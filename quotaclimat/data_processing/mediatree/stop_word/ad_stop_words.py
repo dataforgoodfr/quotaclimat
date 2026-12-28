@@ -13,9 +13,9 @@ They are saved with validated = true (AD_STOP_WORD_VALIDATED, default true: used
 review), source 'ad_detection' and their ad. A context already in stop_word is left as it is (insert or do nothing
 on its id, the hash of the context): a stop word refused by hand (validated false) stays refused.
 
-The stop words change public.keywords, the keywords of the historical method; the dbt models "hors pub"
-(keywords_hors_pub, ad_airtime_intervals) remove the classified ads on top of them. The stop words also work where
-the ads are not known: the weeks not classified yet and the channels without ad detection.
+They never change public.keywords (the historical method leaves out the stop words of source ad_detection): they
+set is_in_stop_word of public.keywords_occurrences, for the provisional method, which also works where the ads are
+not classified yet and on the channels without ad detection.
 """
 
 import logging

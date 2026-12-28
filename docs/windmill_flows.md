@@ -13,11 +13,11 @@ One workspace (`WINDMILL_WORKSPACE`), one folder per Kestra namespace:
 | `f/quotaclimat` | `quotaclimat` | `barometre`, `barometre_catchup`, `barometre_i18n`, `dbt`, `dbt_analytics`, `main_pipeline`, `metabase_sync`, `export_report_data`, `mediatree_bucket_retention` (Windmill only, see [below](#mediatree-bucket-retention)), `stop_word` (Windmill only, see [below](#stop-word)) |
 | `f/advertising` | — | `s04_e03_split_ad_occs_by_transcript` (Windmill only, see [below](#advertising-split-by-transcript)) |
 | `f/corlab` | `corlab` | `pipeline` |
-| `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test` |
+| `f/quotaclimat_dev` | `quotaclimat-dev` | `barometre`, `main_pipeline`, `alert_test`, `glitchtip_log_test`, `scaleway_job` (Windmill only, see [below](#heavy-steps-on-scaleway-serverless-jobs)) |
 | `f/rrs` | `rrs` | `extended_perimeter`, `rrs_climate`, `rrs_insecurity`, `rrs_pollution`, `rrs_purchase_power`, `pulsar_themes` |
 | `f/rrs_dev` | `rrs-dev` | same as `f/rrs` |
 | `f/thematic_extracts` | — | `thematic_articles` (press, `print_media_db`) and `thematic_s3` (audiovisual, S3 transcripts with the ads removed, `barometre`): light thematic tables of the schema `thematic_extracts`, configured by `thematic_jobs_config.yml` (Windmill only, no schedule, run by hand; entrypoints `entrypoints/thematic_articles.sh`, migrations of `alembic_factiva.ini`, and `entrypoints/thematic_s3.sh`) |
-| `f/shared` | — | `docker_run` (runs a container) and `mattermost_alert` (failure alert) |
+| `f/shared` | — | `docker_run` (runs a container), `scaleway_run` (runs a container on Scaleway Serverless Jobs, see [below](#heavy-steps-on-scaleway-serverless-jobs)), `mattermost_alert` (failure alert) and the flow `run_sql` (Windmill only, see [below](#sql-queries-by-hand)) |
 | `f/secrets` | — | one secret variable per Kestra secret (not in the repository, see [Secrets](#secrets)) |
 
 Flow names are the Kestra ids with `_` instead of `-` (`rrs/rrs-pollution` → `f/rrs/rrs_pollution`). In the repository, a flow is a folder `f/<folder>/<name>__flow/` holding `flow.yaml` and, for inline Python steps, the `.py` file and its `.lock`. A shared script is `f/shared/<name>.py` with `<name>.script.yaml` (arguments, description) and `<name>.script.lock` (pinned dependencies).
@@ -47,7 +47,7 @@ The CLI version is read from `windmill_version` (`ansible/roles/windmill/default
 
 1. **Secrets** (`tasks/secrets.yml`): every entry of `kestra_secrets` and `kestra_secrets_dev` (`ansible/playbook.yml`, read from `.env.secrets`) is written as the secret variable `f/secrets/<NAME>`, through the Windmill API. A variable is written only when it is missing or its value changed. Entries left empty in `.env.secrets` are skipped and listed ("Empty, skipped: ..."). The groups of `windmill_secrets_folder_perms` (`ansible/roles/windmill/defaults/main.yml`, today `g/Devs` and `g/Operators`, read-only) are added to the permissions of the folder `f/secrets` (see [Who can read the secrets](#who-can-read-the-secrets)).
 2. **SMTP** (`tasks/smtp.yml`): the instance's invitation emails use the Brevo account of GlitchTip, with `WINDMILL_FROM_EMAIL` as sender (see `infrastructure/Readme.md`, "Orchestrator deployment").
-3. **Assignable worker tags** (`tasks/custom_tags.yml`): the tags of `windmill_custom_tags` (`ansible/roles/windmill/defaults/main.yml`, today `dbt_serial`) are added to the instance setting `custom_tags` (Instance settings → Workers → Assignable tags), keeping the tags already there. Without it, only a superadmin can run a step carrying such a tag: a flow started by hand by another user fails with `Tag dbt_serial is not included in the allowed CUSTOM_TAGS, which only super admins can go beyond`, while the schedules, deployed with the superadmin token, still pass.
+3. **Assignable worker tags** (`tasks/custom_tags.yml`): the tags of `windmill_custom_tags` (`ansible/roles/windmill/defaults/main.yml`, today `dbt_serial` and `pdp_serial`) are added to the instance setting `custom_tags` (Instance settings → Workers → Assignable tags), keeping the tags already there. Without it, only a superadmin can run a step carrying such a tag: a flow started by hand by another user fails with `Tag dbt_serial is not included in the allowed CUSTOM_TAGS, which only super admins can go beyond`, while the schedules, deployed with the superadmin token, still pass.
 4. **Flows and scripts** (`tasks/flows.yml`, also done by GitHub Actions at each merge, see above): `infrastructure/windmill/` is copied to the server and pushed with the Windmill CLI (`wmill sync push`, version pinned to the server's), run in a `node` container on the `windmill-internal` network.
 
 They need `WINDMILL_TOKEN` (a token of a **superadmin**, since SMTP and the assignable tags are instance settings: account settings → Tokens) and `WINDMILL_WORKSPACE` (the workspace **id**, e.g. `quotaclimat`, not its display name) in `.env.secrets`. The workspace is created once by hand in the UI.
@@ -55,7 +55,7 @@ They need `WINDMILL_TOKEN` (a token of a **superadmin**, since SMTP and the assi
 `wmill sync push` makes the workspace match the repository, **deletions included**, but only in the folders listed in `infrastructure/windmill/wmill.yaml` (`includes`). Flows, scripts and schedules are synced; variables and resources are left out. So:
 
 - never create or edit a flow or a schedule **in the Windmill UI** in these folders: the next deploy (any merge on `main` touching `infrastructure/windmill/`) overwrites or deletes it. Flows are created and changed in the repository (`infrastructure/windmill/f/...`), then deployed. The copy on the server (`/opt/services/windmill/workspace/`) is recreated at each deploy: do not edit it either. Outside these folders (e.g. a personal script under `u/<user>/`), the UI can be used freely;
-- the access to each folder is set by group in its `folder.meta.yaml` and pushed with the flows (`skipFolders: false`): `g/Admins` is in `owners` (admin) and also in `extra_perms` with `true` (Windmill rejects an owner without write permission), `g/Devs` has write (`extra_perms: true`) and `g/Operators` is viewer (`extra_perms: false`). The three groups must exist in the workspace before the deploy (names are case-sensitive); a permission changed by hand in the UI is overwritten at the next deploy;
+- the access to each folder is set by group in its `folder.meta.yaml` and pushed with the flows (`skipFolders: false`): `g/Admins` is in `owners` (admin) and also in `extra_perms` with `true` (Windmill rejects an owner without write permission), `g/Devs` has write (`extra_perms: true`) and `g/Operators` is viewer (`extra_perms: false`). In `f/shared`, `g/Devs` is also in `owners`: approving a run of `run_sql` needs it. The three groups must exist in the workspace before the deploy (names are case-sensitive); a permission changed by hand in the UI is overwritten at the next deploy;
 - a second deploy with nothing changed reports `remote (...) <- local: 0 changes to apply`.
 
 ## From Kestra to Windmill
@@ -127,11 +127,48 @@ When the container fails, the step's error ends with the last 40 lines of its ou
 
 Jobs are stopped after `TIMEOUT` (`windmill_timeout_secs`, 6 h, `ansible/roles/windmill/defaults/main.yml`).
 
+## Heavy steps on Scaleway Serverless Jobs
+
+`f/shared/docker_run` runs the containers on the orchestrator, which has 6 cores and 32 GB for Windmill, Kestra and GlitchTip together. **Being tested, used by no flow yet:** `f/shared/scaleway_run` runs the same image on a machine of its own, for a step that needs more, on [Scaleway Serverless Jobs](https://www.scaleway.com/en/docs/serverless-jobs/): billed per second of run, up to 6 vCPU and 12 GB per run.
+
+It takes the arguments of `docker_run` (`image`, `entrypoint`, `command`, `env`, `stdout_logs`), except `secret_env` in this first version, plus the size:
+
+| Argument | Default | Use |
+|---|---|---|
+| `cpu` | `6000` | mvCPU (1000 = 1 vCPU) |
+| `memory` | `12228` | MiB |
+| `local_storage` | `4096` | disk of the container, MiB |
+| `timeout_secs` | `21600` | Scaleway stops the run after it |
+| `start_timeout_secs` | `1800` | the step fails, stopping the run, when Scaleway has not started it after it |
+
+`cpu` and `memory` must be one of the sizes Scaleway offers (`GET https://api.scaleway.com/serverless-jobs/v1alpha1/regions/fr-par/jobs-resources`): 6000/12228 at most, then 4000/8192, 3000/6144, 2240/4096, 1120/2048... A run of another size, such as 4000/16384, stays `initialized` and never starts.
+
+No `registry` argument: Scaleway pulls the image itself, from a registry of the organization (`namespace-barometre`). No `shm_size` either.
+
+**What a run does.** The step, which runs on a default worker of the orchestrator:
+
+1. reads the Scaleway key `f/secrets/SCW_SECRET`, already used to pull the images (no secret of its own);
+2. creates a job definition `windmill-<job id>` in the project of the pipeline's jobs (the one of `job-mediatree`, or the `project_id` argument), with the image, the size, the command and the environment, then starts it;
+3. reads the run's state every 10 s and prints the new lines of its logs, read from Cockpit (Loki API, found through the Cockpit API, labels `resource_type="serverless_job"` and `resource_id` = run id, same `X-Auth-Token` key). A `::windmill-result::<JSON>` line gives the step's result, as with `docker_run`;
+4. deletes the definition at the end, and fails the step with the last 40 lines of the logs when the run is not `succeeded`. Cancelling the step stops the run and deletes the definition. A definition left behind (step killed) is deleted by hand.
+
+Nothing is created in Scaleway by hand or kept between runs: the code stays in the image.
+
+**Secrets.** This first version passes none: no `secret_env`, and no job uses it with secrets. `env` becomes the environment of the job definition, readable by anyone who can read the Serverless Jobs of the project while it exists. The flow `f/quotaclimat_dev/scaleway_job` passes a fake secret to see whether Scaleway keeps it once the definition is deleted; secrets will be discussed after that.
+
+**Logs.** Cockpit receives the logs a few seconds late: the step prints them with that delay and reads them three more times (30 s) after the end of the run for the last lines. They also stay in Cockpit (Grafana, "Serverless Jobs logs") for 7 days. If Cockpit cannot be read, the step goes on without logs and says so once; its success only depends on the state of the run.
+
+**Setup.** Nothing beyond the deployment of the flows: the key of `f/secrets/SCW_SECRET` needs, on the jobs project, `ServerlessJobsFullAccess` (without it the step fails with a 403) and `ObservabilityReadOnly` to read the Cockpit logs (without it the step runs without logs). Then run `f/quotaclimat_dev/scaleway_job` by hand. For now it is a first test: it passes only a fake secret, `FAKE_SECRET` (fixed value in the flow), in `env`; the container prints the CPUs and memory it sees and whether the secret reached it, then `check_leftovers` says whether the run and the fake secret are still readable through the Scaleway API once the definition is deleted (right after and 2 minutes later). Check also that the container's logs show in Windmill.
+
+**Limits.** A step waits for the start of its machine and the pull of its image, usually under a minute. During an incident of Scaleway, runs can stay `validated` or `initialized` for hours: `start_timeout_secs` (30 min) then fails the step instead of holding a worker until Windmill's own limit (6 h), which kills it without deleting its definition. The `scaleway_run` step itself occupies a default worker slot while the run lasts, as `docker_run` does.
+
 ## dbt: one run at a time
 
 Kestra's `concurrency` limit is an Enterprise feature in Windmill. The steps of `f/quotaclimat/dbt` carry the `dbt_serial` tag instead, and only one worker serves it (`windmill-worker-dbt`, `WORKER_TAGS=dbt_serial`, one worker): only one dbt container runs at a time, the others wait in the queue.
 
 The tag is not `dbt`: that is the default tag of Windmill's dbt language, which the default workers also serve, so `dbt` steps ran on them too and several dbt could overlap. Every user may assign `dbt_serial` because the deploy adds it to the instance's assignable tags (see [Deployment](#deployment)).
+
+The same pattern serves the heavy steps of `f/prise_de_parole` (flows deployed from the repository `quotaclimat/prise-de-parole`): tag `pdp_serial`, one worker, `windmill-worker-pdp`. They last for hours and would otherwise hold a default worker.
 
 The queue is per step, not per run: for two runs A and B started together, the order can be A `dbt.sh`, B `dbt.sh`, A `curated.sh`, B `curated.sh`. Two dbt containers never overlap, which is what matters (they drop and rebuild the same tables).
 
@@ -211,6 +248,25 @@ Like every entrypoint, `entrypoints/ad_s04e03_split_ad_occs_by_transcript.sh` ap
 only run a branch whose migrations are ready for main (a later different revision on main would leave the database
 on a head unknown to main). The key `f/secrets/SCW_ACCESS` must be allowed to read the bucket `mediatree`.
 
+## SQL queries by hand
+
+`f/shared/run_sql` runs a SQL query on the `barometre` database, without a personal access to it: a one-off correction, a `DROP` after a migration... It has no Kestra copy and no schedule. A recurring correction stays in the code. It is started from the UI, or by Claude through the Windmill MCP.
+
+| Input | Use |
+|---|---|
+| `sql` | one or several statements separated by `;`, run in one transaction (all or nothing), unless the query has its own `BEGIN`/`COMMIT` |
+| `context` | why the query is run, with a link (PR, conversation) |
+| `environment` | `prod` (default) or `dev` |
+
+1. **`request_approval`** shows the query and its context, then the flow waits, 24 hours at most, for someone to approve or refuse it on the run page. The owners of the folder can (`g/Admins` and `g/Devs`), the person who started the run included: requiring someone else, or a given group, is an [Enterprise feature](https://www.windmill.dev/docs/flows/flow_approval#permissions). The step does not return the approval URLs, which anyone able to read the run could open.
+2. **`run_sql`** runs the query with the pipeline's user (`f/secrets/POSTGRES_USER`), so with every right it has, `DROP` and `TRUNCATE` included. It gives up after 1 minute waiting for a lock (a waiting `DROP` blocks every reader of the table) and after 1 hour per statement. A `BEGIN` without `COMMIT` is an error.
+
+**Trace.** Each approved query has a text file in the private bucket `quotaclimat-sql-requests`, `<environment>/<YYYY>/<MM>/<date>_<user>_<run id>.txt`: who asked, who approved, link to the run, context, query, status and result (rows as CSV, the first 10,000 of each statement) or error. It is written before the query, which is not run if this fails, then again with the result. A file left at `STARTED` means that the job was killed: check the database. A request that was refused, or never approved, has no file, only its run in Windmill. The run page shows the first 100 rows.
+
+The approval guards against mistakes, it is not a security barrier: a Dev can read the database password (see [Who can read the secrets](#who-can-read-the-secrets)) and run any command with `f/shared/docker_run`. A run started by Claude is recorded under the name of the person whose account the MCP uses, hence the "Launched by Claude" asked in `context`. A `SELECT` is loaded in the worker's memory (2 GB): put a `LIMIT` on a big table.
+
+**Setup.** The bucket is created by hand in the Scaleway console, not by OpenTofu, before the first run: `quotaclimat-sql-requests`, region Paris (`fr-par`), private, in the project `barometre`, next to `mediatree-videos-prod`, where the key of the flow already writes. No new secret: the flow uses `f/secrets/SCW_ACCESS`/`SCW_SECRET`.
+
 ## Running a flow by hand
 
 In the UI, open the flow, fill the inputs (defaults as in Kestra) and run it. A prod flow run by hand does real work on prod data: avoid the schedule times above. Test in this order after a deploy:
@@ -218,4 +274,5 @@ In the UI, open the flow, fill the inputs (defaults as in Kestra) and run it. A 
 1. `f/quotaclimat_dev/alert_test`: fails, and the alert reaches Mattermost (through `main_pipeline` with `test_alert=true`);
 2. `f/quotaclimat_dev/glitchtip_log_test`: its logs and error reach GlitchTip, filtered on its `run_id`;
 3. a dev flow running a container, e.g. `f/rrs_dev/rrs_climate` with `run_clustering=false`;
-4. `f/quotaclimat_dev/main_pipeline`.
+4. `f/quotaclimat_dev/main_pipeline`;
+5. `f/quotaclimat_dev/scaleway_job`: a container on Scaleway Serverless Jobs ([above](#heavy-steps-on-scaleway-serverless-jobs)).

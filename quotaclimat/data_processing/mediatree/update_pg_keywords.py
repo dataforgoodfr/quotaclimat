@@ -79,7 +79,9 @@ def update_keywords(session: Session, batch_size: int = 50000, start_date : str 
     logging.info(f"FILTER_DAYS_STOP_WORD is used to get only last {filter_days_stop_word} days of new stop words - to improve update speed")
     stop_words_objects = get_stop_words(session, validated_only=True, context_only=False, 
                                         filter_days=filter_days_stop_word
-                                        ,country=country)
+                                        ,country=country
+                                        # historical method: without the stop words of the ad detection
+                                        ,exclude_ad_detection=True)
     stop_words = list(map(lambda stop: stop.context, stop_words_objects))
     top_keyword_of_stop_words = get_top_keyword_of_stop_words(stop_word_keyword_only,
                                                                stop_words_objects=stop_words_objects)

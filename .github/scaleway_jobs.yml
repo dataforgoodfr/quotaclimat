@@ -25,9 +25,6 @@ jobs:
   - name: api-to-s3
     image: quotaclimat_base
     startup_command: [python, quotaclimat/data_processing/mediatree/s3/api_to_s3.py]
-  - name: stop-words
-    image: quotaclimat_base
-    startup_command: [./entrypoints/stop_word.sh]
 
   # Thematic extracts
   - name: job-thematic-keywords-generate

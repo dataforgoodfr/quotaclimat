@@ -8,6 +8,7 @@ independent, spaCy lemmatizer of the main detection pipeline), so
 Whole lemmas only: a keyword can never match inside another word.
 """
 
+import re
 from functools import lru_cache
 from typing import Iterable
 
@@ -62,3 +63,22 @@ class LemmaMatcher:
             else:
                 i += 1
         return found
+
+
+class LiteralMatcher:
+    """Finds dictionary keywords written as such in a lower case text, as whole words, a plural "s" or "x"
+    allowed at the end. No lemmatization: much faster than LemmaMatcher, for detect_ads, which needs the
+    keyword in the text anyway. Same output as LemmaMatcher.find."""
+
+    def __init__(self, keywords: Iterable[str]):
+        self._keywords: dict[str, str] = {}
+        for kw in keywords:
+            if kw:
+                self._keywords.setdefault(kw.lower(), kw)
+        alternation = "|".join(re.escape(k) for k in sorted(self._keywords, key=len, reverse=True))
+        self._pattern = re.compile(rf"(?<!\w)({alternation})[sx]?(?!\w)") if alternation else None
+
+    def find(self, text: str) -> list[str]:
+        if self._pattern is None:
+            return []
+        return [self._keywords[match] for match in self._pattern.findall(text)]

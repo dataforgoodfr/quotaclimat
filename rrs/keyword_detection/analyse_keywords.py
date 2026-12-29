@@ -1,7 +1,6 @@
 import logging
 import os
 from datetime import date, timedelta
-from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import quote
 
@@ -16,6 +15,7 @@ from quotaclimat.data_processing.mediatree.i8n.france.channel_titles import (
     channel_titles_france,
 )
 from rrs.dictionary.upsert_subjects import subject_id as make_subject_id
+from rrs.keyword_detection.ads_filter import SUBJECTS_WITHOUT_ADS, get_ads, remove_ads
 from rrs.schemas.models import DictionaryEntry
 from rrs.utils.mediatree import get_url_mediatree
 from rrs.utils.generate_id import get_consistent_hash
@@ -367,13 +367,22 @@ def _detect_lemma(
     df: pd.DataFrame,
     keywords_by_subject: dict[str, tuple[list[str], list[str], list[str]]],
     weak_keywords: frozenset = frozenset(),
+    literal: bool = False,
 ) -> pd.DataFrame:
     """Lemma-based equivalent of _build_day_query: same output columns and the same
     row selection (validated match or enough non-validated matches, no high-risk match).
 
     Keywords in weak_keywords are matched as a separate tier: they never trigger the
-    high-risk exclusion, and count only when at least two distinct ones are found."""
-    from rrs.keyword_detection.lemma_matching import LemmaMatcher, lemmatize_texts
+    high-risk exclusion, and count only when at least two distinct ones are found.
+
+    With literal, keywords are searched as written (LiteralMatcher) instead of by lemma."""
+    from rrs.keyword_detection.lemma_matching import (
+        LemmaMatcher,
+        LiteralMatcher,
+        lemmatize_texts,
+    )
+
+    matcher = LiteralMatcher if literal else LemmaMatcher
 
     if df.empty:
         return df.assign(
@@ -383,15 +392,16 @@ def _detect_lemma(
             n_hrfp_found=0,
             n_non_validated_found=0,
         )
-    text_lemmas = lemmatize_texts(df["plaintext"].fillna(""))
+    texts = df["plaintext"].fillna("")
+    text_lemmas = texts.str.lower() if literal else lemmatize_texts(texts)
     parts = []
     for subject_id, (kws, high_risk_kws, non_validated_kws) in keywords_by_subject.items():
         is_weak = lambda k: k.lower() in weak_keywords  # noqa: E731
         weak_kws = [k for k in kws + high_risk_kws if is_weak(k)]
-        strong_matcher = LemmaMatcher([k for k in kws if not is_weak(k)])
-        hr_matcher = LemmaMatcher([k for k in high_risk_kws if not is_weak(k)])
-        weak_matcher = LemmaMatcher(weak_kws)
-        nv_matcher = LemmaMatcher(non_validated_kws)
+        strong_matcher = matcher([k for k in kws if not is_weak(k)])
+        hr_matcher = matcher([k for k in high_risk_kws if not is_weak(k)])
+        weak_matcher = matcher(weak_kws)
+        nv_matcher = matcher(non_validated_kws)
         rows = []
         for lemmas in text_lemmas:
             kw_found = strong_matcher.find(lemmas)
@@ -423,6 +433,8 @@ def detect_keywords(
     channels: Optional[list[str]] = None,
     con: Optional[duckdb.DuckDBPyConnection] = None,
     subject: str = DEFAULT_SUBJECT_NAME,
+    exclude_ads: bool = True,
+    literal: bool = False,
 ) -> Iterator[tuple[date, pd.DataFrame]]:
     """Yield (day, DataFrame) for each day in the date range, searching for a
     single subject's keywords (default: 'insecurity').
@@ -437,6 +449,12 @@ def detect_keywords(
       - n_non_validated_found: count of matched non-validated keywords
     Rows are included if they have at least one validated keyword match, or at
     least NON_VALIDATED_KEYWORD_THRESHOLD non-validated keyword matches.
+
+    With exclude_ads (default), the ads of the subject seen in the AD_LOOKBACK_DAYS days before start_date
+    (`ads` table, detect_ads.py) are cut out of the plaintext before the detection: a segment whose keywords
+    were all in an ad is not returned. The returned plaintext is then the one without the ads.
+
+    With literal, keywords are searched as written, without lemmatization and whatever MATCH_MODE.
     """
     if con is None:
         con = _con
@@ -446,12 +464,32 @@ def detect_keywords(
         raise ValueError(f"No keywords found for subject '{subject}'.")
 
     query = (
-        _build_day_query(keywords_by_subject) if MATCH_MODE == "regex" else None
+        _build_day_query(keywords_by_subject)
+        if MATCH_MODE == "regex" and not literal
+        else None
     )
+
+    ads: list[str] = []
+    if exclude_ads and subject not in SUBJECTS_WITHOUT_ADS:
+        ads = get_ads(make_subject_id(subject), earliest=start_date)
+
+    weak_keywords = frozenset(get_weak_keywords(subject)) if query is None else frozenset()
+
+    def match(day_source) -> pd.DataFrame:
+        con.register("source", day_source)
+        if query is None:
+            return _detect_lemma(
+                con.sql("SELECT * FROM source").df(),
+                keywords_by_subject,
+                weak_keywords,
+                literal,
+            )
+        return con.sql(query).df()
 
     if end_date is None:
         end_date = start_date
 
+    total_discarded = 0
     current = start_date
     while current <= end_date:
         logging.info(f"Processing {current} ({len(keywords_by_subject)} subject(s)).")
@@ -464,19 +502,32 @@ def detect_keywords(
             current += timedelta(days=1)
             continue
 
-        con.register("source", source)
-        if query is None:
-            df = _detect_lemma(
-                con.sql("SELECT * FROM source").df(),
-                keywords_by_subject,
-                frozenset(get_weak_keywords(subject)),
-            )
+        if ads:
+            con.register("source", source)
+            raw_df = con.sql("SELECT * FROM source").df()
+            day_df = raw_df.copy()
+            day_df["plaintext"] = raw_df["plaintext"].fillna("").map(lambda t: remove_ads(t, ads))
+            df = match(day_df)
+            # segments that would have matched with their ads: only those where an ad was cut can differ,
+            # so only they are matched a second time
+            cut = day_df["plaintext"] != raw_df["plaintext"].fillna("").str.lower()
+            if cut.any():
+                cut_segments = pd.MultiIndex.from_frame(raw_df.loc[cut, ["channel_name", "start"]])
+                kept = pd.MultiIndex.from_frame(df[["channel_name", "start"]]).isin(cut_segments).sum()
+                discarded = len(match(raw_df[cut])) - int(kept)
+            else:
+                discarded = 0
+            total_discarded += discarded
+            logging.info(f"  {current}: {discarded} segment(s) discarded, their keywords were in ads.")
         else:
-            df = con.sql(query).df()
+            df = match(source)
         logging.info(f"  {current}: {len(df)} match(es).")
         yield current, df
 
         current += timedelta(days=1)
+
+    if ads:
+        logging.info(f"{total_discarded} segment(s) discarded in total because their keywords were in ads.")
 
 
 if __name__ == "__main__":
@@ -513,6 +564,11 @@ if __name__ == "__main__":
         default=os.environ.get("END_DATE"),
         help="End date YYYY-MM-DD inclusive (default: today, env: END_DATE)",
     )
+    parser.add_argument(
+        "--keep-ads",
+        action="store_true",
+        help="Do not cut the known ads (`ads` table) out of the transcripts before the detection",
+    )
     args = parser.parse_args()
 
     end = date.fromisoformat(args.end_date) if args.end_date else date.today()
@@ -525,7 +581,8 @@ if __name__ == "__main__":
 
     total = 0
     for day, df in detect_keywords(
-        start_date=start, end_date=end, channels=channels, subject=args.subject
+        start_date=start, end_date=end, channels=channels, subject=args.subject,
+        exclude_ads=not args.keep_ads,
     ):
         save_segments_to_db(df)
         total += len(df)

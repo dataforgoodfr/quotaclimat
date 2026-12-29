@@ -95,7 +95,9 @@ rrs/
 │   ├── analyse_keywords.py          # S3 parquet keyword detection (any subject, DB-backed dictionary)
 │   ├── import_segments.py           # Import already-detected climate segments from quotaclimat DB
 │   ├── filter_keywords.py           # Re-filter those segments against another subject's dictionary
-│   └── import_cases.py              # Import annotated cases from quotaclimat DB
+│   ├── import_cases.py              # Import annotated cases from quotaclimat DB
+│   ├── detect_ads.py                # Repeated advertising texts of one subject (not climate) -> `ads` table
+│   └── ads_filter.py                # Cuts the known ads out of the transcripts before the detection / filter
 │
 ├── misinformation_detection/
 │   ├── main.py                      # LLM misinformation classification entry point
@@ -121,7 +123,7 @@ rrs/
 │
 └── schemas/
     ├── base.py                      # SQLAlchemy declarative base
-    └── models.py                    # ORM models for all 6 tables
+    └── models.py                    # ORM models for all 7 tables
 ```
 
 ---
@@ -158,7 +160,30 @@ Scans S3-hosted parquet transcripts with DuckDB, matching a regex built from eac
 
 **Matching mode:** `MATCH_MODE` (default `lemma`). In `lemma` mode a keyword matches a stretch of text when both have the same set of lemmas, using the French spaCy model with the same normalisation as `filter_keywords.py` (`keyword_detection/lemma_matching.py`). `MATCH_MODE=regex` keeps the older substring regex query.
 
+**Ads:** the ads of the subject (`ads` table, see `detect_ads.py`) seen in the 15 days before the earliest day processed (`AD_LOOKBACK_DAYS`), or later, are cut out of each transcript before the detection (`ads_filter.py`: case, punctuation and spacing ignored, as the stop words). The keywords are detected on what is left, so a segment whose keywords were all in an ad is not saved. `--keep-ads` turns it off. `detect_ads.py` reads the transcripts with their ads (otherwise a known ad would never be seen again). Segments already saved by an earlier run are not deleted.
+
 **Weak keywords:** entries marked `"weak": True` (read from `subjects.py`, so only subjects whose keywords are a list) are too generic on their own. A segment is kept when it has at least one regular keyword, or at least two distinct weak keywords; weak keywords are never treated as high-risk false positives. Subjects without weak entries behave as before.
+
+---
+
+### `keyword_detection/detect_ads.py` — Advertising Texts of a Subject
+
+Same logic as the stop word job of the main pipeline (`quotaclimat/data_processing/mediatree/stop_word/main.py`, see `docs/stop_words.md`), for **one subject other than `climate`** (the climate segments come from the main pipeline, already cleaned by its stop words). It reads the S3 transcripts of the window through `analyse_keywords.detect_keywords` (same dictionary, lemma matching, weak keywords and high-risk exclusion as the segments) and:
+
+1. keeps the top `TOP_KEYWORDS` (5) keywords of each channel, said in at least `MIN_KEYWORD_COUNT` (10) segments;
+2. takes around each of them the context: 35 characters before, 140 after, lower case, cut to `CONTEXT_LENGTH` (80) characters, then widened to the whole words at both edges; a context too close to the keyword length is dropped as too generic;
+3. a context (compared without case or punctuation) said in at least `MIN_REPETITION` (15) segments, on any channel, is an ad;
+4. upserts it in the `ads` table: `ad_id` (hash of subject and normalized text), `subject_id`, `text`, `keywords_contained` (the subject's keywords found in the text, plus those it was found around), `first_seen` and `last_seen` (start of the oldest and the latest segment where it was said, widened by each run: oldest first_seen and latest last_seen are kept, keywords are merged), `updated_at`.
+
+```
+poetry run python -m rrs.keyword_detection.detect_ads --subject insecurity [--days-prior 30] [--channel tf1 ...] [--dry-run]
+```
+
+Docker: `docker compose -f rrs/docker-compose.yml run --rm -e SUBJECT=insecurity detect_ads` (service `detect_ads`).
+
+**Options** (env in brackets): `--subject` (`SUBJECT`), `--days-prior` (`DAYS_PRIOR`, default 30), `--start-date`/`--end-date`, `--min-repetition`, `--min-keyword-count`, `--top-keywords`, `--context-length`, `--dry-run` (logs the ads without saving). Needs the `analyse_keywords.py` variables (`BUCKET`, `BUCKET_SECRET`, `BUCKET_NAME`, `RRS_PG_*`).
+
+**Limits.** Keywords are searched as written, as whole words with an optional plural, not by lemma (`MATCH_MODE` is ignored): lemmatizing every transcript was too slow. The window is scanned in one pass in memory. As for the stop words, a text that repeats without being an ad (a news jingle) is saved: review the log with `--dry-run`.
 
 ---
 
@@ -176,7 +201,9 @@ Rather than re-scanning raw transcripts, reuses the keywords already detected by
 
 A segment is kept if it has at least one keyword matching the target dictionary's validated, non-high-risk keywords, and none matching its high-risk-false-positive keywords. A match is either an exact (lowercased) string, or the two keywords sharing the same set of lemmas (e.g. "pesticides" vs "pesticide"), using the same spaCy lemmatizer as the main detection pipeline (`quotaclimat/data_processing/mediatree/detect_keywords.py`).
 
-**Key options:** `--subject` (env `SUBJECT`, default `environmental_health`), `--start-date`/`--end-date`.
+**Key options:** `--subject` (env `SUBJECT`, default `environmental_health`), `--start-date`/`--end-date`, `--keep-ads`.
+
+**Ads:** as in `analyse_keywords.py`, the ads of the subject seen since 15 days before `--start-date` are cut out of the plaintext of the quotaclimat segment (the column is then read); a matched keyword that is no longer written in the text is dropped, and a segment left without keyword is not saved. Without a start date (the date taken from the last segment) it is the same date.
 
 ---
 

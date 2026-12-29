@@ -655,17 +655,64 @@ def get_occurrence_timestamp(char_start: int, offsets: List[tuple], text_length:
     return start_ms + int(SEGMENT_DURATION_MS * char_start / max(text_length, 1)), True
 
 
+class StopWordMatcher:
+    """Finds the stop words of a list in a text in one pass: an Aho-Corasick automaton of the longest word of each
+    stop word (the cheap check of remove_stopword) gives the candidates, and only their patterns are run. With
+    thousands of stop words (the ones of the ad detection), testing each stop word in turn took hours for a year."""
+
+    def __init__(self, stop_words: List[str]):
+        self.stop_words = stop_words
+        self.size = len(stop_words)
+        patterns_by_word = defaultdict(list)
+        for stop_word in stop_words:
+            compiled = get_stopword_pattern(stop_word)
+            if compiled is None:
+                continue
+            longest_word, pattern = compiled
+            patterns_by_word[longest_word].append(pattern)
+        self.automaton = None
+        if patterns_by_word:
+            self.automaton = ahocorasick.Automaton()
+            for longest_word, patterns in patterns_by_word.items():
+                self.automaton.add_word(longest_word, patterns)
+            self.automaton.make_automaton()
+
+    def candidate_patterns(self, text: str) -> list:
+        """Patterns of the stop words whose longest word is in text, each once, in the order they were found."""
+        if self.automaton is None:
+            return []
+        seen = set()
+        candidates = []
+        for _, patterns in self.automaton.iter(text):
+            for pattern in patterns:
+                if id(pattern) not in seen:
+                    seen.add(id(pattern))
+                    candidates.append(pattern)
+        return candidates
+
+
+_last_stop_word_matcher: Optional[StopWordMatcher] = None
+
+
+def get_stop_word_matcher(stop_words: List[str]) -> StopWordMatcher:
+    """The matcher of this list of stop words, built once while the same list is passed (one list per import or
+    update run, one copy per Ray worker)."""
+    global _last_stop_word_matcher
+    matcher = _last_stop_word_matcher
+    if matcher is None or matcher.stop_words is not stop_words or matcher.size != len(stop_words):
+        matcher = StopWordMatcher(stop_words)
+        _last_stop_word_matcher = matcher
+    return matcher
+
+
 def is_occurrence_in_stop_word(context: str, keyword_start: int, keyword_end: int, stop_words: List[str]) -> bool:
     """True when a stop word matched in context (same rule as remove_stopword: no case, no punctuation) overlaps
     the occurrence at [keyword_start, keyword_end[ of context. Each stop word is matched on the raw text: unlike
-    remove_stopwords, a stop word is not matched across the text left by the removal of another one."""
-    for stop_word in stop_words:
-        compiled = get_stopword_pattern(stop_word)
-        if compiled is None:
-            continue
-        longest_word, pattern = compiled
-        if longest_word not in context:
-            continue
+    remove_stopwords, a stop word is not matched across the text left by the removal of another one.
+    context is lowercased (get_text_for_occurrences), as the longest word of each stop word."""
+    if not stop_words:
+        return False
+    for pattern in get_stop_word_matcher(stop_words).candidate_patterns(context):
         for match in pattern.finditer(context):
             if match.start() < keyword_end and match.end() > keyword_start:
                 return True

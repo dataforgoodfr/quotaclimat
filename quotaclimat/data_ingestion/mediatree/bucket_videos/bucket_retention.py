@@ -27,7 +27,7 @@ The run can be restarted: a file already in GLACIER is not moved again. A copy r
 already in GLACIER (InvalidObjectState, likely a copy retried by boto3 after a first attempt that went through
 with its answer lost) is checked with head_object and counted as already in GLACIER; a file listed but gone at
 the time of its copy (NoSuchKey) is logged and skipped. Neither fails the day; any other refusal does. The last line of stdout is the
-summary of the run, prefixed with ::windmill-result:: (shown as the result of the Windmill step).
+summary of the run, prefixed with ::job-result:: (shown as the result of the Windmill step).
 """
 
 import argparse
@@ -397,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     result["errors"] = summary.errors[:50]  # every error is in the logs
     result["nb_errors"] = len(summary.errors)
     logger.info(f"Summary: {json.dumps(result)}")
-    print(f"::windmill-result::{json.dumps(result)}", flush=True)
+    print(f"::job-result::{json.dumps(result)}", flush=True)
     if summary.errors:
         logger.error(f"{len(summary.errors)} days failed: {summary.errors[:20]}")
         return 1
